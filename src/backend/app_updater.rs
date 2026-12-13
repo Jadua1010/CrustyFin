@@ -131,39 +131,26 @@ pub fn validate_external_http_url(raw: &str) -> Result<String> {
     Ok(parsed.to_string())
 }
 
+/// Opens an http(s) URL in the default browser. The URL is checked here; opening it happens in
+/// the background, so a failure to launch the browser is only logged.
 pub fn open_external_url(url: &str) -> Result<()> {
     let safe_url = validate_external_http_url(url)?;
     #[cfg(not(target_os = "windows"))]
     let url = safe_url.as_str();
 
+    // ShellExecuteW can run a message loop while the browser starts. On the UI thread that loop
+    // re-enters the app in the middle of the click handler and crashes it ("RefCell already
+    // borrowed"), so it runs on its own thread, as gpui's own `open_url` does.
     #[cfg(target_os = "windows")]
     {
-        use std::os::windows::ffi::OsStrExt;
-        use windows::core::PCWSTR;
-        use windows::Win32::UI::Shell::ShellExecuteW;
-        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-
-        let op_wide: Vec<u16> = std::ffi::OsStr::new("open")
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect();
-        let url_wide: Vec<u16> = std::ffi::OsStr::new(&safe_url)
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect();
-        let res = unsafe {
-            ShellExecuteW(
-                None,
-                PCWSTR(op_wide.as_ptr()),
-                PCWSTR(url_wide.as_ptr()),
-                PCWSTR::null(),
-                PCWSTR::null(),
-                SW_SHOWNORMAL,
-            )
-        };
-        if (res.0 as isize) <= 32 {
-            anyhow::bail!("Failed to open URL via ShellExecuteW (code {})", res.0 as isize);
-        }
+        std::thread::Builder::new()
+            .name("crustyfin-open-url".into())
+            .spawn(move || {
+                if let Err(e) = shell_execute_open(&safe_url) {
+                    log::warn!("{e:#}");
+                }
+            })
+            .context("Failed to start the browser launcher")?;
         Ok(())
     }
     #[cfg(target_os = "macos")]
@@ -182,6 +169,37 @@ pub fn open_external_url(url: &str) -> Result<()> {
             .context("Failed to open URL in browser")?;
         Ok(())
     }
+}
+
+#[cfg(target_os = "windows")]
+fn shell_execute_open(target: &str) -> Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    use windows::core::PCWSTR;
+
+    let op_wide: Vec<u16> = std::ffi::OsStr::new("open")
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let target_wide: Vec<u16> = std::ffi::OsStr::new(target)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let res = unsafe {
+        ShellExecuteW(
+            None,
+            PCWSTR(op_wide.as_ptr()),
+            PCWSTR(target_wide.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if (res.0 as isize) <= 32 {
+        anyhow::bail!("Failed to open {target} via ShellExecuteW (code {})", res.0 as isize);
+    }
+    Ok(())
 }
 
 pub fn open_directory(path: &Path) -> Result<()> {

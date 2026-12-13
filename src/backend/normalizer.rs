@@ -1,4 +1,7 @@
-use super::models::{CastMember, MediaItem, MediaSourceItem, MediaStreamTrack, SeasonItem};
+use super::models::{
+    CastMember, LiveStreamInfo, LiveTvChannel, LiveTvProgram, MediaItem, MediaSourceItem,
+    MediaStreamTrack, SeasonItem,
+};
 use serde_json::Value;
 use std::net::IpAddr;
 
@@ -465,6 +468,110 @@ pub fn build_stream_url_with_options(
     format!("{}/{}/{}/stream?{}", clean, kind, enc_id, query.join("&"))
 }
 
+/// A channel from `/LiveTv/Channels` (asked for with `addCurrentProgram=true`).
+pub fn normalize_live_tv_channel(v: &Value, server_url: &str) -> Option<LiveTvChannel> {
+    let id = v["Id"].as_str().filter(|s| !s.is_empty())?.to_string();
+    let text = |x: &Value| x.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    let logo_url = v["ImageTags"]["Primary"]
+        .as_str()
+        .map(|tag| build_image_url(server_url, &id, "Primary", Some(tag), Some(300), Some(90)))
+        .filter(|u| !u.is_empty());
+    let date = |x: &Value| {
+        x.as_str()
+            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+            .map(|d| d.with_timezone(&chrono::Utc))
+    };
+    let p = &v["CurrentProgram"];
+    let program = text(&p["Name"]).map(|name| LiveTvProgram {
+        name,
+        episode_title: text(&p["EpisodeTitle"]),
+        start: date(&p["StartDate"]),
+        end: date(&p["EndDate"]),
+    });
+    Some(LiveTvChannel {
+        name: text(&v["Name"]).unwrap_or_else(|| "Channel".into()),
+        number: text(&v["ChannelNumber"]).or_else(|| text(&v["Number"])),
+        logo_url,
+        program,
+        id,
+    })
+}
+
+/// Where to play a live stream the server opened, from its `PlaybackInfo` answer: the tuner
+/// stream as-is when the server allows that, else the server's own (HLS) transcode.
+pub fn live_stream_from_playback_info(
+    server_url: &str,
+    channel_id: &str,
+    info: &Value,
+) -> Option<LiveStreamInfo> {
+    let src = info["MediaSources"].as_array()?.first()?;
+    let media_source_id = src["Id"].as_str().filter(|s| !s.is_empty())?.to_string();
+    let text = |x: &Value| x.as_str().filter(|s| !s.is_empty()).map(str::to_string);
+    let live_stream_id = text(&src["LiveStreamId"]);
+    let play_session_id = text(&info["PlaySessionId"]);
+    let clean = normalize_server_url(server_url);
+    let direct = src["SupportsDirectStream"].as_bool().unwrap_or(true)
+        || src["SupportsDirectPlay"].as_bool().unwrap_or(false);
+    let url = if direct {
+        let mut query = vec![
+            "Static=true".to_string(),
+            format!("MediaSourceId={}", urlencoding::encode(&media_source_id)),
+        ];
+        if let Some(ls) = live_stream_id.as_deref() {
+            query.push(format!("LiveStreamId={}", urlencoding::encode(ls)));
+        }
+        if let Some(ps) = play_session_id.as_deref() {
+            query.push(format!("PlaySessionId={}", urlencoding::encode(ps)));
+        }
+        let container = src["Container"]
+            .as_str()
+            .filter(|c| !c.is_empty() && c.chars().all(|ch| ch.is_ascii_alphanumeric()))
+            .map(|c| format!(".{c}"))
+            .unwrap_or_default();
+        format!(
+            "{}/Videos/{}/stream{}?{}",
+            clean,
+            encode_path_segment(channel_id),
+            container,
+            query.join("&")
+        )
+    } else {
+        let path = src["TranscodingUrl"].as_str().filter(|p| p.starts_with('/'))?;
+        format!("{clean}{path}")
+    };
+    Some(LiveStreamInfo { media_source_id, live_stream_id, play_session_id, url })
+}
+
+/// URL of a subtitle stream the server delivers on its own (an external `.srt`/`.ass` file next
+/// to the video). Text formats are requested as-is; anything unrecognised as SubRip, which the
+/// server converts to. Returns `None` for image formats that need a companion file (VobSub).
+pub fn build_subtitle_stream_url(
+    server_url: &str,
+    item_id: &str,
+    media_source_id: Option<&str>,
+    stream_index: i32,
+    codec: &str,
+) -> Option<String> {
+    let format = match codec.trim().to_ascii_lowercase().as_str() {
+        "ass" => "ass",
+        "ssa" => "ssa",
+        "webvtt" | "vtt" => "vtt",
+        "pgssub" | "pgs" | "sup" | "hdmv_pgs_subtitle" => "sup",
+        "dvdsub" | "vobsub" | "dvd_subtitle" | "sub" | "idx" => return None,
+        _ => "srt",
+    };
+    let clean = normalize_server_url(server_url);
+    let source = media_source_id.filter(|s| !s.is_empty()).unwrap_or(item_id);
+    Some(format!(
+        "{}/Videos/{}/{}/Subtitles/{}/Stream.{}",
+        clean,
+        encode_path_segment(item_id),
+        encode_path_segment(source),
+        stream_index,
+        format
+    ))
+}
+
 pub fn resolution_rank(res: &str) -> i32 {
     match res {
         "4K HDR" => 6,
@@ -835,6 +942,7 @@ pub fn normalize_jellyfin_item(item: &Value, server_url: &str) -> MediaItem {
                 bit_rate,
                 width,
                 height,
+                is_external: s["IsExternal"].as_bool().unwrap_or(false),
             });
         }
     }
@@ -867,6 +975,7 @@ pub fn normalize_jellyfin_item(item: &Value, server_url: &str) -> MediaItem {
                         bit_rate: s["BitRate"].as_i64(),
                         width: s["Width"].as_i64().map(|w| w as i32),
                         height: s["Height"].as_i64().map(|h| h as i32),
+                        is_external: s["IsExternal"].as_bool().unwrap_or(false),
                     });
                 }
             }
@@ -1036,6 +1145,60 @@ mod tests {
     use super::*;
 
     #[test]
+    fn live_tv_channels_and_streams_are_read_from_the_server_answers() {
+        let ch = normalize_live_tv_channel(
+            &serde_json::json!({
+                "Id": "c1", "Name": " BBC One ", "ChannelNumber": "1",
+                "ImageTags": { "Primary": "tag1" },
+                "CurrentProgram": {
+                    "Name": "News at Ten", "EpisodeTitle": "",
+                    "StartDate": "2026-12-12T22:00:00.0000000Z",
+                    "EndDate": "2026-12-12T22:30:00.0000000Z"
+                }
+            }),
+            "http://h:8096",
+        )
+        .unwrap();
+        assert_eq!(ch.name, "BBC One");
+        assert_eq!(ch.number.as_deref(), Some("1"));
+        assert!(ch.logo_url.as_deref().is_some_and(|u| u.contains("/Items/c1/Images/Primary")));
+        let prog = ch.program.unwrap();
+        assert_eq!(prog.name, "News at Ten");
+        assert_eq!(prog.episode_title, None);
+        assert_eq!((prog.end.unwrap() - prog.start.unwrap()).num_minutes(), 30);
+        assert!(normalize_live_tv_channel(&serde_json::json!({ "Name": "no id" }), "http://h").is_none());
+
+        // Direct: the tuner stream, tied to the opened live stream and play session.
+        let direct = live_stream_from_playback_info(
+            "http://h:8096/",
+            "c1",
+            &serde_json::json!({
+                "PlaySessionId": "ps1",
+                "MediaSources": [{ "Id": "ms1", "LiveStreamId": "ls1", "Container": "ts",
+                                   "SupportsDirectStream": true }]
+            }),
+        )
+        .unwrap();
+        assert_eq!(
+            direct.url,
+            "http://h:8096/Videos/c1/stream.ts?Static=true&MediaSourceId=ms1&LiveStreamId=ls1&PlaySessionId=ps1"
+        );
+        assert_eq!(direct.live_stream_id.as_deref(), Some("ls1"));
+        // Not allowed direct: the server's transcode.
+        let hls = live_stream_from_playback_info(
+            "http://h:8096",
+            "c1",
+            &serde_json::json!({
+                "MediaSources": [{ "Id": "ms1", "SupportsDirectStream": false,
+                                   "TranscodingUrl": "/videos/c1/master.m3u8?x=1" }]
+            }),
+        )
+        .unwrap();
+        assert_eq!(hls.url, "http://h:8096/videos/c1/master.m3u8?x=1");
+        assert!(live_stream_from_playback_info("http://h", "c1", &serde_json::json!({})).is_none());
+    }
+
+    #[test]
     fn device_ids_and_url_equality_distinguish_endpoints() {
         assert!(server_urls_equal(
             "HTTPS://jelly.denindavis.com/",
@@ -1117,6 +1280,16 @@ mod tests {
         assert_eq!(img, "http://h:8096/Items/abc/Images/Primary?quality=90&tag=t1&maxWidth=300");
         let stream = build_stream_url_with_options("http://h:8096", "abc", Some("ms1"), false);
         assert_eq!(stream, "http://h:8096/Videos/abc/stream?Static=true&MediaSourceId=ms1");
+        // External subtitle files: text formats keep their format, VobSub can't be streamed alone.
+        assert_eq!(
+            build_subtitle_stream_url("http://h:8096/", "abc", Some("ms1"), 0, "subrip").as_deref(),
+            Some("http://h:8096/Videos/abc/ms1/Subtitles/0/Stream.srt")
+        );
+        assert_eq!(
+            build_subtitle_stream_url("http://h:8096", "abc", None, 3, "ASS").as_deref(),
+            Some("http://h:8096/Videos/abc/abc/Subtitles/3/Stream.ass")
+        );
+        assert_eq!(build_subtitle_stream_url("http://h:8096", "abc", None, 2, "dvdsub"), None);
 
         // Ensure "DVD" / "DVDRip" doesn't trigger false HDR badge and missing dimensions stay empty
         let dvd_item = serde_json::json!({

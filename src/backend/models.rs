@@ -193,6 +193,10 @@ pub struct MediaStreamTrack {
     pub bit_rate: Option<i64>,
     pub width: Option<i32>,
     pub height: Option<i32>,
+    /// A subtitle (or audio) file stored next to the video rather than inside it. The server
+    /// serves it separately, so the player has to load it on its own.
+    #[serde(default)]
+    pub is_external: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -206,6 +210,269 @@ pub struct MediaSourceItem {
     pub bitrate: Option<i64>,
     pub video_type: Option<String>,
     pub media_streams: Vec<MediaStreamTrack>,
+}
+
+/// The skippable kinds of Jellyfin media segment (`MediaSegmentType`). Plugins such as Intro
+/// Skipper detect these and publish them through the server's `/MediaSegments` API.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaSegmentKind {
+    Intro,
+    Outro,
+    Recap,
+    Preview,
+    Commercial,
+}
+
+impl MediaSegmentKind {
+    /// Parse the API's `Type`, sent as a name ("Intro") or, by some servers, as the enum's number.
+    /// `Unknown` (0) and anything unrecognised return `None`.
+    pub fn from_api(value: &serde_json::Value) -> Option<Self> {
+        if let Some(n) = value.as_i64() {
+            return match n {
+                1 => Some(Self::Commercial),
+                2 => Some(Self::Preview),
+                3 => Some(Self::Recap),
+                4 => Some(Self::Outro),
+                5 => Some(Self::Intro),
+                _ => None,
+            };
+        }
+        match value.as_str()?.trim().to_ascii_lowercase().as_str() {
+            "intro" => Some(Self::Intro),
+            "outro" => Some(Self::Outro),
+            "recap" => Some(Self::Recap),
+            "preview" => Some(Self::Preview),
+            "commercial" => Some(Self::Commercial),
+            _ => None,
+        }
+    }
+
+    pub fn skip_label(self) -> &'static str {
+        match self {
+            Self::Intro => "Skip Intro",
+            Self::Outro => "Skip Credits",
+            Self::Recap => "Skip Recap",
+            Self::Preview => "Skip Preview",
+            Self::Commercial => "Skip Ad",
+        }
+    }
+
+    pub fn skipped_label(self) -> &'static str {
+        match self {
+            Self::Intro => "Intro skipped",
+            Self::Outro => "Credits skipped",
+            Self::Recap => "Recap skipped",
+            Self::Preview => "Preview skipped",
+            Self::Commercial => "Ad skipped",
+        }
+    }
+}
+
+/// A span of an item's timeline the player offers to skip.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MediaSegment {
+    pub kind: MediaSegmentKind,
+    pub start_secs: f64,
+    pub end_secs: f64,
+}
+
+/// Segments shorter than this are dropped: a skip button would flash and vanish.
+const MIN_SKIPPABLE_SEGMENT_SECS: f64 = 2.0;
+/// The skip button leaves this long before a segment ends, where skipping gains nothing.
+pub const SKIP_PROMPT_TAIL_SECS: f64 = 1.0;
+const TICKS_PER_SECOND: f64 = 10_000_000.0;
+
+/// Parse a `/MediaSegments/{itemId}` response (`{"Items": [{"Type", "StartTicks", "EndTicks"}]}`)
+/// into skippable segments sorted by start time. Unknown types and empty or tiny spans are skipped.
+pub fn parse_media_segments(data: &serde_json::Value) -> Vec<MediaSegment> {
+    let Some(items) = data["Items"].as_array() else {
+        return Vec::new();
+    };
+    let mut segments: Vec<MediaSegment> = items
+        .iter()
+        .filter_map(|it| {
+            let kind = MediaSegmentKind::from_api(&it["Type"])?;
+            let start = it["StartTicks"].as_f64()? / TICKS_PER_SECOND;
+            let end = it["EndTicks"].as_f64()? / TICKS_PER_SECOND;
+            let start = start.max(0.0);
+            (end - start >= MIN_SKIPPABLE_SEGMENT_SECS).then_some(MediaSegment {
+                kind,
+                start_secs: start,
+                end_secs: end,
+            })
+        })
+        .collect();
+    segments.sort_by(|a, b| a.start_secs.total_cmp(&b.start_secs));
+    segments
+}
+
+/// Whether the playhead reached a segment by playing into it (or by the item starting inside it)
+/// rather than by a seek. Auto-skip acts only then, so it never undoes a deliberate jump.
+/// `prev_pos` is the position one poll earlier, `None` right after the file or its segments load.
+pub fn entered_by_playback(prev_pos: Option<f64>, pos: f64, segment_start: f64) -> bool {
+    match prev_pos {
+        None => true,
+        Some(prev) => prev <= segment_start + 0.5 && pos >= prev && pos - prev < 3.0,
+    }
+}
+
+/// Seconds before the end at which "Up next" appears when the server has no credits timestamps.
+pub const UP_NEXT_LEAD_SECS: f64 = 25.0;
+/// Seconds of credits that play, with a countdown, before the next episode starts.
+pub const UP_NEXT_CREDITS_COUNTDOWN_SECS: f64 = 15.0;
+
+/// When the "Up next" card shows during an item, and when its countdown starts the next episode.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct UpNextWindow {
+    pub show_at_secs: f64,
+    pub autoplay_at_secs: f64,
+}
+
+/// The "Up next" timing for an item of `duration_secs`: from the start of its credits when the
+/// server knows them (a countdown over the first seconds of the credits), otherwise over the last
+/// few seconds. Both are media time, so pausing also pauses the countdown. `None` for items too
+/// short to tell (or with no known length).
+pub fn up_next_window(segments: &[MediaSegment], duration_secs: f64) -> Option<UpNextWindow> {
+    if !duration_secs.is_finite() || duration_secs < 120.0 {
+        return None;
+    }
+    // Credits in the second half; a segment marked "Outro" near the start is not the end credits.
+    let credits_start = segments
+        .iter()
+        .filter(|s| s.kind == MediaSegmentKind::Outro && s.start_secs >= duration_secs * 0.5)
+        .map(|s| s.start_secs)
+        .find(|start| *start < duration_secs - 3.0);
+    Some(match credits_start {
+        Some(start) => UpNextWindow {
+            show_at_secs: start,
+            autoplay_at_secs: (start + UP_NEXT_CREDITS_COUNTDOWN_SECS).min(duration_secs),
+        },
+        None => UpNextWindow {
+            show_at_secs: duration_secs - UP_NEXT_LEAD_SECS,
+            autoplay_at_secs: duration_secs,
+        },
+    })
+}
+
+/// The episode after `current_id`: the next one in its season that has a file to play (missing
+/// episodes are listed without one), else the first playable episode of the next season.
+pub fn next_episode_after<'a>(
+    current_id: &str,
+    current_season: &'a [MediaItem],
+    next_season: Option<&'a [MediaItem]>,
+) -> Option<&'a MediaItem> {
+    let playable = |ep: &&MediaItem| ep.media_sources.as_ref().is_some_and(|s| !s.is_empty());
+    let pos = current_season.iter().position(|ep| ep.id == current_id)?;
+    current_season[pos + 1..]
+        .iter()
+        .find(playable)
+        .or_else(|| next_season.and_then(|eps| eps.iter().find(playable)))
+}
+
+/// A Live TV channel and what it is showing now.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LiveTvChannel {
+    pub id: String,
+    pub name: String,
+    /// The channel number as the tuner lists it ("7", "7.1").
+    pub number: Option<String>,
+    pub logo_url: Option<String>,
+    pub program: Option<LiveTvProgram>,
+}
+
+/// One programme in the guide.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LiveTvProgram {
+    pub name: String,
+    pub episode_title: Option<String>,
+    pub start: Option<chrono::DateTime<chrono::Utc>>,
+    pub end: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+impl LiveTvProgram {
+    /// How far through the programme `now` is, 0..=1, when its times are known.
+    pub fn progress_at(&self, now: chrono::DateTime<chrono::Utc>) -> Option<f32> {
+        let (start, end) = (self.start?, self.end?);
+        let total = (end - start).num_seconds();
+        if total <= 0 {
+            return None;
+        }
+        Some(((now - start).num_seconds() as f32 / total as f32).clamp(0.0, 1.0))
+    }
+
+    /// "9:00 – 10:30 pm" in local time, when both times are known.
+    pub fn time_range_label(&self) -> Option<String> {
+        let fmt = |t: chrono::DateTime<chrono::Utc>| {
+            let local = t.with_timezone(&chrono::Local);
+            (local.format("%-I:%M").to_string(), local.format("%P").to_string())
+        };
+        let ((s, s_ampm), (e, e_ampm)) = (fmt(self.start?), fmt(self.end?));
+        Some(if s_ampm == e_ampm {
+            format!("{s} – {e} {e_ampm}")
+        } else {
+            format!("{s} {s_ampm} – {e} {e_ampm}")
+        })
+    }
+}
+
+/// A Live TV stream the server opened for playback (`/Items/{id}/PlaybackInfo`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveStreamInfo {
+    pub media_source_id: String,
+    /// The tuner stream to close when playback stops; reporting it with the stop closes it.
+    pub live_stream_id: Option<String>,
+    pub play_session_id: Option<String>,
+    pub url: String,
+}
+
+/// How a version is labelled in pickers: its name, else its container.
+pub fn source_label(src: &MediaSourceItem) -> String {
+    let name = src.name.trim();
+    if !name.is_empty() {
+        return name.to_string();
+    }
+    src.container
+        .as_deref()
+        .map(str::to_uppercase)
+        .unwrap_or_else(|| "Primary".into())
+}
+
+/// The version of `next` that matches `current` (the version playing now), so moving to the
+/// next episode keeps the 4K or the 1080p file the viewer chose. Matches on the version's name,
+/// then on the tag after the last " - " (Jellyfin names versions after the file: "Show - 4K"),
+/// then on the picture height. `None` keeps the default (first) version.
+pub fn matching_source_id<'a>(current: &MediaSourceItem, next: &'a [MediaSourceItem]) -> Option<&'a str> {
+    if next.len() < 2 {
+        return None;
+    }
+    let norm = |s: &str| s.trim().to_lowercase();
+    let tag = |s: &str| s.rsplit_once(" - ").map(|(_, t)| norm(t));
+    let height = |src: &MediaSourceItem| {
+        src.media_streams
+            .iter()
+            .find(|t| t.stream_type.eq_ignore_ascii_case("Video"))
+            .and_then(|t| t.height)
+    };
+    let name = norm(&current.name);
+    let by_name = (!name.is_empty())
+        .then(|| next.iter().find(|s| norm(&s.name) == name))
+        .flatten();
+    let by_tag = || {
+        let t = tag(&current.name)?;
+        next.iter().find(|s| tag(&s.name).as_deref() == Some(t.as_str()))
+    };
+    let by_height = || {
+        let h = height(current)?;
+        next.iter().find(|s| height(s) == Some(h))
+    };
+    by_name.or_else(by_tag).or_else(by_height).map(|s| s.id.as_str())
+}
+
+/// Index of the segment the playhead is in, if a skip is still worth offering there.
+pub fn active_skip_segment(segments: &[MediaSegment], position_secs: f64) -> Option<usize> {
+    segments.iter().position(|s| {
+        position_secs >= s.start_secs && position_secs < s.end_secs - SKIP_PROMPT_TAIL_SECS
+    })
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -309,6 +576,39 @@ pub struct UserMediaPreferences {
     pub preferred_audio_language: String,
     pub default_subtitle_mode: String, // "off", "forced", "always"
     pub preferred_subtitle_language: String,
+    /// Jump past intros on their own instead of offering a Skip Intro button.
+    #[serde(default)]
+    pub auto_skip_intros: bool,
+    /// Per-show answers to "Skip intros automatically?", keyed by series id. They override
+    /// `auto_skip_intros` for that show.
+    #[serde(default)]
+    pub series_intro_choices: std::collections::BTreeMap<String, SeriesIntroChoice>,
+    /// Start the next episode when one ends (with an "Up next" countdown during the credits).
+    #[serde(default = "default_true")]
+    pub auto_play_next: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SeriesIntroChoice {
+    /// Kept for listing the choice in Settings without a server round trip.
+    pub series_name: String,
+    pub auto_skip: bool,
+}
+
+impl UserMediaPreferences {
+    /// Whether intros of an item in `series_id` (if any) skip on their own.
+    pub fn auto_skip_intros_for(&self, series_id: Option<&str>) -> bool {
+        series_id
+            .and_then(|id| self.series_intro_choices.get(id))
+            .map_or(self.auto_skip_intros, |c| c.auto_skip)
+    }
+
+    /// Whether a manual intro skip in this show should ask about skipping automatically: only when
+    /// the show isn't skipping already and hasn't been answered for.
+    pub fn should_offer_series_auto_skip(&self, series_id: &str) -> bool {
+        !self.auto_skip_intros && !self.series_intro_choices.contains_key(series_id)
+    }
 }
 
 impl Default for UserMediaPreferences {
@@ -317,6 +617,9 @@ impl Default for UserMediaPreferences {
             preferred_audio_language: "original".to_string(),
             default_subtitle_mode: "off".to_string(),
             preferred_subtitle_language: "eng".to_string(),
+            auto_skip_intros: false,
+            series_intro_choices: std::collections::BTreeMap::new(),
+            auto_play_next: true,
         }
     }
 }
@@ -1527,6 +1830,206 @@ impl ThemePreferences {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn media_segments_parse_names_numbers_and_ticks_and_drop_unusable_spans() {
+        let data = serde_json::json!({
+            "Items": [
+                { "Type": "Outro", "StartTicks": 25_000_000_000_i64, "EndTicks": 26_200_000_000_i64 },
+                { "Type": "Intro", "StartTicks": 600_000_000_i64, "EndTicks": 1_500_000_000_i64 },
+                { "Type": 3, "StartTicks": 0, "EndTicks": 450_000_000_i64 },
+                { "Type": "Unknown", "StartTicks": 0, "EndTicks": 900_000_000_i64 },
+                { "Type": "Preview", "StartTicks": 100_000_000_i64, "EndTicks": 105_000_000_i64 },
+                { "Type": "Commercial", "StartTicks": 900_000_000_i64, "EndTicks": 800_000_000_i64 },
+                { "Type": "Intro" }
+            ],
+            "TotalRecordCount": 7,
+            "StartIndex": 0
+        });
+        let segs = parse_media_segments(&data);
+        assert_eq!(
+            segs,
+            vec![
+                MediaSegment { kind: MediaSegmentKind::Recap, start_secs: 0.0, end_secs: 45.0 },
+                MediaSegment { kind: MediaSegmentKind::Intro, start_secs: 60.0, end_secs: 150.0 },
+                MediaSegment { kind: MediaSegmentKind::Outro, start_secs: 2500.0, end_secs: 2620.0 },
+            ]
+        );
+        assert!(parse_media_segments(&serde_json::json!({ "Items": [] })).is_empty());
+        assert!(parse_media_segments(&serde_json::json!({})).is_empty());
+    }
+
+    #[test]
+    fn auto_skip_follows_playback_into_a_segment_but_not_seeks() {
+        // Playing across the start, or starting inside it.
+        assert!(entered_by_playback(Some(59.98), 60.0, 60.0));
+        assert!(entered_by_playback(None, 75.0, 60.0));
+        // Seeking into the middle, or back into it from later on.
+        assert!(!entered_by_playback(Some(20.0), 90.0, 60.0));
+        assert!(!entered_by_playback(Some(200.0), 70.0, 60.0));
+        // Already inside (e.g. after "Undo" put the playhead at the start and it kept playing).
+        assert!(!entered_by_playback(Some(62.0), 62.02, 60.0));
+    }
+
+    #[test]
+    fn media_prefs_without_auto_skip_key_load_with_it_off() {
+        let old = r#"{"preferredAudioLanguage":"jpn","defaultSubtitleMode":"always","preferredSubtitleLanguage":"eng"}"#;
+        let prefs: UserMediaPreferences = serde_json::from_str(old).unwrap();
+        assert_eq!(prefs.preferred_audio_language, "jpn");
+        assert!(!prefs.auto_skip_intros);
+        assert!(prefs.series_intro_choices.is_empty());
+        // Auto-play of the next episode is on for settings saved before it existed.
+        assert!(prefs.auto_play_next);
+    }
+
+    #[test]
+    fn up_next_counts_down_over_the_credits_or_the_last_seconds() {
+        let seg = |kind, start_secs, end_secs| MediaSegment { kind, start_secs, end_secs };
+        // Credits known: show when they start, play next 15 s into them.
+        let segs = vec![
+            seg(MediaSegmentKind::Intro, 60.0, 120.0),
+            seg(MediaSegmentKind::Outro, 1300.0, 1400.0),
+        ];
+        let w = up_next_window(&segs, 1400.0).unwrap();
+        assert_eq!((w.show_at_secs, w.autoplay_at_secs), (1300.0, 1315.0));
+        // No credits timestamps: the last 25 s, playing next at the end.
+        let w = up_next_window(&segs[..1], 1400.0).unwrap();
+        assert_eq!((w.show_at_secs, w.autoplay_at_secs), (1375.0, 1400.0));
+        // An "Outro" early in the item is not the end credits.
+        let early = vec![seg(MediaSegmentKind::Outro, 100.0, 200.0)];
+        assert_eq!(up_next_window(&early, 1400.0).unwrap().show_at_secs, 1375.0);
+        // Too short, or length unknown.
+        assert!(up_next_window(&[], 90.0).is_none());
+        assert!(up_next_window(&[], 0.0).is_none());
+    }
+
+    #[test]
+    fn live_tv_programme_progress_and_times() {
+        use chrono::TimeZone;
+        let at = |h: u32, m: u32| chrono::Utc.with_ymd_and_hms(2026, 12, 12, h, m, 0).unwrap();
+        let prog = LiveTvProgram {
+            name: "News".into(),
+            episode_title: None,
+            start: Some(at(20, 0)),
+            end: Some(at(21, 0)),
+        };
+        assert_eq!(prog.progress_at(at(20, 15)), Some(0.25));
+        assert_eq!(prog.progress_at(at(19, 0)), Some(0.0));
+        assert_eq!(prog.progress_at(at(22, 0)), Some(1.0));
+        assert!(prog.time_range_label().is_some_and(|l| l.contains('–')));
+        let unknown = LiveTvProgram { start: None, ..prog };
+        assert_eq!(unknown.progress_at(at(20, 15)), None);
+        assert_eq!(unknown.time_range_label(), None);
+    }
+
+    #[test]
+    fn the_next_episode_keeps_the_version_being_watched() {
+        let src = |id: &str, name: &str, height: Option<i32>| {
+            let mut streams = Vec::new();
+            if let Some(h) = height {
+                let mut v: MediaStreamTrack = serde_json::from_value(serde_json::json!({
+                    "index": 0, "streamType": "Video", "codec": "hevc"
+                }))
+                .unwrap();
+                v.height = Some(h);
+                streams.push(v);
+            }
+            MediaSourceItem {
+                id: id.into(),
+                name: name.into(),
+                path: None,
+                container: Some("mkv".into()),
+                size: None,
+                bitrate: None,
+                video_type: None,
+                media_streams: streams,
+            }
+        };
+        // Same names on both episodes.
+        let next = [src("a", "1080p", None), src("b", "4K", None)];
+        assert_eq!(matching_source_id(&src("x", "4k", None), &next), Some("b"));
+        // Names carry the episode title; the tag after " - " still lines up.
+        let next = [src("a", "Show S01E02 - 1080p", None), src("b", "Show S01E02 - 2160p", None)];
+        assert_eq!(matching_source_id(&src("x", "Show S01E01 - 2160p", None), &next), Some("b"));
+        // No usable name: fall back to the picture height.
+        let next = [src("a", "", Some(1080)), src("b", "", Some(2160))];
+        assert_eq!(matching_source_id(&src("x", "", Some(2160)), &next), Some("b"));
+        // Nothing lines up, or only one version: keep the default.
+        assert_eq!(matching_source_id(&src("x", "Director's Cut", Some(720)), &next), None);
+        assert_eq!(matching_source_id(&src("x", "4K", None), &next[..1]), None);
+        assert_eq!(source_label(&src("a", "  ", None)), "MKV");
+    }
+
+    #[test]
+    fn next_episode_skips_missing_ones_and_rolls_into_the_next_season() {
+        let ep = |id: &str, playable: bool| {
+            let mut item = crate::backend::normalizer::normalize_jellyfin_item(
+                &serde_json::json!({ "Id": id, "Name": id, "Type": "Episode" }),
+                "http://h",
+            );
+            item.media_sources = playable.then(|| {
+                vec![MediaSourceItem {
+                    id: id.to_string(),
+                    name: String::new(),
+                    path: None,
+                    container: None,
+                    size: None,
+                    bitrate: None,
+                    video_type: None,
+                    media_streams: Vec::new(),
+                }]
+            });
+            item
+        };
+        let s1 = vec![ep("e1", true), ep("e2", false), ep("e3", true), ep("e4", true)];
+        let s2 = vec![ep("s2e1", false), ep("s2e2", true)];
+        assert_eq!(next_episode_after("e1", &s1, Some(&s2)).map(|e| e.id.as_str()), Some("e3"));
+        assert_eq!(next_episode_after("e3", &s1, Some(&s2)).map(|e| e.id.as_str()), Some("e4"));
+        assert_eq!(next_episode_after("e4", &s1, Some(&s2)).map(|e| e.id.as_str()), Some("s2e2"));
+        assert!(next_episode_after("e4", &s1, None).is_none());
+        assert!(next_episode_after("nope", &s1, Some(&s2)).is_none());
+    }
+
+    #[test]
+    fn per_show_intro_choice_overrides_the_global_setting() {
+        let mut prefs = UserMediaPreferences::default();
+        let choice = |auto_skip| SeriesIntroChoice { series_name: "Show".into(), auto_skip };
+        prefs.series_intro_choices.insert("always".into(), choice(true));
+        prefs.series_intro_choices.insert("never".into(), choice(false));
+
+        assert!(prefs.auto_skip_intros_for(Some("always")));
+        assert!(!prefs.auto_skip_intros_for(Some("never")));
+        assert!(!prefs.auto_skip_intros_for(Some("other")));
+        assert!(!prefs.auto_skip_intros_for(None));
+        assert!(prefs.should_offer_series_auto_skip("other"));
+        assert!(!prefs.should_offer_series_auto_skip("never"));
+
+        prefs.auto_skip_intros = true;
+        assert!(prefs.auto_skip_intros_for(Some("other")));
+        assert!(prefs.auto_skip_intros_for(None));
+        assert!(!prefs.auto_skip_intros_for(Some("never")));
+        assert!(!prefs.should_offer_series_auto_skip("other"));
+
+        let json = serde_json::to_string(&prefs).unwrap();
+        let back: UserMediaPreferences = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.series_intro_choices, prefs.series_intro_choices);
+    }
+
+    #[test]
+    fn skip_prompt_covers_the_segment_until_its_last_second() {
+        let segs = [
+            MediaSegment { kind: MediaSegmentKind::Recap, start_secs: 0.0, end_secs: 45.0 },
+            MediaSegment { kind: MediaSegmentKind::Intro, start_secs: 60.0, end_secs: 150.0 },
+        ];
+        assert_eq!(active_skip_segment(&segs, 0.0), Some(0));
+        assert_eq!(active_skip_segment(&segs, 43.9), Some(0));
+        assert_eq!(active_skip_segment(&segs, 44.5), None);
+        assert_eq!(active_skip_segment(&segs, 59.9), None);
+        assert_eq!(active_skip_segment(&segs, 60.0), Some(1));
+        assert_eq!(active_skip_segment(&segs, 148.9), Some(1));
+        assert_eq!(active_skip_segment(&segs, 150.0), None);
+        assert_eq!(active_skip_segment(&[], 10.0), None);
+    }
 
     fn remote(url: &str, w: i32, h: i32, rating: Option<f32>, votes: Option<i32>, kind: Option<&str>) -> RemoteImageItem {
         RemoteImageItem {

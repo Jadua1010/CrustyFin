@@ -8,13 +8,14 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crate::backend::{
     audio_ranker,
     cache::{CacheManager, default_cache_dir},
-    inbuilt_player::{InbuiltMpvPlayer, InbuiltPlaybackRequest, PlayerSnapshot},
+    inbuilt_player::{ExternalSubtitle, InbuiltMpvPlayer, InbuiltPlaybackRequest, PlayerSnapshot},
     jellyfin::{
         JellyfinService, PlaybackReportMeta, PlaybackSessionReporter, effective_playback_stop_secs,
     },
     models::{
         ColorSchemeMode, CustomThemeSpec, HomeSectionKind, InterfaceFontMode, JellyfinPublicUser,
-        JellyfinServer, JellyfinSession, LibraryView, MediaItem, MpvEngineSettings, MusicArtist,
+        JellyfinServer, JellyfinSession, LibraryView, LiveStreamInfo, LiveTvChannel, MediaItem,
+        MpvEngineSettings, MusicArtist,
         MusicGenreItem, PlaybackEngineMode, SeasonItem, SubtitleStyleSettings, ThemePreferences,
         UiScaleMode, UserHomePreferences, UserMediaPreferences,
     },
@@ -162,6 +163,7 @@ pub enum ViewCategory {
     YouTube,
     Music,
     Playlists,
+    LiveTv,
     Other,
 }
 
@@ -227,6 +229,8 @@ pub fn classify_library(view: &LibraryView) -> ViewCategory {
         ViewCategory::Music
     } else if ct == "playlists" {
         ViewCategory::Playlists
+    } else if ct == "livetv" {
+        ViewCategory::LiveTv
     } else if !ct.is_empty() {
         ViewCategory::Other
     } else if name_l.contains("movie") {
@@ -319,6 +323,12 @@ pub struct CrustyFinState {
     pub youtube_catalog: Vec<MediaItem>,
     pub playlists_catalog: Vec<MediaItem>,
     pub playlists_loading: bool,
+    pub live_tv_channels: Vec<LiveTvChannel>,
+    pub live_tv_loading: bool,
+    pub live_tv_error: Option<String>,
+    pub live_tv_loaded_at: Option<Instant>,
+    /// The channel being tuned, so a second click doesn't open a second tuner stream.
+    pub live_tv_tuning: Option<String>,
     pub library_items: HashMap<String, Vec<MediaItem>>,
     pub library_loading: HashSet<String>,
 
@@ -486,6 +496,11 @@ impl CrustyFinState {
             youtube_catalog: Vec::new(),
             playlists_catalog: Vec::new(),
             playlists_loading: false,
+            live_tv_channels: Vec::new(),
+            live_tv_loading: false,
+            live_tv_error: None,
+            live_tv_loaded_at: None,
+            live_tv_tuning: None,
             library_items: HashMap::new(),
             library_loading: HashSet::new(),
             movies_filter: CatalogFilterMode::All,
@@ -1492,6 +1507,94 @@ impl CrustyFinState {
         self.music_drill_items.clear();
     }
 
+    pub fn load_live_tv(&mut self, cx: &mut Context<Self>) {
+        let Some(sess) = self.active_session.clone() else {
+            return;
+        };
+        let req_gen = self.content_generation;
+        self.live_tv_loading = true;
+        cx.notify();
+        let jf = self.jellyfin.clone();
+        cx.spawn(async move |this: WeakEntity<Self>, cx| {
+            let res = crate::tokio_rt::run_tokio(async move {
+                jf.get_live_tv_channels(&sess.server_url, &sess.user_id, &sess.token).await
+            })
+            .await;
+            let _ = this.update(cx, |state, cx| {
+                if state.content_generation != req_gen {
+                    return;
+                }
+                state.live_tv_loading = false;
+                match res {
+                    Ok(channels) => {
+                        state.live_tv_channels = channels;
+                        state.live_tv_error = None;
+                        state.live_tv_loaded_at = Some(Instant::now());
+                    }
+                    Err(e) => {
+                        state.live_tv_error =
+                            Some(crate::backend::jellyfin::user_facing_error(&e));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Asks the server to tune `channel`, then plays it like any other video.
+    pub fn play_live_channel(&mut self, channel: LiveTvChannel, cx: &mut Context<Self>) {
+        let Some(sess) = self.active_session.clone() else {
+            self.show_toast("Connect to a server first", true, cx);
+            return;
+        };
+        if self.live_tv_tuning.is_some() {
+            return;
+        }
+        self.live_tv_tuning = Some(channel.id.clone());
+        self.show_toast(format!("Tuning {}…", channel.name), false, cx);
+        let jf = self.jellyfin.clone();
+        let channel_id = channel.id.clone();
+        cx.spawn(async move |this: WeakEntity<Self>, cx| {
+            let res = crate::tokio_rt::run_tokio(async move {
+                jf.open_live_stream(&sess.server_url, &sess.user_id, &channel_id, &sess.token)
+                    .await
+            })
+            .await;
+            let _ = this.update(cx, |state, cx| {
+                state.live_tv_tuning = None;
+                match res {
+                    Ok(live) => {
+                        let Some(server_url) =
+                            state.active_session.as_ref().map(|s| s.server_url.clone())
+                        else {
+                            return;
+                        };
+                        let item = normalize_jellyfin_item(
+                            &serde_json::json!({
+                                "Id": channel.id,
+                                "Name": channel.name,
+                                "Type": "TvChannel",
+                                "Overview": channel.program.as_ref().map(|p| p.name.clone()).unwrap_or_default(),
+                            }),
+                            &server_url,
+                        );
+                        let prefs = state.media_prefs.clone();
+                        let mpv_cfg = state.mpv_settings.clone();
+                        state.spawn_mpv_for_item(
+                            item, None, None, None, false, prefs, mpv_cfg, Some(live), cx,
+                        );
+                    }
+                    Err(e) => {
+                        state.show_toast(crate::backend::jellyfin::user_facing_error(&e), true, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub fn load_playlists_catalog(&mut self, cx: &mut Context<Self>) {
         let Some(sess) = self.active_session.clone() else {
             return;
@@ -1781,6 +1884,15 @@ impl CrustyFinState {
             ViewCategory::Playlists => {
                 if self.playlists_catalog.is_empty() && !self.playlists_loading {
                     self.load_playlists_catalog(cx);
+                }
+            }
+            ViewCategory::LiveTv => {
+                // What's on changes all the time, so refresh the guide when it's a minute old.
+                let stale = self
+                    .live_tv_loaded_at
+                    .is_none_or(|t| t.elapsed() > Duration::from_secs(60));
+                if stale && !self.live_tv_loading {
+                    self.load_live_tv(cx);
                 }
             }
             ViewCategory::Other => {
@@ -2080,6 +2192,10 @@ impl CrustyFinState {
                 self.load_playlists_catalog(cx);
                 self.show_toast("Refreshing Playlists...", false, cx);
             }
+            ViewCategory::LiveTv => {
+                self.load_live_tv(cx);
+                self.show_toast("Refreshing Live TV...", false, cx);
+            }
             _ => {
                 self.load_content(cx);
                 self.show_toast("Refreshing library feeds...", false, cx);
@@ -2100,6 +2216,31 @@ impl CrustyFinState {
     }
 
     pub fn open_details(&mut self, item: MediaItem, cx: &mut Context<Self>) {
+        self.open_details_on_season(item, None, cx);
+    }
+
+    /// Opens the show an episode belongs to, on that episode's season.
+    pub fn open_series_of(&mut self, episode: &MediaItem, cx: &mut Context<Self>) {
+        let Some(series_id) = episode.series_id.clone().filter(|s| !s.is_empty()) else {
+            return;
+        };
+        let Some(server_url) = self.active_session.as_ref().map(|s| s.server_url.clone()) else {
+            return;
+        };
+        // A placeholder until the full details arrive (open_details fetches them by id).
+        let series = crate::backend::normalizer::normalize_jellyfin_item(
+            &serde_json::json!({
+                "Id": series_id,
+                "Name": episode.series_title.clone().unwrap_or_default(),
+                "Type": "Series",
+            }),
+            &server_url,
+        );
+        self.open_details_on_season(series, episode.season_id.clone(), cx);
+    }
+
+    /// Like `open_details`; for a show, `season_id` picks the season shown first.
+    fn open_details_on_season(&mut self, item: MediaItem, season_id: Option<String>, cx: &mut Context<Self>) {
         self.clear_hero_hover();
         self.context_menu = None;
         self.details_more_menu_open = false;
@@ -2151,7 +2292,9 @@ impl CrustyFinState {
                         .fetch_typed_show_seasons(&url, &uid, &details.id, &tok)
                         .await
                         .unwrap_or_default();
-                    let first_season_id = seasons.first().map(|s| s.id.clone());
+                    let first_season_id = season_id
+                        .filter(|id| seasons.iter().any(|s| &s.id == id))
+                        .or_else(|| seasons.first().map(|s| s.id.clone()));
                     let episodes = if let Some(sid) = first_season_id.as_deref() {
                         jf.fetch_typed_season_episodes(&url, &uid, &details.id, sid, &tok)
                             .await
@@ -2663,7 +2806,7 @@ impl CrustyFinState {
 
                 let _ = this.update(cx, |state, cx| match target_ep {
                     Ok(ep) => {
-                        state.spawn_mpv_for_item(ep, None, None, None, true, prefs, mpv_cfg, cx);
+                        state.spawn_mpv_for_item(ep, None, None, None, true, prefs, mpv_cfg, None, cx);
                     }
                     Err(e) => {
                         state.show_toast(format!("Playback error: {}", e), true, cx);
@@ -2695,6 +2838,7 @@ impl CrustyFinState {
             resume,
             prefs,
             mpv_cfg,
+            None,
             cx,
         );
     }
@@ -2734,7 +2878,10 @@ impl CrustyFinState {
         media_source_id: Option<String>,
         initial_pos_secs: f64,
     ) -> PlaybackSessionReporter {
-        let meta = PlaybackReportMeta::new(item_id, media_source_id);
+        self.reporter_for(PlaybackReportMeta::new(item_id, media_source_id), initial_pos_secs)
+    }
+
+    fn reporter_for(&self, meta: PlaybackReportMeta, initial_pos_secs: f64) -> PlaybackSessionReporter {
         let (url, tok) = self
             .active_session
             .as_ref()
@@ -2958,21 +3105,54 @@ impl CrustyFinState {
             ),
         };
 
+        // mpv numbers only the tracks inside the stream. Files stored next to the video (which
+        // Jellyfin lists first) are not part of it, so they are left out of the numbering.
         let aid_arg = chosen_audio_idx.map(|jf_idx| {
             let pos = tracks
                 .iter()
-                .filter(|t| t.stream_type.eq_ignore_ascii_case("Audio"))
+                .filter(|t| t.stream_type.eq_ignore_ascii_case("Audio") && !t.is_external)
                 .position(|t| t.index == jf_idx)
                 .map(|p| p + 1)
                 .unwrap_or(1);
             pos.to_string()
         });
 
+        let is_sub = |t: &&crate::backend::models::MediaStreamTrack| t.stream_type.eq_ignore_ascii_case("Subtitle");
+        let embedded_subs: Vec<_> = tracks.iter().filter(is_sub).filter(|t| !t.is_external).collect();
+        let mut external_subtitles: Vec<ExternalSubtitle> = Vec::new();
+        if !is_audio && !audio_only {
+            for t in tracks.iter().filter(is_sub).filter(|t| t.is_external) {
+                let Some(url) = crate::backend::normalizer::build_subtitle_stream_url(
+                    &sess.server_url,
+                    &item.id,
+                    resolved_source_id.as_deref(),
+                    t.index,
+                    &t.codec,
+                ) else {
+                    continue;
+                };
+                let title = t
+                    .display_title
+                    .clone()
+                    .or_else(|| t.title.clone())
+                    .or_else(|| t.language.clone())
+                    .unwrap_or_else(|| "External".to_string());
+                external_subtitles.push(ExternalSubtitle {
+                    url,
+                    title,
+                    lang: t.language.clone(),
+                    mpv_track_id: embedded_subs.len() + external_subtitles.len() + 1,
+                    select: chosen_sub_idx == Some(t.index),
+                });
+            }
+        }
+
         let sid_arg = match chosen_sub_idx {
+            // An external file is selected when it is added, after the stream has loaded.
+            Some(_) if external_subtitles.iter().any(|s| s.select) => Some("no".to_string()),
             Some(jf_idx) => Some(
-                tracks
+                embedded_subs
                     .iter()
-                    .filter(|t| t.stream_type.eq_ignore_ascii_case("Subtitle"))
                     .position(|t| t.index == jf_idx)
                     .map(|p| (p + 1).to_string())
                     .unwrap_or_else(|| "1".to_string()),
@@ -3032,6 +3212,7 @@ impl CrustyFinState {
             audio_lang: alang_arg,
             subtitle_lang: Some(prefs.preferred_subtitle_language.clone()),
             subtitle_style: self.subtitle_settings,
+            external_subtitles,
             audio_only,
             initial_volume: audio_only.then_some(self.music_volume),
             initial_muted: audio_only && self.music_muted,
@@ -3410,10 +3591,24 @@ impl CrustyFinState {
         resume: bool,
         prefs: UserMediaPreferences,
         mpv_cfg: MpvEngineSettings,
+        live: Option<LiveStreamInfo>,
         cx: &mut Context<Self>,
     ) {
         let Some(sess) = self.active_session.clone() else {
             return;
+        };
+        // A Live TV stream plays from where the server opened it, from "now", and its reports
+        // name the stream so the server can close the tuner afterwards.
+        let use_live = |req: &mut InbuiltPlaybackRequest| {
+            if let Some(live) = &live {
+                req.stream_url = live.url.clone();
+                req.start_seconds = None;
+                req.external_subtitles.clear();
+            }
+        };
+        let make_reporter = |state: &Self, item_id: &str, source: Option<String>, start: f64| match &live {
+            Some(live) => state.reporter_for(PlaybackReportMeta::for_live_stream(item_id, live), 0.0),
+            None => state.create_playback_reporter(item_id, source, start),
         };
 
         if mpv_cfg.playback_mode == PlaybackEngineMode::Inbuilt {
@@ -3436,7 +3631,7 @@ impl CrustyFinState {
             if self.active_pip_session.is_some() || self.active_pip_window.is_some() {
                 self.close_active_pip_window(true, cx);
             }
-            let Some((req, resolved_source_id, is_local, method_label)) = self
+            let Some((mut req, resolved_source_id, is_local, method_label)) = self
                 .build_inbuilt_playback_request(
                     &item,
                     source_override.as_deref(),
@@ -3447,9 +3642,11 @@ impl CrustyFinState {
             else {
                 return;
             };
+            use_live(&mut req);
             let stream_url = req.stream_url.clone();
             let title = req.title.clone();
-            let reporter = self.create_playback_reporter(
+            let reporter = make_reporter(
+                self,
                 &item.id,
                 resolved_source_id.clone(),
                 req.start_seconds.unwrap_or(0) as f64,
@@ -3477,7 +3674,7 @@ impl CrustyFinState {
 
         let mpv_cfg = self.mpv_settings.clone();
         self.shutdown_active_music_session(cx);
-        let Some((req, resolved_source_id, _, _)) = self.build_inbuilt_playback_request(
+        let Some((mut req, resolved_source_id, _, _)) = self.build_inbuilt_playback_request(
             &item,
             source_override.as_deref(),
             audio_override,
@@ -3486,16 +3683,19 @@ impl CrustyFinState {
         ) else {
             return;
         };
+        use_live(&mut req);
         let stream_url = req.stream_url;
         let title = req.title;
         let start_secs = req.start_seconds;
         let aid_arg = req.audio_id;
         let sid_arg = req.subtitle_id;
         let alang_arg = req.audio_lang;
+        let external_subtitles = req.external_subtitles;
 
         let tok = sess.token.clone();
         let item_id = item.id.clone();
-        let reporter = self.create_playback_reporter(
+        let reporter = make_reporter(
+            self,
             &item_id,
             resolved_source_id,
             start_secs.unwrap_or(0) as f64,
@@ -3519,6 +3719,7 @@ impl CrustyFinState {
                             sid_arg.as_deref(),
                             alang_arg.as_deref(),
                             Some(&prefs.preferred_subtitle_language),
+                            &external_subtitles,
                         )
                     }
                 })
@@ -4251,6 +4452,10 @@ mod tests {
         assert_eq!(
             classify_library(&view("Collections", Some("boxsets"))),
             ViewCategory::Other
+        );
+        assert_eq!(
+            classify_library(&view("Live TV", Some("livetv"))),
+            ViewCategory::LiveTv
         );
         assert_eq!(
             classify_library(&view("Documentaries", None)),

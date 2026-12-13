@@ -34,11 +34,12 @@ fn install_panic_hook() {
     std::panic::set_hook(Box::new(move |info| {
         let thread = std::thread::current();
         let report = format!(
-            "[{}] CrustyFin {} panic on thread '{}': {}\n",
+            "[{}] CrustyFin {} panic on thread '{}': {}\nBacktrace:\n{}\n",
             chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
             env!("CARGO_PKG_VERSION"),
             thread.name().unwrap_or("<unnamed>"),
-            info
+            info,
+            std::backtrace::Backtrace::force_capture()
         );
         let report = backend::normalizer::redact_secrets_in_text(&report);
         let dir = backend::cache::default_cache_dir();

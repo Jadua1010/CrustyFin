@@ -2321,6 +2321,7 @@ impl SettingsModal {
                                 ViewCategory::YouTube => IconName::Video,
                                 ViewCategory::Music => IconName::Music,
                                 ViewCategory::Playlists => IconName::Layers,
+                                ViewCategory::LiveTv => IconName::Radio,
                                 _ => IconName::FolderTree,
                             };
                             let kind_label = view
@@ -3523,6 +3524,85 @@ impl Render for SettingsModal {
                                                             }),
                                                         )
                                                     })),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(10.))
+                                            .child(
+                                                div()
+                                                    .text_size(px(12.))
+                                                    .font_weight(gpui::FontWeight::BOLD)
+                                                    .text_color(colors::text_muted())
+                                                    .child("INTROS"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .grid()
+                                                    .grid_cols(2)
+                                                    .gap(px(10.))
+                                                    .child(intro_mode_card(false, "Ask to Skip", "Show a Skip Intro button", prefs.auto_skip_intros, cx))
+                                                    .child(intro_mode_card(true, "Skip Automatically", "Jump straight past intros", prefs.auto_skip_intros, cx)),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(11.))
+                                                    .text_color(colors::text_muted())
+                                                    .child("Uses the intro timestamps your server provides, for example from the Intro Skipper plugin. Applies to the built-in player. When you skip an intro yourself, CrustyFin asks whether to skip that show's intros automatically."),
+                                            )
+                                            .when(!prefs.series_intro_choices.is_empty(), |col| {
+                                                let mut shows: Vec<_> = prefs
+                                                    .series_intro_choices
+                                                    .iter()
+                                                    .map(|(id, c)| (id.clone(), c.clone()))
+                                                    .collect();
+                                                shows.sort_by_key(|(_, c)| c.series_name.to_lowercase());
+                                                col.child(
+                                                    div()
+                                                        .mt(px(6.))
+                                                        .text_size(px(12.))
+                                                        .font_weight(gpui::FontWeight::BOLD)
+                                                        .text_color(colors::text_muted())
+                                                        .child("SHOWS WITH THEIR OWN SETTING"),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .flex_col()
+                                                        .gap(px(6.))
+                                                        .children(shows.into_iter().map(|(series_id, choice)| {
+                                                            series_intro_row(series_id, choice, ui_scale, cx).into_any_element()
+                                                        })),
+                                                )
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(10.))
+                                            .child(
+                                                div()
+                                                    .text_size(px(12.))
+                                                    .font_weight(gpui::FontWeight::BOLD)
+                                                    .text_color(colors::text_muted())
+                                                    .child("NEXT EPISODE"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .grid()
+                                                    .grid_cols(2)
+                                                    .gap(px(10.))
+                                                    .child(next_episode_card(true, "Play Automatically", "Count down during the credits, then play it", prefs.auto_play_next, cx))
+                                                    .child(next_episode_card(false, "Stop After Episode", "Offer the next episode without playing it", prefs.auto_play_next, cx)),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(11.))
+                                                    .text_color(colors::text_muted())
+                                                    .child("Applies to the built-in player. Up next appears when the credits start (if your server has their timestamps) or near the end. Press N or the next button to skip ahead any time."),
                                             ),
                                     ),
                                 SettingsTab::HomeLayout => {
@@ -5556,9 +5636,154 @@ fn sub_mode_card(
     cur_mode: &str,
     cx: &mut Context<SettingsModal>,
 ) -> impl IntoElement {
-    let active = cur_mode == mode;
     let m = mode.to_string();
-    let card_id = format!("st-smode-{}", mode);
+    choice_card(
+        format!("st-smode-{}", mode),
+        title,
+        desc,
+        cur_mode == mode,
+        cx.listener(move |this, _, _, cx| {
+            this.app_state.update(cx, |s, cx| {
+                s.media_prefs.default_subtitle_mode = m.clone();
+                s.save_media_prefs();
+                cx.notify();
+            });
+            this.flash_saved(cx);
+        }),
+    )
+}
+
+fn intro_mode_card(
+    auto_skip: bool,
+    title: &'static str,
+    desc: &'static str,
+    cur_auto_skip: bool,
+    cx: &mut Context<SettingsModal>,
+) -> impl IntoElement {
+    choice_card(
+        format!("st-intro-{}", if auto_skip { "auto" } else { "ask" }),
+        title,
+        desc,
+        cur_auto_skip == auto_skip,
+        cx.listener(move |this, _, _, cx| {
+            this.app_state.update(cx, |s, cx| {
+                s.media_prefs.auto_skip_intros = auto_skip;
+                s.save_media_prefs();
+                cx.notify();
+            });
+            this.flash_saved(cx);
+        }),
+    )
+}
+
+fn next_episode_card(
+    auto_play: bool,
+    title: &'static str,
+    desc: &'static str,
+    cur_auto_play: bool,
+    cx: &mut Context<SettingsModal>,
+) -> impl IntoElement {
+    choice_card(
+        format!("st-next-ep-{}", if auto_play { "auto" } else { "stop" }),
+        title,
+        desc,
+        cur_auto_play == auto_play,
+        cx.listener(move |this, _, _, cx| {
+            this.app_state.update(cx, |s, cx| {
+                s.media_prefs.auto_play_next = auto_play;
+                s.save_media_prefs();
+                cx.notify();
+            });
+            this.flash_saved(cx);
+        }),
+    )
+}
+
+/// One show's remembered intro choice: switch it between skipping and asking, or remove it so the
+/// show follows the setting above again.
+fn series_intro_row(
+    series_id: String,
+    choice: crate::backend::models::SeriesIntroChoice,
+    ui_scale: f32,
+    cx: &mut Context<SettingsModal>,
+) -> impl IntoElement {
+    let set_choice = |series_id: String, auto_skip: Option<bool>| {
+        move |this: &mut SettingsModal, _: &gpui::ClickEvent, _: &mut Window, cx: &mut Context<SettingsModal>| {
+            this.app_state.update(cx, |s, cx| {
+                match auto_skip {
+                    Some(v) => {
+                        if let Some(c) = s.media_prefs.series_intro_choices.get_mut(&series_id) {
+                            c.auto_skip = v;
+                        }
+                    }
+                    None => {
+                        s.media_prefs.series_intro_choices.remove(&series_id);
+                    }
+                }
+                s.save_media_prefs();
+                cx.notify();
+            });
+            this.flash_saved(cx);
+        }
+    };
+    div()
+        .px(px(12.))
+        .py(px(8.))
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .rounded(radii::control())
+        .bg(colors::modal_wizard())
+        .border_1()
+        .border_color(colors::border_subtle())
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(13.))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(colors::text_primary())
+                .child(ellipsis(choice.series_name.clone())),
+        )
+        .child(option_pill(
+            SharedString::from(format!("st-intro-show-auto-{}", series_id)),
+            "Skip automatically",
+            choice.auto_skip,
+            ui_scale,
+            cx.listener(set_choice(series_id.clone(), Some(true))),
+        ))
+        .child(option_pill(
+            SharedString::from(format!("st-intro-show-ask-{}", series_id)),
+            "Ask",
+            !choice.auto_skip,
+            ui_scale,
+            cx.listener(set_choice(series_id.clone(), Some(false))),
+        ))
+        .child(
+            div()
+                .id(SharedString::from(format!("st-intro-show-rm-{}", series_id)))
+                .cursor(CursorStyle::PointingHand)
+                .size(px(26.))
+                .rounded(px(6.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .hover(|s| s.bg(colors::red_tint()))
+                .on_click(cx.listener(set_choice(series_id, None)))
+                .child(icon(IconName::Trash2, 13., colors::red_light())),
+        )
+}
+
+/// A selectable card with a title and a one-line description, for a setting with a few named
+/// choices.
+fn choice_card(
+    card_id: String,
+    title: &'static str,
+    desc: &'static str,
+    active: bool,
+    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> impl IntoElement {
     let card_id_h = card_id.clone();
     let card_t = transitions::is_hover_animated(&card_id);
     div()
@@ -5578,14 +5803,7 @@ fn sub_mode_card(
                 cx,
             );
         })
-        .on_click(cx.listener(move |this, _, _, cx| {
-            this.app_state.update(cx, |s, cx| {
-                s.media_prefs.default_subtitle_mode = m.clone();
-                s.save_media_prefs();
-                cx.notify();
-            });
-            this.flash_saved(cx);
-        }))
+        .on_click(on_click)
         .child(hover_pill_layer(
             card_t,
             2.0,

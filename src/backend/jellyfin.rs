@@ -10,14 +10,15 @@ use super::metadata::{
     parse_remote_search_results, rank_and_filter_remote_search_results, remote_search_target,
 };
 use super::models::{
-    ActivityLogEntry, JellyfinPublicUser, LocalImageItem, MediaItem, MusicArtist, MusicGenreItem,
-    RemoteImageItem, RemoteImagesResponse, ScheduledTaskInfo, SeasonItem, ServerPlayState,
+    ActivityLogEntry, JellyfinPublicUser, LiveStreamInfo, LiveTvChannel, LocalImageItem, MediaItem,
+    MediaSegment, MusicArtist,
+    MusicGenreItem, RemoteImageItem, RemoteImagesResponse, ScheduledTaskInfo, SeasonItem, ServerPlayState,
     ServerSessionInfo, ServerSystemInfo, ServerVirtualFolder, TaskExecutionResult,
     TranscodingInfo,
 };
 use super::normalizer::{
-    build_image_url, normalize_jellyfin_item, normalize_season_item, normalize_server_url,
-    resolution_rank,
+    build_image_url, live_stream_from_playback_info, normalize_jellyfin_item,
+    normalize_live_tv_channel, normalize_season_item, normalize_server_url, resolution_rank,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -187,6 +188,8 @@ pub struct PlaybackReportMeta {
     pub item_id: String,
     pub media_source_id: Option<String>,
     pub play_session_id: String,
+    /// Set for Live TV. Reporting it with the stop lets the server close the tuner stream.
+    pub live_stream_id: Option<String>,
 }
 
 impl PlaybackReportMeta {
@@ -202,7 +205,18 @@ impl PlaybackReportMeta {
             item_id: item_id.into(),
             media_source_id: media_source_id.filter(|s| !s.trim().is_empty()),
             play_session_id: format!("cf-{:x}-{:x}", ts, seq),
+            live_stream_id: None,
         }
+    }
+
+    /// Reports for a live stream the server opened, under the play session it opened it in.
+    pub fn for_live_stream(item_id: impl Into<String>, live: &LiveStreamInfo) -> Self {
+        let mut meta = Self::new(item_id, Some(live.media_source_id.clone()));
+        if let Some(ps) = live.play_session_id.clone().filter(|s| !s.is_empty()) {
+            meta.play_session_id = ps;
+        }
+        meta.live_stream_id = live.live_stream_id.clone();
+        meta
     }
 }
 
@@ -1180,6 +1194,100 @@ impl JellyfinService {
         Ok(())
     }
 
+    /// Live TV channels with the programme each is showing now.
+    pub async fn get_live_tv_channels(
+        &self,
+        server_url: &str,
+        user_id: &str,
+        token: &str,
+    ) -> Result<Vec<LiveTvChannel>> {
+        let clean = normalize_server_url(server_url);
+        let url = format!(
+            "{}/LiveTv/Channels?userId={}&addCurrentProgram=true&enableImages=true&enableImageTypes=Primary&enableUserData=false&sortBy=SortName&fields=PrimaryImageAspectRatio",
+            clean,
+            urlencoding::encode(user_id)
+        );
+        let resp = self
+            .client
+            .get(&url)
+            .headers(Self::auth_headers(&clean, Some(token)))
+            .send_tracked()
+            .await?;
+        if !resp.status().is_success() {
+            anyhow::bail!("Failed to fetch Live TV channels: HTTP {}", resp.status());
+        }
+        let data: serde_json::Value = resp.json().await?;
+        Ok(data["Items"]
+            .as_array()
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|v| normalize_live_tv_channel(v, &clean))
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+
+    /// Asks the server to tune a Live TV channel and returns where to play it. The server keeps
+    /// the tuner open until a playback stop naming the stream (see `PlaybackReportMeta`).
+    pub async fn open_live_stream(
+        &self,
+        server_url: &str,
+        user_id: &str,
+        channel_id: &str,
+        token: &str,
+    ) -> Result<LiveStreamInfo> {
+        let clean = normalize_server_url(server_url);
+        let url = format!(
+            "{}/Items/{}/PlaybackInfo?userId={}&autoOpenLiveStream=true",
+            clean,
+            crate::backend::normalizer::encode_path_segment(channel_id),
+            urlencoding::encode(user_id)
+        );
+        // mpv plays nearly anything, so say so: the tuner's own stream is preferred and the
+        // server only transcodes (to HLS) when it can't hand that out.
+        let body = serde_json::json!({
+            "UserId": user_id,
+            "AutoOpenLiveStream": true,
+            "EnableDirectPlay": true,
+            "EnableDirectStream": true,
+            "EnableTranscoding": true,
+            "AllowVideoStreamCopy": true,
+            "AllowAudioStreamCopy": true,
+            "MaxStreamingBitrate": 200_000_000,
+            "DeviceProfile": {
+                "Name": "CrustyFin",
+                "MaxStreamingBitrate": 200_000_000,
+                "DirectPlayProfiles": [{ "Type": "Video" }, { "Type": "Audio" }],
+                "TranscodingProfiles": [{
+                    "Container": "ts", "Type": "Video", "Protocol": "hls", "Context": "Streaming",
+                    "VideoCodec": "h264,hevc", "AudioCodec": "aac,ac3,eac3,mp3"
+                }],
+                "SubtitleProfiles": [
+                    { "Format": "srt", "Method": "Embed" },
+                    { "Format": "ass", "Method": "Embed" },
+                    { "Format": "dvbsub", "Method": "Embed" }
+                ]
+            }
+        });
+        let resp = self
+            .client
+            .post(&url)
+            .headers(Self::auth_headers(&clean, Some(token)))
+            .json(&body)
+            .send_tracked()
+            .await?;
+        if !resp.status().is_success() {
+            anyhow::bail!("The server couldn't tune this channel (HTTP {})", resp.status());
+        }
+        let data: serde_json::Value = resp.json().await?;
+        if let Some(code) = data["ErrorCode"].as_str().filter(|c| !c.is_empty()) {
+            anyhow::bail!("The server couldn't tune this channel ({code})");
+        }
+        live_stream_from_playback_info(&clean, channel_id, &data)
+            .context("The server didn't return a stream for this channel")
+    }
+
     /// Fetch full item details including MediaStreams, People, MediaSources
     pub async fn get_item_details(
         &self,
@@ -1538,6 +1646,9 @@ impl JellyfinService {
                 "MediaSourceId".into(),
                 serde_json::Value::String(src_id.to_string()),
             );
+        }
+        if let Some(ls) = meta.live_stream_id.as_deref() {
+            map.insert("LiveStreamId".into(), serde_json::Value::String(ls.to_string()));
         }
         map.insert(
             "PositionTicks".into(),
@@ -2597,6 +2708,34 @@ impl JellyfinService {
             .iter()
             .map(|ep| normalize_jellyfin_item(ep, &clean))
             .collect())
+    }
+
+    /// Fetch an item's skippable segments (intro, credits, recap...). Jellyfin 10.10+ serves them
+    /// at `/MediaSegments/{itemId}`, which is how segment plugins such as Intro Skipper reach
+    /// clients. Older servers lack the route (404), which reads as "no segments".
+    pub async fn fetch_media_segments(
+        &self,
+        server_url: &str,
+        item_id: &str,
+        token: &str,
+    ) -> Result<Vec<MediaSegment>> {
+        let clean = normalize_server_url(server_url);
+        let url = format!(
+            "{}/MediaSegments/{}",
+            clean,
+            crate::backend::normalizer::encode_path_segment(item_id)
+        );
+        let resp = self
+            .client
+            .get(&url)
+            .headers(Self::auth_headers(&clean, Some(token)))
+            .send_tracked()
+            .await?;
+        if resp.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(Vec::new());
+        }
+        let data: serde_json::Value = Self::send_json(resp, "Loading media segments").await?;
+        Ok(super::models::parse_media_segments(&data))
     }
 
     pub async fn fetch_typed_item_images(

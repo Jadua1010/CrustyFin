@@ -390,5 +390,56 @@ pub fn select_preferred_subtitle_track(
             return Some(sub_tracks[0].index);
         }
 
-    None
+    // "Always" means always: a subtitle file without a language tag (common for an `.srt` saved
+    // next to the video) is most likely in the viewer's language, so show it, as Jellyfin does.
+    sub_tracks
+        .iter()
+        .find(|t| {
+            !t.is_forced.unwrap_or(false)
+                && t.language
+                    .as_deref()
+                    .map(|l| l.trim().is_empty() || l.eq_ignore_ascii_case("und"))
+                    .unwrap_or(true)
+        })
+        .map(|t| t.index)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sub(index: i32, lang: Option<&str>, forced: bool, external: bool) -> MediaStreamTrack {
+        MediaStreamTrack {
+            index,
+            stream_type: "Subtitle".into(),
+            codec: "subrip".into(),
+            language: lang.map(str::to_string),
+            display_title: None,
+            title: None,
+            is_default: None,
+            is_forced: Some(forced),
+            channels: None,
+            channel_layout: None,
+            bit_rate: None,
+            width: None,
+            height: None,
+            is_external: external,
+        }
+    }
+
+    #[test]
+    fn always_mode_falls_back_to_an_untagged_subtitle_file() {
+        // An `.srt` next to the video with no language tag, like a downloaded subtitle.
+        let tracks = vec![sub(0, None, false, true)];
+        assert_eq!(select_preferred_subtitle_track(&tracks, "always", "eng", Some("eng")), Some(0));
+        // A track in the preferred language still wins over the untagged one.
+        let tracks = vec![sub(0, None, false, true), sub(3, Some("eng"), false, false)];
+        assert_eq!(select_preferred_subtitle_track(&tracks, "always", "eng", Some("eng")), Some(3));
+        // Other languages and forced-only tracks are not shown by the fallback.
+        let tracks = vec![sub(2, Some("fra"), false, false), sub(3, None, true, false)];
+        assert_eq!(select_preferred_subtitle_track(&tracks, "always", "eng", Some("eng")), None);
+        // Off stays off.
+        let tracks = vec![sub(0, None, false, true)];
+        assert_eq!(select_preferred_subtitle_track(&tracks, "off", "eng", Some("eng")), None);
+    }
 }

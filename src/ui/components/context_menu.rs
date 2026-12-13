@@ -1,7 +1,9 @@
 use gpui::{
-    AnimationExt, ClipboardItem, CursorStyle, Entity, IntoElement, MouseButton, Window, div,
-    prelude::*, px,
+    AnimationExt, ClipboardItem, CursorStyle, Entity, IntoElement, MouseButton, SharedString,
+    Window, div, prelude::*, px,
 };
+
+use crate::backend::models::source_label;
 
 use crate::backend::normalizer::{build_stream_url_with_options, redact_url_token};
 use crate::ui::app_state::{ActiveModal, ContextMenuState, CrustyFinState};
@@ -51,8 +53,19 @@ pub fn render_context_menu(
     // Editing images/metadata, Identify and Refresh need an administrator; for other users the
     // server answers 403, so only offer them when the account isn't known to be a regular user.
     let show_admin = state.user_is_admin != Some(false);
-    let rows = if show_admin { 4u8 } else { 0 } + (show_media_info as u8) + (!hide_copy_url as u8);
-    let menu_h = px(8. + f32::from(rows.max(1)) * 40.);
+    // An item with several files (a 4K and a 1080p copy, a director's cut) can be played in
+    // any of them from here, so episodes get the choice movies have on their details page.
+    let versions: Vec<_> = item
+        .media_sources
+        .as_deref()
+        .filter(|s| s.len() > 1)
+        .map(|s| s.iter().map(|src| (src.id.clone(), source_label(src))).collect())
+        .unwrap_or_default();
+    let rows = if show_admin { 4u8 } else { 0 }
+        + (show_media_info as u8)
+        + (!hide_copy_url as u8)
+        + versions.len().min(20) as u8;
+    let menu_h = px(8. + f32::from(rows.max(1)) * 40. + if versions.is_empty() { 0. } else { 38. });
     let panel_bg = ambient
         .map(|a| a.popover_bg())
         .unwrap_or_else(colors::popover_bg);
@@ -120,6 +133,39 @@ pub fn render_context_menu(
                 .flex()
                 .flex_col()
                 .gap(px(2.))
+                .when(!versions.is_empty(), |col| {
+                    let has_more = show_admin || show_media_info || !hide_copy_url;
+                    col.child(
+                        div()
+                            .px(px(10.))
+                            .pt(px(6.))
+                            .pb(px(2.))
+                            .text_size(px(10.))
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(colors::text_subtle())
+                            .child("PLAY VERSION"),
+                    )
+                    .children(versions.iter().map(|(sid, label)| {
+                        let st = entity.clone();
+                        let item_c = item.clone();
+                        let sid = sid.clone();
+                        ctx_row_inner(
+                            format!("ctx-version-{sid}"),
+                            IconName::PlayFilled,
+                            label.clone(),
+                            false,
+                            move |_, _, cx| {
+                                st.update(cx, |s, cx| {
+                                    s.context_menu = None;
+                                    s.play_item(item_c.clone(), Some(sid.clone()), None, None, true, cx);
+                                });
+                            },
+                        )
+                    }))
+                    .when(has_more, |col| {
+                        col.child(div().h(px(1.)).my(px(4.)).bg(colors::border_subtle()))
+                    })
+                })
                 .when(rows == 0, |col| {
                     col.child(
                         div()
@@ -287,17 +333,19 @@ fn ctx_row_window(
 }
 
 fn ctx_row_inner(
-    id: &'static str,
+    id: impl Into<SharedString>,
     ic: IconName,
-    label: &'static str,
+    label: impl Into<SharedString>,
     disabled: bool,
     on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> impl IntoElement {
+    let id: SharedString = id.into();
     let row_t = if disabled {
         0.0
     } else {
-        transitions::is_hover_animated(id)
+        transitions::is_hover_animated(&id)
     };
+    let hover_key = id.clone();
     div()
         .id(id)
         .relative()
@@ -321,7 +369,7 @@ fn ctx_row_inner(
         })
         .when(!disabled, |el| {
             el.on_hover(move |hovered, window, cx| {
-                transitions::set_target(id, if *hovered { 1.0 } else { 0.0 }, 160, window, cx);
+                transitions::set_target(&hover_key, if *hovered { 1.0 } else { 0.0 }, 160, window, cx);
             })
             .on_click(move |ev, win, cx| on_click(ev, win, cx))
         })
@@ -351,7 +399,7 @@ fn ctx_row_inner(
                 lerp_hsla(colors::text_muted(), colors::text_primary(), row_t)
             },
         ))
-        .child(label)
+        .child(div().flex_1().min_w_0().truncate().child(crate::ui::widgets::ellipsis_text::ellipsis(label)))
 }
 
 pub fn render_text_input_context_menu(

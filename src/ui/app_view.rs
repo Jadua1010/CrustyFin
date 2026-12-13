@@ -11,6 +11,7 @@ use gpui::{
 use crate::backend::models::HomeSectionKind;
 use crate::ui::app_state::{ActiveModal, CrustyFinState, SettingsTab, ViewCategory};
 use crate::ui::components::{
+    catalog_live_tv::render_live_tv_catalog,
     catalog_movies::{render_custom_collection_catalog, render_movies_catalog},
     catalog_music::render_music_catalog,
     catalog_shows::render_shows_catalog,
@@ -1310,6 +1311,11 @@ impl Render for CrustyFinApp {
                                     &metrics,
                                 ))
                             }
+                            ViewCategory::LiveTv => scroll_body.child(render_live_tv_catalog(
+                                state,
+                                entity.clone(),
+                                &metrics,
+                            )),
                             ViewCategory::Other => scroll_body.child(
                                 render_custom_collection_catalog(state, entity.clone(), &metrics),
                             ),

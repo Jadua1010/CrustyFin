@@ -2,7 +2,7 @@
 
 use std::cell::Cell;
 use crate::ui::widgets::ellipsis_text::ellipsis;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -23,8 +23,9 @@ use crate::backend::inbuilt_player::{
 };
 use crate::backend::metadata::{format_date_ymd, truncate_text_at_word};
 use crate::backend::models::{
-    MediaItem, SeasonItem, SubtitleBgStyle, SubtitleColorPreset, SubtitleSizePreset,
-    SubtitleStyleSettings,
+    MediaItem, MediaSegment, MediaSegmentKind, SeasonItem, SubtitleBgStyle, SubtitleColorPreset,
+    SubtitleSizePreset, SubtitleStyleSettings, UpNextWindow, active_skip_segment, entered_by_playback,
+    matching_source_id, next_episode_after, up_next_window,
 };
 use crate::backend::normalizer::build_image_url;
 use crate::ui::app_state::CrustyFinState;
@@ -41,6 +42,27 @@ const IDLE_HUD_TIMEOUT_MS: u64 = 2600;
 const PAUSE_SHOWCASE_DELAY_MS: u64 = 2000;
 const PIP_WIDTH_PX: f32 = 464.0;
 const PIP_HEIGHT_PX: f32 = 261.0;
+/// The skip button stays up this long after the playhead enters a segment, then shows only with
+/// the rest of the controls.
+const SKIP_PROMPT_AUTO_HIDE_MS: u64 = 8000;
+/// After a skip, the skipped segment's button stays down this long, so a stale position report from
+/// before the seek landed can't flash it back up.
+const SKIP_SUPPRESS_MS: u64 = 1200;
+/// How long the "Intro skipped · Undo" notice stays up after an automatic skip.
+const AUTO_SKIP_NOTICE_MS: u64 = 5000;
+/// How long "Skip intros automatically?" waits for an answer. Unanswered, it asks again on a later
+/// episode.
+const SHOW_SKIP_QUESTION_MS: u64 = 12000;
+/// How long the confirmation after answering "Always skip" stays up.
+const SKIP_CONFIRM_MS: u64 = 3500;
+
+/// After a manual intro skip: the offer to skip this show's intros automatically from now on.
+#[derive(Clone)]
+struct ShowSkipQuestion {
+    series_id: String,
+    series_name: String,
+    asked_at: Instant,
+}
 
 #[derive(Clone)]
 pub struct InbuiltPlaybackSession {
@@ -157,6 +179,26 @@ pub struct InbuiltPlayerView {
     episodes_by_season: HashMap<String, Vec<MediaItem>>,
     episodes_loading: bool,
     episodes_scroll: ScrollHandle,
+    /// Skippable segments (intro, credits...) of the playing item, from `/MediaSegments`.
+    segments: Vec<MediaSegment>,
+    /// The segment the playhead is in and when it got there.
+    skip_prompt: Option<(usize, Instant)>,
+    /// A segment just skipped, and when.
+    skip_suppressed: Option<(usize, Instant)>,
+    /// Segments already skipped automatically for this item. Each is auto-skipped at most once.
+    auto_skipped: Vec<usize>,
+    /// The segment last skipped automatically and when, for the Undo notice.
+    auto_skip_notice: Option<(usize, Instant)>,
+    /// Playhead position at the previous poll; `None` until the file and its segments are loaded.
+    prev_skip_pos: Option<f64>,
+    show_skip_question: Option<ShowSkipQuestion>,
+    /// The question was already put during this item; it is asked at most once per episode.
+    show_skip_question_asked: bool,
+    skip_confirm: Option<(String, Instant)>,
+    /// "Up next" was cancelled for this item: no card, and no auto-play when it ends.
+    up_next_dismissed: bool,
+    /// Seasons being fetched in the background so the next episode is known before it's needed.
+    prefetching_seasons: HashSet<String>,
     last_activity: Instant,
     paused_since: Option<Instant>,
     pre_dblclick_paused: Option<bool>,
@@ -203,6 +245,17 @@ impl InbuiltPlayerView {
             episodes_by_season: HashMap::new(),
             episodes_loading: false,
             episodes_scroll: ScrollHandle::new(),
+            segments: Vec::new(),
+            skip_prompt: None,
+            skip_suppressed: None,
+            auto_skipped: Vec::new(),
+            auto_skip_notice: None,
+            prev_skip_pos: None,
+            show_skip_question: None,
+            show_skip_question_asked: false,
+            skip_confirm: None,
+            up_next_dismissed: false,
+            prefetching_seasons: HashSet::new(),
             last_activity: Instant::now(),
             paused_since: initial_paused,
             pre_dblclick_paused: None,
@@ -217,6 +270,7 @@ impl InbuiltPlayerView {
         cx.spawn(async move |this, cx| {
             let _ = this.update(cx, |this, cx| {
                 this.fetch_series_episodes_if_needed(cx);
+                this.fetch_media_segments(cx);
             });
         })
         .detach();
@@ -272,15 +326,30 @@ impl InbuiltPlayerView {
                         || snap.sid != this.snapshot.sid;
 
                     this.snapshot = snap.clone();
+                    let auto_skip = this.auto_skip_intros_enabled(cx);
+                    let prompt_changed = this.refresh_skip_prompt(auto_skip);
                     throttle.tick(&sess, &snap, &this.app_state, cx);
 
                     if snap.eof_reached {
-                        this.close_player(None, cx);
+                        if this.up_next_will_autoplay(cx) {
+                            this.play_next_episode(None, cx);
+                        } else {
+                            this.close_player(None, cx);
+                        }
+                        should_stop = true;
+                        return;
+                    }
+                    if this.maintain_up_next(cx) {
+                        // The next episode started, with its own poll loop.
                         should_stop = true;
                         return;
                     }
 
-                    if new_seq != this.last_frame_seq || pos_changed || ticks.is_multiple_of(15) {
+                    if new_seq != this.last_frame_seq
+                        || pos_changed
+                        || prompt_changed
+                        || ticks.is_multiple_of(15)
+                    {
                         cx.notify();
                     }
                 });
@@ -419,7 +488,7 @@ impl InbuiltPlayerView {
     fn switch_to_episode(
         &mut self,
         ep: MediaItem,
-        window: &mut Window,
+        mut window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
         self.touch_activity();
@@ -428,9 +497,19 @@ impl InbuiltPlayerView {
                 return;
             }
 
+        // Stay on the version being watched (4K, 1080p, ...) if the next episode has it too.
+        let same_version = self.session.as_ref().and_then(|cur| {
+            let playing = cur
+                .item
+                .media_sources
+                .as_deref()?
+                .iter()
+                .find(|s| Some(&s.id) == cur.source_id.as_ref())?;
+            matching_source_id(playing, ep.media_sources.as_deref()?).map(str::to_owned)
+        });
         let req_opt = self.app_state.read(cx).build_inbuilt_playback_request(
             &ep,
-            None,
+            same_version.as_deref(),
             None,
             None,
             true,
@@ -474,21 +553,350 @@ impl InbuiltPlayerView {
                 self.session = Some(next_sess);
                 self.last_frame_seq = 0;
                 if let Some(prev_img) = self.current_frame.take() {
-                    cx.drop_image(prev_img, Some(window));
+                    cx.drop_image(prev_img, window.as_deref_mut());
                 }
                 self.paused_since = None;
                 self.episodes_drawer_open = false;
                 self.season_dropdown_open = false;
                 self.start_poll_loop(cx);
+                self.fetch_media_segments(cx);
                 cx.notify();
             }
             Err(e) => {
                 self.app_state.update(cx, |s, cx| {
                     s.show_toast(format!("Failed switching episode: {}", crate::backend::jellyfin::user_facing_error(&e)), true, cx);
                 });
-                self.close_player(Some(window), cx);
+                self.close_player(window, cx);
             }
         }
+    }
+
+    /// Load the playing item's skippable segments. Each new item starts with none, so a slow or
+    /// failed request never leaves the previous episode's intro behind.
+    fn fetch_media_segments(&mut self, cx: &mut Context<Self>) {
+        self.segments.clear();
+        self.skip_prompt = None;
+        self.skip_suppressed = None;
+        self.auto_skipped.clear();
+        self.auto_skip_notice = None;
+        self.prev_skip_pos = None;
+        self.show_skip_question = None;
+        self.show_skip_question_asked = false;
+        self.skip_confirm = None;
+        self.up_next_dismissed = false;
+        let Some(item) = self.session.as_ref().map(|s| s.item.clone()) else {
+            return;
+        };
+        // Songs and Live TV channels have no intro or credits markers.
+        if item
+            .media_type
+            .as_deref()
+            .is_some_and(|t| t.eq_ignore_ascii_case("Audio") || t.eq_ignore_ascii_case("TvChannel"))
+        {
+            return;
+        }
+        let Some(jelly_sess) = self.app_state.read(cx).active_session.clone() else {
+            return;
+        };
+        let jf = self.app_state.read(cx).jellyfin.clone();
+        let item_id = item.id;
+
+        cx.spawn(async move |this, cx| {
+            let req_id = item_id.clone();
+            let res = crate::tokio_rt::run_tokio(async move {
+                jf.fetch_media_segments(&jelly_sess.server_url, &req_id, &jelly_sess.token)
+                    .await
+            })
+            .await;
+
+            let _ = this.update(cx, |this, cx| {
+                let still_playing = this
+                    .session
+                    .as_ref()
+                    .is_some_and(|s| s.item.id == item_id);
+                if !still_playing {
+                    return;
+                }
+                match res {
+                    Ok(segments) => {
+                        this.segments = segments;
+                        // Arriving segments count as a fresh start: an intro the playhead is
+                        // already in (the file opened inside it) is fair game for auto-skip.
+                        this.prev_skip_pos = None;
+                        let auto_skip = this.auto_skip_intros_enabled(cx);
+                        this.refresh_skip_prompt(auto_skip);
+                        cx.notify();
+                    }
+                    Err(e) => log::warn!("No media segments for {}: {:#}", item_id, e),
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Track which segment the playhead is in, skipping intros on entry when `auto_skip_intros`
+    /// is on. Returns whether anything the player shows changed.
+    fn refresh_skip_prompt(&mut self, auto_skip_intros: bool) -> bool {
+        let pos = self.snapshot.position_secs;
+        let (active, prev_pos) = if self.snapshot.file_loaded {
+            (active_skip_segment(&self.segments, pos), self.prev_skip_pos.replace(pos))
+        } else {
+            self.prev_skip_pos = None;
+            (None, None)
+        };
+        if let Some((idx, at)) = self.skip_suppressed
+            && active != Some(idx)
+            && at.elapsed() >= Duration::from_millis(SKIP_SUPPRESS_MS)
+        {
+            self.skip_suppressed = None;
+        }
+        let next = active.filter(|&i| self.skip_suppressed.map(|(s, _)| s) != Some(i));
+        if next == self.skip_prompt.map(|(i, _)| i) {
+            return false;
+        }
+        if let Some(idx) = next
+            && auto_skip_intros
+            && let Some(seg) = self.segments.get(idx).copied()
+            && seg.kind == MediaSegmentKind::Intro
+            && !self.auto_skipped.contains(&idx)
+            && entered_by_playback(prev_pos, pos, seg.start_secs)
+            && let Some(sess) = self.session.as_ref()
+        {
+            sess.player.seek_absolute(seg.end_secs);
+            self.prev_skip_pos = Some(seg.end_secs);
+            self.auto_skipped.push(idx);
+            self.skip_prompt = None;
+            self.skip_suppressed = Some((idx, Instant::now()));
+            self.auto_skip_notice = Some((idx, Instant::now()));
+            return true;
+        }
+        self.skip_prompt = next.map(|i| (i, Instant::now()));
+        true
+    }
+
+    /// Go back to the start of the segment that was just skipped automatically. It is not skipped
+    /// again; the Skip button is offered instead.
+    fn undo_auto_skip(&mut self, cx: &mut Context<Self>) {
+        let Some((idx, _)) = self.auto_skip_notice.take() else {
+            return;
+        };
+        if let (Some(seg), Some(sess)) = (self.segments.get(idx), self.session.as_ref()) {
+            sess.player.seek_absolute(seg.start_secs);
+            self.skip_suppressed = None;
+        }
+        cx.notify();
+    }
+
+    /// Jump to the end of the segment the playhead is in. Returns false when there is none.
+    fn skip_active_segment(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some((idx, _)) = self.skip_prompt else {
+            return false;
+        };
+        let (Some(seg), Some(sess)) = (self.segments.get(idx), self.session.as_ref()) else {
+            return false;
+        };
+        let kind = seg.kind;
+        sess.player.seek_absolute(seg.end_secs);
+        self.skip_prompt = None;
+        self.skip_suppressed = Some((idx, Instant::now()));
+        if kind == MediaSegmentKind::Intro {
+            self.ask_about_show_auto_skip(cx);
+        }
+        cx.notify();
+        true
+    }
+
+    /// Whether intros of the playing item skip on their own: its show's remembered answer, else the
+    /// global setting.
+    fn auto_skip_intros_enabled(&self, cx: &App) -> bool {
+        let series_id = self.session.as_ref().and_then(|s| s.item.series_id.as_deref());
+        self.app_state
+            .read(cx)
+            .media_prefs
+            .auto_skip_intros_for(series_id)
+    }
+
+    /// After a manual intro skip in a show nobody has answered for, offer to skip its intros
+    /// automatically from now on.
+    fn ask_about_show_auto_skip(&mut self, cx: &mut Context<Self>) {
+        if self.show_skip_question_asked {
+            return;
+        }
+        let Some(item) = self.session.as_ref().map(|s| &s.item) else {
+            return;
+        };
+        let Some(series_id) = item.series_id.clone().filter(|s| !s.is_empty()) else {
+            return;
+        };
+        if !self
+            .app_state
+            .read(cx)
+            .media_prefs
+            .should_offer_series_auto_skip(&series_id)
+        {
+            return;
+        }
+        let series_name = item
+            .series_title
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "this show".to_string());
+        self.show_skip_question_asked = true;
+        self.skip_confirm = None;
+        self.show_skip_question = Some(ShowSkipQuestion {
+            series_id,
+            series_name,
+            asked_at: Instant::now(),
+        });
+    }
+
+    /// Remember the answer to "Skip intros automatically?" for the show.
+    /// The episode that follows the playing one, once its season (and, for a season's last
+    /// episode, the next season) has loaded.
+    fn next_episode(&self) -> Option<MediaItem> {
+        let item = &self.session.as_ref()?.item;
+        let season_id = self.current_season_id()?;
+        let current = self.episodes_by_season.get(&season_id)?;
+        let next_season = self
+            .next_season_id(&season_id)
+            .and_then(|id| self.episodes_by_season.get(&id))
+            .map(Vec::as_slice);
+        next_episode_after(&item.id, current, next_season).cloned()
+    }
+
+    fn current_season_id(&self) -> Option<String> {
+        let item = &self.session.as_ref()?.item;
+        item.season_id
+            .clone()
+            .filter(|id| self.episodes_by_season.contains_key(id))
+            .or_else(|| {
+                let sn = item.season_number?;
+                self.seasons.iter().find(|s| s.season_number == sn).map(|s| s.id.clone())
+            })
+    }
+
+    fn next_season_id(&self, season_id: &str) -> Option<String> {
+        let pos = self.seasons.iter().position(|s| s.id == season_id)?;
+        self.seasons.get(pos + 1).map(|s| s.id.clone())
+    }
+
+    fn auto_play_next_enabled(&self, cx: &App) -> bool {
+        self.app_state.read(cx).media_prefs.auto_play_next
+    }
+
+    /// The "Up next" timing and episode for the playing item, unless it was cancelled.
+    fn up_next_state(&self) -> Option<(UpNextWindow, MediaItem)> {
+        if self.up_next_dismissed {
+            return None;
+        }
+        let window = up_next_window(&self.segments, self.snapshot.duration_secs)?;
+        Some((window, self.next_episode()?))
+    }
+
+    /// Whether the end of the playing item starts the next episode.
+    fn up_next_will_autoplay(&self, cx: &App) -> bool {
+        !self.up_next_dismissed && self.auto_play_next_enabled(cx) && self.next_episode().is_some()
+    }
+
+    /// Fetches the next season ahead of time when the playing episode ends its season, and starts
+    /// the next episode when the credits countdown runs out. Returns whether it started it.
+    fn maintain_up_next(&mut self, cx: &mut Context<Self>) -> bool {
+        let (loaded, pos, duration) =
+            (self.snapshot.file_loaded, self.snapshot.position_secs, self.snapshot.duration_secs);
+        if !loaded || duration <= 0.0 {
+            return false;
+        }
+        if duration - pos < 180.0 {
+            self.prefetch_next_season(cx);
+        }
+        let Some((window, _)) = self.up_next_state() else {
+            return false;
+        };
+        // When the countdown ends with the file, the end-of-file handler starts the next one.
+        let credits_countdown = window.autoplay_at_secs < duration - 0.5;
+        if credits_countdown
+            && pos >= window.autoplay_at_secs - 0.25
+            && self.auto_play_next_enabled(cx)
+        {
+            self.play_next_episode(None, cx);
+            return true;
+        }
+        false
+    }
+
+    fn prefetch_next_season(&mut self, cx: &mut Context<Self>) {
+        let Some(season_id) = self.current_season_id() else { return };
+        let Some(next_id) = self.next_season_id(&season_id) else { return };
+        if self.episodes_by_season.contains_key(&next_id) || !self.prefetching_seasons.insert(next_id.clone()) {
+            return;
+        }
+        let Some(series_id) = self
+            .session
+            .as_ref()
+            .and_then(|s| s.item.series_id.clone())
+            .filter(|s| !s.is_empty())
+        else {
+            return;
+        };
+        let Some(jelly_sess) = self.app_state.read(cx).active_session.clone() else {
+            return;
+        };
+        let jf = self.app_state.read(cx).jellyfin.clone();
+        cx.spawn(async move |this, cx| {
+            let sid = next_id.clone();
+            let res = crate::tokio_rt::run_tokio(async move {
+                jf.fetch_typed_season_episodes(
+                    &jelly_sess.server_url,
+                    &jelly_sess.user_id,
+                    &series_id,
+                    &sid,
+                    &jelly_sess.token,
+                )
+                .await
+            })
+            .await;
+            let _ = this.update(cx, |this, cx| {
+                this.prefetching_seasons.remove(&next_id);
+                match res {
+                    Ok(list) => {
+                        this.episodes_by_season.entry(next_id).or_insert(list);
+                        cx.notify();
+                    }
+                    Err(e) => log::warn!("Could not load the next season: {e:#}"),
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn play_next_episode(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        if let Some(next) = self.next_episode() {
+            self.switch_to_episode(next, window, cx);
+        }
+    }
+
+    fn answer_show_auto_skip(&mut self, always: bool, cx: &mut Context<Self>) {
+        let Some(q) = self.show_skip_question.take() else {
+            return;
+        };
+        if always {
+            self.skip_confirm = Some((
+                format!("{} intros will skip automatically", q.series_name),
+                Instant::now(),
+            ));
+        }
+        self.app_state.update(cx, |s, cx| {
+            s.media_prefs.series_intro_choices.insert(
+                q.series_id,
+                crate::backend::models::SeriesIntroChoice {
+                    series_name: q.series_name,
+                    auto_skip: always,
+                },
+            );
+            s.save_media_prefs();
+            cx.notify();
+        });
+        cx.notify();
     }
 
     pub fn focus(&self, window: &mut Window) {
@@ -789,6 +1197,17 @@ impl InbuiltPlayerView {
                 self.enter_pip_mode(window, cx);
                 cx.stop_propagation();
             }
+            "s" => {
+                if self.skip_active_segment(cx) {
+                    cx.stop_propagation();
+                }
+            }
+            "n" => {
+                if self.next_episode().is_some() {
+                    self.play_next_episode(Some(window), cx);
+                    cx.stop_propagation();
+                }
+            }
             "f" | "f11" => {
                 window.toggle_fullscreen();
                 cx.stop_propagation();
@@ -899,6 +1318,72 @@ impl Render for InbuiltPlayerView {
         let btn_sz = metrics.s(42.0);
         let top_btn_sz = metrics.s(42.0);
         let hud_pad_x = metrics.s(28.0);
+
+        // "Up next" over the credits (or the last seconds). It takes the bottom-right spot, and
+        // its Play now replaces Skip Credits there.
+        let has_next_episode = self.next_episode().is_some();
+        let auto_play_next = self.auto_play_next_enabled(cx);
+        let up_next = self
+            .up_next_state()
+            .filter(|(w, _)| {
+                snap.file_loaded
+                    && !snap.eof_reached
+                    && snap.position_secs >= w.show_at_secs
+                    && !has_popover_open
+                    && !show_pause_showcase
+                    && snap.error.is_none()
+            })
+            .map(|(w, next)| {
+                let secs_left = auto_play_next
+                    .then(|| (w.autoplay_at_secs - snap.position_secs).max(0.0).ceil() as u32);
+                (next, secs_left)
+            });
+
+        // Skip Intro / Credits / Recap: shown for the first seconds of a segment, then with the
+        // controls. Kept clear of popovers and the pause showcase it would cover.
+        let skip_label = self
+            .skip_prompt
+            .filter(|(_, entered)| {
+                hud_visible || entered.elapsed() < Duration::from_millis(SKIP_PROMPT_AUTO_HIDE_MS)
+            })
+            .and_then(|(idx, _)| self.segments.get(idx))
+            .map(|seg| seg.kind.skip_label())
+            .filter(|_| !has_popover_open && !show_pause_showcase && snap.error.is_none() && up_next.is_none());
+        let auto_skip_notice = self
+            .auto_skip_notice
+            .filter(|(_, at)| at.elapsed() < Duration::from_millis(AUTO_SKIP_NOTICE_MS))
+            .and_then(|(idx, _)| self.segments.get(idx))
+            .map(|seg| seg.kind.skipped_label())
+            .filter(|_| {
+                skip_label.is_none()
+                    && !has_popover_open
+                    && !show_pause_showcase
+                    && snap.error.is_none()
+            });
+        // The bottom-right spot shows one thing at a time: a Skip button, else the per-show
+        // question, else the auto-skip notice, else the answer's confirmation.
+        let slot_free = skip_label.is_none()
+            && up_next.is_none()
+            && auto_skip_notice.is_none()
+            && !has_popover_open
+            && !show_pause_showcase
+            && snap.error.is_none();
+        let show_skip_question = self
+            .show_skip_question
+            .clone()
+            .filter(|q| slot_free && q.asked_at.elapsed() < Duration::from_millis(SHOW_SKIP_QUESTION_MS));
+        let skip_confirm = self
+            .skip_confirm
+            .clone()
+            .filter(|(_, at)| {
+                slot_free
+                    && show_skip_question.is_none()
+                    && at.elapsed() < Duration::from_millis(SKIP_CONFIRM_MS)
+            })
+            .map(|(text, _)| text);
+        // One fixed spot just above the controls, whether or not they are showing: the mouse move
+        // that brings the controls up must not move the button out from under the pointer.
+        let skip_bottom = metrics.s(128.0);
 
         div()
             .id("inbuilt-player-root")
@@ -1494,6 +1979,21 @@ impl Render for InbuiltPlayerView {
                                                 cx.notify();
                                             }),
                                         ))
+                                        .when(has_next_episode, |row| {
+                                            row.child(player_icon_button(
+                                                "ip-next-ep",
+                                                IconName::SkipForward,
+                                                btn_sz,
+                                                metrics.s(20.),
+                                                false,
+                                                colors::white(),
+                                                cx.listener(|this, _, window, cx| {
+                                                    this.touch_activity();
+                                                    transitions::set_target("ip-next-ep", 0.0, 0, window, cx);
+                                                    this.play_next_episode(Some(window), cx);
+                                                }),
+                                            ))
+                                        })
                                         .child(player_icon_button(
                                             "ip-mute-btn",
                                             if snap.muted || snap.volume <= 0.5 {
@@ -1676,10 +2176,368 @@ impl Render for InbuiltPlayerView {
                         ),
                 )
             })
+            .when_some(up_next, |root, (next, secs_left)| {
+                root.child(self.render_up_next_card(&next, secs_left, skip_bottom, hud_pad_x, &metrics, cx))
+            })
+            .when_some(skip_label, |root, label| {
+                root.child(self.render_skip_segment_button(label, skip_bottom, hud_pad_x, &metrics, cx))
+            })
+            .when_some(auto_skip_notice, |root, label| {
+                root.child(self.render_auto_skip_notice(label, skip_bottom, hud_pad_x, &metrics, cx))
+            })
+            .when_some(show_skip_question, |root, q| {
+                root.child(self.render_show_skip_question(&q.series_name, skip_bottom, hud_pad_x, &metrics, cx))
+            })
+            .when_some(skip_confirm, |root, text| {
+                root.child(render_skip_confirm(text, skip_bottom, hud_pad_x, &metrics))
+            })
     }
 }
 
 impl InbuiltPlayerView {
+    fn render_skip_segment_button(
+        &self,
+        label: &'static str,
+        bottom: f32,
+        right: f32,
+        metrics: &theme::DisplayMetrics,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let t = transitions::is_hover_animated("ip-skip-seg");
+        let fg = lerp_hsla(colors::white(), colors::black(), t);
+        div()
+            .absolute()
+            .right(px(right))
+            .bottom(px(bottom))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .id("ip-skip-seg")
+                    .relative()
+                    .cursor(CursorStyle::PointingHand)
+                    .px(px(metrics.s(22.)))
+                    .py(px(metrics.s(12.)))
+                    .flex()
+                    .items_center()
+                    .gap(px(metrics.s(10.)))
+                    .text_size(px(metrics.s(15.)))
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_color(fg)
+                    .on_hover(|h, w, cx| {
+                        transitions::set_target("ip-skip-seg", if *h { 1.0 } else { 0.0 }, 160, w, cx);
+                    })
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.touch_activity();
+                        transitions::set_target("ip-skip-seg", 0.0, 0, window, cx);
+                        this.skip_active_segment(cx);
+                    }))
+                    .child(hover_pill_layer(
+                        t,
+                        1.5,
+                        radii::pill(),
+                        lerp_hsla(gpui::rgba(0x0B0B0ED9).into(), colors::white(), t),
+                        lerp_hsla(gpui::rgba(0xFFFFFF59).into(), colors::white(), t),
+                        colors::white(),
+                        0.22,
+                    ))
+                    .child(label)
+                    .child(icon(IconName::SkipForward, metrics.s(17.), fg)),
+            )
+            .with_animation(
+                "ip-skip-seg-fade",
+                Animation::new(Duration::from_millis(220)).with_easing(gpui::ease_out_quint()),
+                |el, delta| el.opacity(delta),
+            )
+    }
+
+    fn render_up_next_card(
+        &self,
+        next: &MediaItem,
+        secs_left: Option<u32>,
+        bottom: f32,
+        right: f32,
+        metrics: &theme::DisplayMetrics,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let thumb = next
+            .thumb_url
+            .clone()
+            .filter(|u| !u.is_empty())
+            .or_else(|| Some(next.backdrop_url.clone()).filter(|u| !u.is_empty()))
+            .or_else(|| Some(next.poster_url.clone()).filter(|u| !u.is_empty()));
+        let episode_label = match (next.season_number, next.episode_number) {
+            (Some(s), Some(e)) => format!("S{} E{}", s, e),
+            (None, Some(e)) => format!("Episode {}", e),
+            _ => "Next episode".to_string(),
+        };
+        let thumb_w = metrics.s(128.);
+        let thumb_h = metrics.s(72.);
+        div()
+            .absolute()
+            .right(px(right))
+            .bottom(px(bottom))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .w(px(metrics.s(380.)))
+                    .p(px(metrics.s(14.)))
+                    .flex()
+                    .flex_col()
+                    .gap(px(metrics.s(14.)))
+                    .rounded(px(metrics.s(16.)))
+                    .bg(gpui::rgba(0x0B0B0EE6))
+                    .border_1()
+                    .border_color(gpui::rgba(0xFFFFFF40))
+                    .shadow_lg()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(metrics.s(12.)))
+                            .child(
+                                div()
+                                    .w(px(thumb_w))
+                                    .h(px(thumb_h))
+                                    .flex_shrink_0()
+                                    .rounded(px(metrics.s(9.)))
+                                    .overflow_hidden()
+                                    .bg(colors::card_placeholder())
+                                    .when_some(thumb, |d, url| {
+                                        d.child(
+                                            img(SharedUri::from(url))
+                                                .id(SharedString::from(format!("ip-up-next-thumb-{}", next.id)))
+                                                .size_full()
+                                                .object_fit(ObjectFit::Cover),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(metrics.s(3.)))
+                                    .child(
+                                        div()
+                                            .text_size(px(metrics.s(11.)))
+                                            .font_weight(gpui::FontWeight::BOLD)
+                                            .text_color(gpui::rgba(0xFFFFFF99))
+                                            .child(match secs_left {
+                                                Some(s) if s > 0 => format!("UP NEXT IN {}s", s),
+                                                Some(_) => "STARTING…".to_string(),
+                                                None => "UP NEXT".to_string(),
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(metrics.s(12.5)))
+                                            .text_color(gpui::rgba(0xFFFFFFB3))
+                                            .child(episode_label),
+                                    )
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_size(px(metrics.s(15.)))
+                                            .font_weight(gpui::FontWeight::BOLD)
+                                            .text_color(colors::white())
+                                            .child(ellipsis(next.title.clone())),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(metrics.s(8.)))
+                            .child(question_button(
+                                "ip-up-next-play",
+                                "Play now",
+                                true,
+                                metrics,
+                                cx.listener(|this, _, window, cx| {
+                                    this.touch_activity();
+                                    transitions::set_target("ip-up-next-play", 0.0, 0, window, cx);
+                                    this.play_next_episode(Some(window), cx);
+                                }),
+                            ))
+                            .child(question_button(
+                                "ip-up-next-cancel",
+                                if secs_left.is_some() { "Cancel" } else { "Hide" },
+                                false,
+                                metrics,
+                                cx.listener(|this, _, window, cx| {
+                                    this.touch_activity();
+                                    transitions::set_target("ip-up-next-cancel", 0.0, 0, window, cx);
+                                    this.up_next_dismissed = true;
+                                    cx.notify();
+                                }),
+                            )),
+                    ),
+            )
+            .with_animation(
+                "ip-up-next-fade",
+                Animation::new(Duration::from_millis(260)).with_easing(gpui::ease_out_quint()),
+                |el, delta| el.opacity(delta),
+            )
+    }
+
+    fn render_show_skip_question(
+        &self,
+        series_name: &str,
+        bottom: f32,
+        right: f32,
+        metrics: &theme::DisplayMetrics,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        div()
+            .absolute()
+            .right(px(right))
+            .bottom(px(bottom))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .w(px(metrics.s(340.)))
+                    .p(px(metrics.s(16.)))
+                    .flex()
+                    .flex_col()
+                    .gap(px(metrics.s(14.)))
+                    .rounded(px(metrics.s(16.)))
+                    .bg(gpui::rgba(0x0B0B0EE6))
+                    .border_1()
+                    .border_color(gpui::rgba(0xFFFFFF40))
+                    .shadow_lg()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(metrics.s(4.)))
+                            .child(
+                                div()
+                                    .text_size(px(metrics.s(15.5)))
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_color(colors::white())
+                                    .child("Skip intros automatically?"),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(metrics.s(13.)))
+                                    .text_color(gpui::rgba(0xFFFFFFB3))
+                                    .child(ellipsis(format!("For every episode of {}", series_name))),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(metrics.s(8.)))
+                            .child(question_button(
+                                "ip-show-skip-yes",
+                                "Always skip",
+                                true,
+                                metrics,
+                                cx.listener(|this, _, window, cx| {
+                                    this.touch_activity();
+                                    transitions::set_target("ip-show-skip-yes", 0.0, 0, window, cx);
+                                    this.answer_show_auto_skip(true, cx);
+                                }),
+                            ))
+                            .child(question_button(
+                                "ip-show-skip-no",
+                                "No thanks",
+                                false,
+                                metrics,
+                                cx.listener(|this, _, window, cx| {
+                                    this.touch_activity();
+                                    transitions::set_target("ip-show-skip-no", 0.0, 0, window, cx);
+                                    this.answer_show_auto_skip(false, cx);
+                                }),
+                            )),
+                    ),
+            )
+            .with_animation(
+                "ip-show-skip-question-fade",
+                Animation::new(Duration::from_millis(240)).with_easing(gpui::ease_out_quint()),
+                |el, delta| el.opacity(delta),
+            )
+    }
+
+    fn render_auto_skip_notice(
+        &self,
+        label: &'static str,
+        bottom: f32,
+        right: f32,
+        metrics: &theme::DisplayMetrics,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let t = transitions::is_hover_animated("ip-skip-undo");
+        let fg = lerp_hsla(colors::white(), colors::black(), t);
+        div()
+            .absolute()
+            .right(px(right))
+            .bottom(px(bottom))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .pl(px(metrics.s(18.)))
+                    .pr(px(metrics.s(6.)))
+                    .py(px(metrics.s(6.)))
+                    .flex()
+                    .items_center()
+                    .gap(px(metrics.s(10.)))
+                    .rounded(radii::pill())
+                    .bg(gpui::rgba(0x0B0B0ED9))
+                    .border_1()
+                    .border_color(gpui::rgba(0xFFFFFF59))
+                    .child(icon(IconName::Check, metrics.s(15.), colors::white()))
+                    .child(
+                        div()
+                            .text_size(px(metrics.s(14.5)))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(colors::white())
+                            .child(label),
+                    )
+                    .child(div().w(px(1.)).h(px(metrics.s(18.))).bg(gpui::rgba(0xFFFFFF33)))
+                    .child(
+                        div()
+                            .id("ip-skip-undo")
+                            .relative()
+                            .cursor(CursorStyle::PointingHand)
+                            .px(px(metrics.s(14.)))
+                            .py(px(metrics.s(7.)))
+                            .flex()
+                            .items_center()
+                            .gap(px(metrics.s(7.)))
+                            .text_size(px(metrics.s(14.)))
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(fg)
+                            .on_hover(|h, w, cx| {
+                                transitions::set_target("ip-skip-undo", if *h { 1.0 } else { 0.0 }, 160, w, cx);
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.touch_activity();
+                                transitions::set_target("ip-skip-undo", 0.0, 0, window, cx);
+                                this.undo_auto_skip(cx);
+                            }))
+                            .child(hover_pill_layer(
+                                t,
+                                1.0,
+                                radii::pill(),
+                                lerp_hsla(gpui::rgba(0xFFFFFF00).into(), colors::white(), t),
+                                lerp_hsla(gpui::rgba(0xFFFFFF00).into(), colors::white(), t),
+                                colors::white(),
+                                0.18,
+                            ))
+                            .child(icon(IconName::RotateCcw, metrics.s(14.), fg))
+                            .child("Undo"),
+                    ),
+            )
+            .with_animation(
+                "ip-skip-notice-fade",
+                Animation::new(Duration::from_millis(220)).with_easing(gpui::ease_out_quint()),
+                |el, delta| el.opacity(delta),
+            )
+    }
+
     fn render_subtitles_popover(
         &self,
         tracks: &[PlayerTrack],
@@ -2570,7 +3428,7 @@ impl InbuiltPlayerView {
                                     .flex_col()
                                     .gap(px(metrics.s(7.)))
                                     .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.switch_to_episode(ep_switch.clone(), window, cx);
+                                        this.switch_to_episode(ep_switch.clone(), Some(window), cx);
                                     }))
                                     .child(
                                         div()
@@ -3913,6 +4771,88 @@ fn player_icon_button(
             0.16,
         ))
         .child(icon(ic, icon_sz, color))
+}
+
+/// A button in the "Skip intros automatically?" card: solid white when `primary`, outlined otherwise.
+fn question_button(
+    id: &'static str,
+    label: &'static str,
+    primary: bool,
+    metrics: &theme::DisplayMetrics,
+    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let t = transitions::is_hover_animated(id);
+    let (bg, border, fg) = if primary {
+        (
+            lerp_hsla(colors::white(), gpui::rgba(0xD9D9DEFF).into(), t),
+            lerp_hsla(colors::white(), gpui::rgba(0xD9D9DEFF).into(), t),
+            colors::black(),
+        )
+    } else {
+        (
+            lerp_hsla(gpui::rgba(0xFFFFFF00).into(), gpui::rgba(0xFFFFFF26).into(), t),
+            gpui::rgba(0xFFFFFF59).into(),
+            colors::white(),
+        )
+    };
+    div()
+        .id(id)
+        .relative()
+        .flex_1()
+        .cursor(CursorStyle::PointingHand)
+        .py(px(metrics.s(9.)))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(metrics.s(13.5)))
+        .font_weight(gpui::FontWeight::BOLD)
+        .text_color(fg)
+        .on_hover(move |h, w, cx| {
+            transitions::set_target(id, if *h { 1.0 } else { 0.0 }, 160, w, cx);
+        })
+        .on_click(on_click)
+        .child(hover_pill_layer(t, 1.0, radii::pill(), bg, border, colors::white(), 0.14))
+        .child(label)
+}
+
+/// Brief confirmation shown where the skip controls sit, e.g. after "Always skip".
+fn render_skip_confirm(
+    text: String,
+    bottom: f32,
+    right: f32,
+    metrics: &theme::DisplayMetrics,
+) -> impl IntoElement {
+    div()
+        .absolute()
+        .right(px(right))
+        .bottom(px(bottom))
+        .child(
+            div()
+                .max_w(px(metrics.s(440.)))
+                .px(px(metrics.s(18.)))
+                .py(px(metrics.s(12.)))
+                .flex()
+                .items_center()
+                .gap(px(metrics.s(10.)))
+                .rounded(radii::pill())
+                .bg(gpui::rgba(0x0B0B0ED9))
+                .border_1()
+                .border_color(gpui::rgba(0xFFFFFF59))
+                .child(icon(IconName::Check, metrics.s(15.), colors::white()))
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(px(metrics.s(14.5)))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(colors::white())
+                        .child(ellipsis(text)),
+                ),
+        )
+        .with_animation(
+            "ip-skip-confirm-fade",
+            Animation::new(Duration::from_millis(220)).with_easing(gpui::ease_out_quint()),
+            |el, delta| el.opacity(delta),
+        )
 }
 
 fn pip_mini_button(

@@ -14,6 +14,7 @@ use libloading::{Library, Symbol};
 
 use super::models::SubtitleStyleSettings;
 use super::mpv_runner::find_libmpv_library;
+use super::wake_lock::{WakeLockGuard, wake_mode_for};
 
 // ── libmpv C ABI constants & structs (verified against libmpv v0.42.0 headers) ──
 
@@ -372,6 +373,19 @@ pub struct RawVideoFrame {
     pub bgra: Vec<u8>,
 }
 
+/// A subtitle file the server delivers apart from the video stream (an `.srt` next to the video).
+/// mpv only sees the tracks inside the stream, so these are added once the file has loaded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExternalSubtitle {
+    pub url: String,
+    pub title: String,
+    pub lang: Option<String>,
+    /// The id mpv gives it: external tracks are numbered after the stream's own subtitle tracks.
+    pub mpv_track_id: usize,
+    /// Show this track when playback starts.
+    pub select: bool,
+}
+
 pub struct InbuiltPlaybackRequest {
     pub item_id: String,
     pub stream_url: String,
@@ -386,6 +400,7 @@ pub struct InbuiltPlaybackRequest {
     pub audio_lang: Option<String>,
     pub subtitle_lang: Option<String>,
     pub subtitle_style: SubtitleStyleSettings,
+    pub external_subtitles: Vec<ExternalSubtitle>,
     pub audio_only: bool,
     pub initial_volume: Option<f64>,
     pub initial_muted: bool,
@@ -1360,7 +1375,19 @@ fn run_mpv_session(
 
     // Control + event loop on mpv core handle
     let mut stats_poll_counter: u32 = 0;
+    // Keeps the screen awake while this session plays; released when the loop ends.
+    let mut wake_lock = WakeLockGuard::new();
+    let mut external_subs_added = false;
     while !stop_flag.load(Ordering::Acquire) {
+        if let Ok(s) = snapshot.lock() {
+            wake_lock.set(wake_mode_for(
+                s.file_loaded,
+                s.paused,
+                s.eof_reached,
+                s.error.is_some(),
+                req.audio_only,
+            ));
+        }
         while let Ok(cmd) = cmd_rx.try_recv() {
             match cmd {
                 PlayerCmd::Stop => {
@@ -1532,6 +1559,10 @@ fn run_mpv_session(
                     s.file_loaded = true;
                     s.buffering = false;
                 }
+                if !external_subs_added {
+                    external_subs_added = true;
+                    add_external_subtitles(&api, mpv, &req.external_subtitles);
+                }
                 refresh_tracks(&api, mpv, &snapshot);
                 refresh_stream_stats(&api, mpv, &snapshot);
             }
@@ -1664,6 +1695,8 @@ fn run_mpv_session(
         }
     }
 
+    drop(wake_lock);
+
     // Strict shutdown sequence per libmpv render.h:
     // 1. Clear wakeup handle pointer so external threads stop calling mpv_wakeup
     if let Ok(mut guard) = mpv_cell.0.lock() {
@@ -1688,6 +1721,25 @@ fn run_mpv_session(
         (api.terminate_destroy)(mpv);
         if let Some(cb) = cb_ptr {
             drop(Arc::from_raw(cb as *const RenderSignal));
+        }
+    }
+}
+
+/// Loads the server's separate subtitle files as extra tracks. They are fetched like the video,
+/// with the same `http-header-fields` authentication, so the token never goes in a URL.
+fn add_external_subtitles(api: &LibMpvApi, mpv: *mut MpvHandle, subs: &[ExternalSubtitle]) {
+    for sub in subs {
+        let flag = if sub.select { "select" } else { "auto" };
+        let lang = sub.lang.as_deref().unwrap_or("");
+        let parts = ["sub-add", sub.url.as_str(), flag, sub.title.as_str(), lang];
+        let Ok(cstrs) = parts.iter().map(|p| CString::new(*p)).collect::<Result<Vec<_>, _>>() else {
+            continue;
+        };
+        let mut args: Vec<*const c_char> = cstrs.iter().map(|c| c.as_ptr()).collect();
+        args.push(ptr::null());
+        let rc = unsafe { (api.command)(mpv, args.as_ptr()) };
+        if rc < 0 {
+            log::warn!("Could not load external subtitle '{}': {}", sub.title, api.err_msg(rc));
         }
     }
 }

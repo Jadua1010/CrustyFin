@@ -1,3 +1,4 @@
+pub mod catalog_live_tv;
 pub mod catalog_movies;
 pub mod catalog_music;
 pub mod catalog_shows;

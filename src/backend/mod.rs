@@ -7,3 +7,4 @@ pub mod metadata;
 pub mod models;
 pub mod mpv_runner;
 pub mod normalizer;
+pub mod wake_lock;

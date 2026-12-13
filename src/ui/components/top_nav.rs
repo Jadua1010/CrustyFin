@@ -181,6 +181,7 @@ pub fn render_top_nav(
                         ViewCategory::TvShows => IconName::Tv,
                         ViewCategory::YouTube => IconName::Video,
                         ViewCategory::Music => IconName::Music,
+                        ViewCategory::LiveTv => IconName::Radio,
                         _ => IconName::Layers,
                     };
                     let st = entity.clone();

@@ -368,13 +368,43 @@ pub fn render_details_page(
                         .when(is_episode, |col| {
                             let sn = item.season_number.unwrap_or(1);
                             let en = item.episode_number.unwrap_or(1);
-                            let sname = item.series_title.as_deref().unwrap_or("SERIES");
+                            let sname = item.series_title.as_deref().unwrap_or("SERIES").to_uppercase();
+                            let can_open_series = item.series_id.as_deref().is_some_and(|s| !s.is_empty());
+                            let series_t = transitions::is_hover_animated("details-series-link");
+                            let st_series = entity.clone();
+                            let ep_for_series = item.clone();
                             col.child(
                                 div()
+                                    .flex()
+                                    .items_center()
                                     .text_size(px(12.))
                                     .font_weight(gpui::FontWeight::BOLD)
                                     .text_color(colors::emerald_light())
-                                    .child(format!("{} • SEASON {} EPISODE {}", sname.to_uppercase(), sn, en)),
+                                    .child(
+                                        // The show's name opens the show, on this episode's season.
+                                        div()
+                                            .id("details-series-link")
+                                            .when(can_open_series, |d| {
+                                                d.cursor(CursorStyle::PointingHand)
+                                                    .text_color(lerp_hsla(colors::emerald_light(), colors::white(), series_t))
+                                                    .border_b_1()
+                                                    .border_color(with_alpha(colors::white(), series_t * 0.8))
+                                                    .on_hover(|h, window, cx| {
+                                                        transitions::set_target(
+                                                            "details-series-link",
+                                                            if *h { 1.0 } else { 0.0 },
+                                                            150,
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    })
+                                                    .on_click(move |_, _, cx| {
+                                                        st_series.update(cx, |s, cx| s.open_series_of(&ep_for_series, cx));
+                                                    })
+                                            })
+                                            .child(sname),
+                                    )
+                                    .child(format!("\u{a0}• SEASON {} EPISODE {}", sn, en)),
                             )
                         })
                         // Logo PNG or Massive Title
@@ -2296,6 +2326,9 @@ pub fn render_details_page(
                                     .filter(|u| !u.is_empty())
                                     .unwrap_or_else(|| ep.backdrop_url.clone());
                                 let ep_badge = format!("EP {}", ep.episode_number.unwrap_or(1));
+                                let version_count = ep.media_sources.as_ref().map_or(0, Vec::len);
+                                let ep_versions = ep.clone();
+                                let st_ep_versions = entity.clone();
                                 let dur = format_duration_colon(
                                     ep.total_duration_seconds
                                         .unwrap_or(ep.duration_minutes * 60),
@@ -2518,6 +2551,62 @@ pub fn render_details_page(
                                                                         },
                                                                     )),
                                                             )
+                                                            .when(version_count > 1, |d| {
+                                                                // Several files for this episode: pick which one to play.
+                                                                let key = format!("ep-versions-{}", ep.id);
+                                                                let t = transitions::is_hover_animated(&key);
+                                                                let hover_key = key.clone();
+                                                                d.child(
+                                                                    div()
+                                                                        .id(SharedString::from(key))
+                                                                        .absolute()
+                                                                        .bottom(px(10.))
+                                                                        .left(px(10.))
+                                                                        .flex()
+                                                                        .items_center()
+                                                                        .gap(px(4.))
+                                                                        .px(px(7.))
+                                                                        .py(px(2.))
+                                                                        .rounded(px(5.))
+                                                                        .bg(lerp_hsla(
+                                                                            gpui::rgba(0x000000B8).into(),
+                                                                            colors::white(),
+                                                                            t,
+                                                                        ))
+                                                                        .border_1()
+                                                                        .border_color(colors::border_medium())
+                                                                        .cursor(CursorStyle::PointingHand)
+                                                                        .text_size(px(10.))
+                                                                        .font_weight(gpui::FontWeight::BOLD)
+                                                                        .text_color(lerp_hsla(colors::white(), colors::black(), t))
+                                                                        .on_hover(move |h, window, cx| {
+                                                                            transitions::set_target(
+                                                                                &hover_key,
+                                                                                if *h { 1.0 } else { 0.0 },
+                                                                                150,
+                                                                                window,
+                                                                                cx,
+                                                                            );
+                                                                        })
+                                                                        .on_mouse_down(MouseButton::Left, move |ev, _, cx| {
+                                                                            cx.stop_propagation();
+                                                                            let pos = ev.position;
+                                                                            st_ep_versions.update(cx, |s, cx| {
+                                                                                s.context_menu = Some(ContextMenuState {
+                                                                                    item: ep_versions.clone(),
+                                                                                    position: pos,
+                                                                                });
+                                                                                cx.notify();
+                                                                            });
+                                                                        })
+                                                                        .child(icon(
+                                                                            IconName::FileVideo,
+                                                                            11.,
+                                                                            lerp_hsla(colors::white(), colors::black(), t),
+                                                                        ))
+                                                                        .child(format!("{version_count} VERSIONS")),
+                                                                )
+                                                            })
                                                             .child(
                                                                 div()
                                                                     .absolute()

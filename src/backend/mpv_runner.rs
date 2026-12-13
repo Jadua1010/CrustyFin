@@ -1125,6 +1125,7 @@ pub fn spawn_external_player(
     subtitle_id: Option<&str>,
     audio_lang: Option<&str>,
     subtitle_lang: Option<&str>,
+    external_subtitles: &[crate::backend::inbuilt_player::ExternalSubtitle],
 ) -> std::result::Result<ExternalPlayerLaunch, String> {
     let pref = settings.external_player_id.trim();
     let base_start = start_seconds.unwrap_or(0);
@@ -1148,6 +1149,7 @@ pub fn spawn_external_player(
                 subtitle_lang,
                 Some(&settings.cache_size),
                 Some(settings.audio_passthrough),
+                external_subtitles,
             );
         }
         let clean = custom.trim().trim_matches('"').trim_matches('\'');
@@ -1233,6 +1235,7 @@ pub fn spawn_external_player(
             subtitle_lang,
             Some(&settings.cache_size),
             Some(settings.audio_passthrough),
+            external_subtitles,
         ),
         "vlc" => {
             let mut cmd = Command::new(&player.path);
@@ -1364,6 +1367,7 @@ fn spawn_mpv_at(
     subtitle_lang: Option<&str>,
     cache_size: Option<&str>,
     passthrough: Option<bool>,
+    external_subtitles: &[crate::backend::inbuilt_player::ExternalSubtitle],
 ) -> std::result::Result<ExternalPlayerLaunch, String> {
     static NEXT_IPC_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
@@ -1421,7 +1425,21 @@ fn spawn_mpv_at(
             cmd.arg(format!("--aid={}", aid.trim()));
         }
 
-    if let Some(sid) = subtitle_id
+    // Subtitle files stored next to the video come from the server separately; mpv numbers them
+    // after the stream's own subtitle tracks, which is the id the request computed.
+    let mut subtitle_id = subtitle_id.map(str::to_string);
+    for sub in external_subtitles {
+        let Ok(u) = url::Url::parse(&sub.url) else { continue };
+        if !matches!(u.scheme(), "http" | "https") {
+            continue;
+        }
+        cmd.arg(format!("--sub-files-append={}", u));
+        if sub.select {
+            subtitle_id = Some(sub.mpv_track_id.to_string());
+        }
+    }
+
+    if let Some(sid) = subtitle_id.as_deref()
         && !sid.trim().is_empty() {
             cmd.arg(format!("--sid={}", sid.trim()));
         }
