@@ -417,6 +417,7 @@ enum PlayerCmd {
     SetSpeed(f64),
     SetPropertyStr(&'static str, String),
     SetPropertyDouble(&'static str, f64),
+    RefreshStats,
     Stop,
 }
 
@@ -464,6 +465,7 @@ pub struct InbuiltMpvPlayer {
     frame_seq: Arc<AtomicU64>,
     target_w: Arc<AtomicU32>,
     target_h: Arc<AtomicU32>,
+    stats_enabled: Arc<AtomicBool>,
     stop_flag: Arc<AtomicBool>,
     render_signal: Arc<RenderSignal>,
     mpv_cell: Arc<MpvHandleCell>,
@@ -503,8 +505,9 @@ pub fn inbuilt_hwdec_option_for_d3d11(hwdec: &str) -> String {
 pub fn clamp_render_dimensions(raw_w: u32, raw_h: u32) -> (u32, u32) {
     let w = raw_w.max(320);
     let h = raw_h.max(180);
-    let max_w: f64 = 1920.0;
-    let max_h: f64 = 1080.0;
+    // Allow native rendering up to 4K UHD (3840x2160) so 1440p/4K/HiDPI displays stay sharp.
+    let max_w: f64 = 3840.0;
+    let max_h: f64 = 2160.0;
     let scale = (max_w / w as f64).min(max_h / h as f64).min(1.0);
     let scaled_w = ((w as f64 * scale).round() as u32).max(320);
     let scaled_h = ((h as f64 * scale).round() as u32).max(180);
@@ -550,6 +553,7 @@ impl InbuiltMpvPlayer {
         let frame_seq = Arc::new(AtomicU64::new(0));
         let target_w = Arc::new(AtomicU32::new(1280));
         let target_h = Arc::new(AtomicU32::new(720));
+        let stats_enabled = Arc::new(AtomicBool::new(false));
         let stop_flag = Arc::new(AtomicBool::new(false));
         let render_signal = Arc::new(RenderSignal::new());
         let mpv_cell = Arc::new(MpvHandleCell(Mutex::new(None)));
@@ -563,6 +567,7 @@ impl InbuiltMpvPlayer {
         let seq_t = frame_seq.clone();
         let tw_t = target_w.clone();
         let th_t = target_h.clone();
+        let st_t = stats_enabled.clone();
         let stop_t = stop_flag.clone();
         let sig_t = render_signal.clone();
         let cell_t = mpv_cell.clone();
@@ -571,7 +576,7 @@ impl InbuiltMpvPlayer {
             .name("crustyfin-inbuilt-mpv".into())
             .spawn(move || {
                 run_mpv_session(
-                    req, api_t, snap_t, frame_t, seq_t, tw_t, th_t, stop_t, sig_t, cell_t,
+                    req, api_t, snap_t, frame_t, seq_t, tw_t, th_t, st_t, stop_t, sig_t, cell_t,
                     cmd_rx, init_tx,
                 );
             })
@@ -598,6 +603,7 @@ impl InbuiltMpvPlayer {
             frame_seq,
             target_w,
             target_h,
+            stats_enabled,
             stop_flag,
             render_signal,
             mpv_cell,
@@ -617,6 +623,13 @@ impl InbuiltMpvPlayer {
         let prev_h = self.target_h.swap(h, Ordering::Relaxed);
         if prev_w != w || prev_h != h {
             self.render_signal.signal();
+        }
+    }
+
+    pub fn set_stats_enabled(&self, enabled: bool) {
+        let prev = self.stats_enabled.swap(enabled, Ordering::Relaxed);
+        if enabled && !prev {
+            let _ = self.cmd_tx.send(PlayerCmd::RefreshStats);
         }
     }
 
@@ -933,18 +946,30 @@ mod d3d11_backend {
             }
 
             let row_bytes = (w as usize) * 4;
-            let mut bgra = vec![0u8; row_bytes * (h as usize)];
+            let total_bytes = row_bytes * (h as usize);
+            let mut bgra = Vec::with_capacity(total_bytes);
             let pitch = mapped.RowPitch as usize;
             if pitch >= row_bytes && !mapped.pData.is_null() {
-                for y in 0..(h as usize) {
-                    unsafe {
+                unsafe {
+                    if pitch == row_bytes {
                         ptr::copy_nonoverlapping(
-                            (mapped.pData as *const u8).add(pitch * y),
-                            bgra.as_mut_ptr().add(row_bytes * y),
-                            row_bytes,
+                            mapped.pData as *const u8,
+                            bgra.as_mut_ptr(),
+                            total_bytes,
                         );
+                    } else {
+                        for y in 0..(h as usize) {
+                            ptr::copy_nonoverlapping(
+                                (mapped.pData as *const u8).add(pitch * y),
+                                bgra.as_mut_ptr().add(row_bytes * y),
+                                row_bytes,
+                            );
+                        }
                     }
+                    bgra.set_len(total_bytes);
                 }
+            } else {
+                bgra.resize(total_bytes, 0);
             }
             unsafe { self.context.Unmap(staging_tex, 0) };
 
@@ -972,6 +997,7 @@ fn run_mpv_session(
     frame_seq: Arc<AtomicU64>,
     target_w: Arc<AtomicU32>,
     target_h: Arc<AtomicU32>,
+    stats_enabled: Arc<AtomicBool>,
     stop_flag: Arc<AtomicBool>,
     render_signal: Arc<RenderSignal>,
     mpv_cell: Arc<MpvHandleCell>,
@@ -1006,10 +1032,20 @@ fn run_mpv_session(
                 if d3d11_dev.is_some() {
                     #[cfg(target_os = "windows")]
                     api.set_opt(mpv, "hwdec", &inbuilt_hwdec_option_for_d3d11(resolved_hwdec))?;
+                    let _ = api.set_opt(mpv, "fbo-format", "rgba16f");
                 } else {
                     api.set_opt(mpv, "hwdec", &inbuilt_hwdec_option(resolved_hwdec))?;
                     let _ = api.set_opt(mpv, "sws-allow-zimg", "yes");
+                    let _ = api.set_opt(mpv, "sws-scaler", "lanczos");
+                    let _ = api.set_opt(mpv, "sws-fast", "no");
                 }
+                let _ = api.set_opt(mpv, "scale", "spline36");
+                let _ = api.set_opt(mpv, "cscale", "spline36");
+                let _ = api.set_opt(mpv, "dscale", "mitchell");
+                let _ = api.set_opt(mpv, "correct-downscaling", "yes");
+                let _ = api.set_opt(mpv, "linear-downscaling", "yes");
+                let _ = api.set_opt(mpv, "sigmoid-upscaling", "yes");
+                let _ = api.set_opt(mpv, "dither-depth", "auto");
                 // Accurate HDR10 / HLG / Dolby Vision tone-mapping & BT.2020 -> BT.709 gamut compression
                 // matching External MPV's gpu-next / libplacebo color pipeline.
                 let _ = api.set_opt(mpv, "tone-mapping", "auto");
@@ -1266,6 +1302,7 @@ fn run_mpv_session(
             let fmt_c = CString::new("bgra").unwrap();
             let mut last_rendered_size: (u32, u32) = (0, 0);
             let mut has_rendered_any_frame = false;
+            let mut sw_scratch: Vec<u8> = Vec::new();
             loop {
                 {
                     let Ok(mut dirty) = sig_r.lock.lock() else {
@@ -1295,15 +1332,19 @@ fn run_mpv_session(
                 let rendered = match &mut backend {
                     #[cfg(target_os = "windows")]
                     RenderBackend::D3d11(d3d11) => {
-                        d3d11.render_frame(&api_r, ctx, w, h, needs_frame)
+                        // Do not block inside libmpv; update_callback + GPUI VSync pace presentation.
+                        d3d11.render_frame(&api_r, ctx, w, h, false)
                     }
                     RenderBackend::Sw => {
                         let row_bytes = (w as usize) * 4;
                         let stride = sw_stride_for_width(w);
-                        let mut scratch = vec![0u8; stride * (h as usize)];
+                        let needed = stride * (h as usize);
+                        if sw_scratch.len() != needed {
+                            sw_scratch.resize(needed, 0);
+                        }
                         let mut size = [w as c_int, h as c_int];
                         let mut stride_c = stride;
-                        let mut block_flag: c_int = if needs_frame { 1 } else { 0 };
+                        let mut block_flag: c_int = 0;
                         let mut params = [
                             MpvRenderParam {
                                 param_type: MPV_RENDER_PARAM_SW_SIZE,
@@ -1319,7 +1360,7 @@ fn run_mpv_session(
                             },
                             MpvRenderParam {
                                 param_type: MPV_RENDER_PARAM_SW_POINTER,
-                                data: scratch.as_mut_ptr() as *mut c_void,
+                                data: sw_scratch.as_mut_ptr() as *mut c_void,
                             },
                             MpvRenderParam {
                                 param_type: MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME,
@@ -1334,14 +1375,12 @@ fn run_mpv_session(
                         let rc = unsafe { (api_r.render_context_render)(ctx, params.as_mut_ptr()) };
                         if rc >= 0 {
                             let bgra = if stride == row_bytes {
-                                scratch
+                                sw_scratch.clone()
                             } else {
-                                let mut packed = vec![0u8; row_bytes * (h as usize)];
+                                let mut packed = Vec::with_capacity(row_bytes * (h as usize));
                                 for y in 0..(h as usize) {
                                     let src_off = y * stride;
-                                    let dst_off = y * row_bytes;
-                                    packed[dst_off..dst_off + row_bytes]
-                                        .copy_from_slice(&scratch[src_off..src_off + row_bytes]);
+                                    packed.extend_from_slice(&sw_scratch[src_off..src_off + row_bytes]);
                                 }
                                 packed
                             };
@@ -1516,6 +1555,9 @@ fn run_mpv_session(
                         };
                     }
                 }
+                PlayerCmd::RefreshStats => {
+                    refresh_stream_stats(&api, mpv, &snapshot);
+                }
             }
         }
 
@@ -1526,7 +1568,7 @@ fn run_mpv_session(
         let ev_ptr = unsafe { (api.wait_event)(mpv, 0.25) };
         if ev_ptr.is_null() {
             stats_poll_counter = stats_poll_counter.wrapping_add(1);
-            if stats_poll_counter.is_multiple_of(3) {
+            if stats_enabled.load(Ordering::Acquire) && stats_poll_counter.is_multiple_of(3) {
                 refresh_stream_stats(&api, mpv, &snapshot);
             }
             continue;
@@ -1546,7 +1588,7 @@ fn run_mpv_session(
             }
             MPV_EVENT_NONE => {
                 stats_poll_counter = stats_poll_counter.wrapping_add(1);
-                if stats_poll_counter.is_multiple_of(3) {
+                if stats_enabled.load(Ordering::Acquire) && stats_poll_counter.is_multiple_of(3) {
                     refresh_stream_stats(&api, mpv, &snapshot);
                 }
             }
@@ -1973,13 +2015,48 @@ mod tests {
     #[test]
     fn aligns_render_dimensions_to_64_byte_stride() {
         let (w, h) = clamp_render_dimensions(3840, 2160);
-        assert_eq!(w, 1920);
-        assert_eq!(h, 1080);
+        assert_eq!((w, h), (3840, 2160));
         assert_eq!(sw_stride_for_width(w) % 64, 0);
+
+        let (cw, ch) = clamp_render_dimensions(7680, 4320);
+        assert_eq!((cw, ch), (3840, 2160));
+        assert_eq!(sw_stride_for_width(cw) % 64, 0);
 
         let (lw, lh) = clamp_render_dimensions(1366, 768);
         assert_eq!((lw, lh), (1366, 768));
         assert_eq!(sw_stride_for_width(lw) % 64, 0);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn high_quality_scaler_options_apply_in_installed_libmpv() {
+        let Some((lib_path, _)) = find_libmpv_library() else {
+            return;
+        };
+        let api = LibMpvApi::load(&lib_path).expect("libmpv should load");
+        let mpv = unsafe { (api.create)() };
+        assert!(!mpv.is_null());
+
+        unsafe {
+            api.set_opt(mpv, "vo", "null").unwrap();
+            api.set_opt(mpv, "ao", "null").unwrap();
+            let _ = api.set_opt(mpv, "fbo-format", "rgba16f");
+            let _ = api.set_opt(mpv, "sws-allow-zimg", "yes");
+            let _ = api.set_opt(mpv, "sws-scaler", "lanczos");
+            let _ = api.set_opt(mpv, "sws-fast", "no");
+            let _ = api.set_opt(mpv, "scale", "spline36");
+            let _ = api.set_opt(mpv, "cscale", "spline36");
+            let _ = api.set_opt(mpv, "dscale", "mitchell");
+            let _ = api.set_opt(mpv, "correct-downscaling", "yes");
+            let _ = api.set_opt(mpv, "linear-downscaling", "yes");
+            let _ = api.set_opt(mpv, "sigmoid-upscaling", "yes");
+            let _ = api.set_opt(mpv, "dither-depth", "auto");
+            assert!(
+                (api.initialize)(mpv) >= 0,
+                "mpv_initialize failed with high-quality scaler options"
+            );
+            (api.terminate_destroy)(mpv);
+        }
     }
 
     #[cfg(target_os = "windows")]

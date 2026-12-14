@@ -148,7 +148,7 @@ pub fn render_poster_card_scaled(
                                 .items_center()
                                 .justify_center()
                                 .p(px(12.))
-                                .text_size(px(12.))
+                                .text_size(px(crate::ui::theme::ft(12.)))
                                 .text_color(colors::text_subtle())
                                 .child(fb_title.clone())
                                 .into_any_element()
@@ -163,7 +163,7 @@ pub fn render_poster_card_scaled(
                             .items_center()
                             .justify_center()
                             .p(px(12.))
-                            .text_size(px(12.))
+                            .text_size(px(crate::ui::theme::ft(12.)))
                             .text_color(colors::text_subtle())
                             .child(title.clone()),
                     )

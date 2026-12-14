@@ -167,7 +167,7 @@ pub fn render_hero_backdrop(state: &CrustyFinState, canvas_height: f32) -> AnyEl
                 .bottom_0()
                 .left_0()
                 .right_0()
-                .h(px((canvas_height * 0.62).clamp(320., 680.)))
+                .h(px((canvas_height * 0.62).clamp(canvas_height.min(220.0), 680.0).min(canvas_height)))
                 .bg(linear_gradient(
                     0.0,
                     linear_color_stop(
@@ -184,7 +184,7 @@ pub fn render_hero_backdrop(state: &CrustyFinState, canvas_height: f32) -> AnyEl
                 .bottom_0()
                 .left_0()
                 .right_0()
-                .h(px((canvas_height * 0.36).clamp(240., 400.)))
+                .h(px((canvas_height * 0.36).clamp(canvas_height.min(140.0), 400.0).min(canvas_height)))
                 .bg(linear_gradient(
                     0.0,
                     linear_color_stop(colors::canvas(), 0.06),
@@ -224,7 +224,7 @@ pub fn render_hero_foreground_sized(
                     .bg(colors::surface())
                     .border_1()
                     .border_color(colors::border_subtle())
-                    .text_size(px(12.5))
+                    .text_size(px(crate::ui::theme::ft(12.5)))
                     .text_color(colors::text_muted())
                     .child("No spotlight titles available"),
             )
@@ -277,12 +277,16 @@ pub fn render_hero_foreground_sized(
         .cloned()
         .unwrap_or_else(|| if is_series || is_episode { "Series" } else { "Movie" }.to_string());
 
-    let overview_snippet = {
+    let compact_t = ((hero_h - 320.0) / (460.0 - 320.0)).clamp(0.0, 1.0);
+    let overview_snippet = if hero_h < 335.0 {
+        None
+    } else {
         let trimmed = item.overview.trim();
         if trimmed.is_empty() {
             None
         } else {
-            Some(truncate_text_at_word(trimmed, 175))
+            let max_chars = if hero_h < 420.0 { 110 } else { 175 };
+            Some(truncate_text_at_word(trimmed, max_chars))
         }
     };
 
@@ -339,7 +343,7 @@ pub fn render_hero_foreground_sized(
         .child(
             div()
                 .absolute()
-                .bottom(px(metrics.s(20.)))
+                .bottom(px(lerp_f32(metrics.s(12.), metrics.s(20.), compact_t)))
                 .left(px(pad_x))
                 .right(px(pad_x))
                 .flex()
@@ -354,7 +358,7 @@ pub fn render_hero_foreground_sized(
                         .flex()
                         .flex_col()
                         .items_start()
-                        .gap(px(metrics.s(10.)))
+                        .gap(px(lerp_f32(metrics.s(6.), metrics.s(10.), compact_t)))
                         // Title / Logo + Metadata + Overview (animated cleanly on slide transition)
                         .child(
                             div()
@@ -362,12 +366,12 @@ pub fn render_hero_foreground_sized(
                                 .flex()
                                 .flex_col()
                                 .items_start()
-                                .gap(px(metrics.s(8.)))
+                                .gap(px(lerp_f32(metrics.s(5.), metrics.s(8.), compact_t)))
                                 .when_some(episode_eyebrow, |col, txt| {
                                     col.child(
                                         div()
                                             .font_family(crate::ui::theme::FONT_MONO)
-                                            .text_size(px(metrics.s(11.5)))
+                                            .text_size(px(metrics.t(11.5)))
                                             .font_weight(gpui::FontWeight::BOLD)
                                             .text_color(gpui::rgba(0xFFFFFFBD))
                                             .child(txt),
@@ -376,11 +380,11 @@ pub fn render_hero_foreground_sized(
                                 // Left-aligned ClearLogo or bold uppercase Title
                                 .child({
                                     let title_upper = item.title.to_uppercase();
-                                    let title_sz = metrics.s(42.0);
-                                    let title_lh = metrics.s(44.0);
-                                    let logo_max_w = metrics.s(560.0);
-                                    let logo_box_h = metrics.s(116.0);
-                                    let logo_img_h = metrics.s(114.0);
+                                    let title_sz = lerp_f32(metrics.t(28.0), metrics.t(42.0), compact_t);
+                                    let title_lh = title_sz + metrics.lh(2.0);
+                                    let logo_max_w = lerp_f32(metrics.s(420.0), metrics.s(560.0), compact_t);
+                                    let logo_box_h = lerp_f32(metrics.s(72.0), metrics.s(116.0), compact_t);
+                                    let logo_img_h = (logo_box_h - 2.0).max(40.0);
                                     let title_max_w = metrics.s(580.0);
                                     let title_elem = {
                                         let t = title_upper.clone();
@@ -426,7 +430,7 @@ pub fn render_hero_foreground_sized(
                                         .flex_wrap()
                                         .items_center()
                                         .gap(px(metrics.s(8.)))
-                                        .text_size(px(metrics.s(13.)))
+                                        .text_size(px(metrics.t(13.)))
                                         .font_weight(gpui::FontWeight::MEDIUM)
                                         .text_color(gpui::rgba(0xFFFFFFBD))
                                         .when_some(item.community_rating, |row, score| {
@@ -476,7 +480,7 @@ pub fn render_hero_foreground_sized(
                                             row.child("•").child(
                                                 div()
                                                     .font_family(crate::ui::theme::FONT_MONO)
-                                                    .text_size(px(metrics.s(11.5)))
+                                                    .text_size(px(metrics.t(11.5)))
                                                     .text_color(gpui::rgba(0xFFFFFFBD))
                                                     .child(item.resolution.clone()),
                                             )
@@ -487,8 +491,8 @@ pub fn render_hero_foreground_sized(
                                     col.child(
                                         div()
                                             .max_w(px(metrics.s(530.)))
-                                            .text_size(px(metrics.s(13.)))
-                                            .line_height(px(metrics.s(19.)))
+                                            .text_size(px(metrics.t(13.)))
+                                            .line_height(px(metrics.lh(19.)))
                                             .text_color(gpui::rgba(0xFFFFFFBD))
                                             .child(ov),
                                     )
@@ -541,7 +545,7 @@ pub fn render_hero_foreground_sized(
                                         .flex()
                                         .items_center()
                                         .gap(px(metrics.s(8.)))
-                                        .text_size(px(metrics.s(13.5)))
+                                        .text_size(px(metrics.t(13.5)))
                                         .font_weight(gpui::FontWeight::EXTRA_BOLD)
                                         .text_color(colors::on_accent())
                                         .on_click(move |_, _, cx| {
@@ -731,7 +735,7 @@ pub fn render_hero_foreground_sized(
                                         .flex()
                                         .items_center()
                                         .gap(px(metrics.s(7.)))
-                                        .text_size(px(metrics.s(13.)))
+                                        .text_size(px(metrics.t(13.)))
                                         .font_weight(gpui::FontWeight::SEMIBOLD)
                                         .text_color(colors::white())
                                         .on_click(move |_, _, cx| {

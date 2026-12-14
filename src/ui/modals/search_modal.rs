@@ -23,7 +23,7 @@ impl QuickSearchModal {
         let input = cx.new(|cx| {
             TextInput::new(cx)
                 .with_placeholder("Search movies, TV series, episodes, YouTube, music...")
-                .text_size(px(15.))
+                .text_size(px(crate::ui::theme::ft(15.)))
         });
         let sub = cx.subscribe(&input, |this, _, ev: &TextInputEvent, cx| match ev {
             TextInputEvent::Change(_) => {
@@ -177,7 +177,7 @@ impl Render for QuickSearchModal {
                                     .border_1()
                                     .border_color(colors::border_subtle())
                                     .font_family(theme::FONT_MONO)
-                                    .text_size(px(10.))
+                                    .text_size(px(crate::ui::theme::ft(10.)))
                                     .text_color(colors::text_muted())
                                     .child("ESC"),
                             ),
@@ -197,7 +197,7 @@ impl Render for QuickSearchModal {
                                     div()
                                         .py(px(42.))
                                         .text_center()
-                                        .text_size(px(13.))
+                                        .text_size(px(crate::ui::theme::ft(13.)))
                                         .text_color(colors::text_muted())
                                         .child("No library matches found"),
                                 )
@@ -271,7 +271,7 @@ impl Render for QuickSearchModal {
                                                             .py(px(1.5))
                                                             .rounded(px(4.))
                                                             .bg(badge_bg)
-                                                            .text_size(px(10.))
+                                                            .text_size(px(crate::ui::theme::ft(10.)))
                                                             .font_weight(gpui::FontWeight::BOLD)
                                                             .text_color(badge_fg)
                                                             .child(badge_txt),
@@ -279,7 +279,7 @@ impl Render for QuickSearchModal {
                                                     .when(item.year > 0, |r| {
                                                         r.child(
                                                             div()
-                                                                .text_size(px(11.))
+                                                                .text_size(px(crate::ui::theme::ft(11.)))
                                                                 .text_color(colors::text_muted())
                                                                 .child(item.year.to_string()),
                                                         )
@@ -290,7 +290,7 @@ impl Render for QuickSearchModal {
                                                                 .flex()
                                                                 .items_center()
                                                                 .gap(px(3.))
-                                                                .text_size(px(11.))
+                                                                .text_size(px(crate::ui::theme::ft(11.)))
                                                                 .text_color(colors::amber_light())
                                                                 .child(icon(IconName::StarFilled, 10., colors::amber_light()))
                                                                 .child(format!("{:.1}", sc)),
@@ -299,7 +299,7 @@ impl Render for QuickSearchModal {
                                             )
                                             .child(
                                                 div()
-                                                    .text_size(px(14.))
+                                                    .text_size(px(crate::ui::theme::ft(14.)))
                                                     .font_weight(gpui::FontWeight::BOLD)
                                                     .text_color(colors::text_primary())
                                                     .truncate()
@@ -308,7 +308,7 @@ impl Render for QuickSearchModal {
                                             .when(!item.genres.is_empty(), |col| {
                                                 col.child(
                                                     div()
-                                                        .text_size(px(11.))
+                                                        .text_size(px(crate::ui::theme::ft(11.)))
                                                         .text_color(colors::text_muted())
                                                         .truncate()
                                                         .child(ellipsis(item.genres.join(" • "))),
@@ -334,7 +334,7 @@ impl Render for QuickSearchModal {
                                                     .flex()
                                                     .items_center()
                                                     .gap(px(5.))
-                                                    .text_size(px(11.))
+                                                    .text_size(px(crate::ui::theme::ft(11.)))
                                                     .font_weight(gpui::FontWeight::EXTRA_BOLD)
                                                     .text_color(colors::on_accent())
                                                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -362,7 +362,7 @@ impl Render for QuickSearchModal {
                             .flex()
                             .items_center()
                             .gap(px(16.))
-                            .text_size(px(11.))
+                            .text_size(px(crate::ui::theme::ft(11.)))
                             .text_color(colors::text_muted())
                             .child("↑↓ Navigate")
                             .child("↵ Open Details")

@@ -8,7 +8,7 @@ use crate::ui::app_state::{
     CatalogFilterMode, ContextMenuState, CrustyFinState, collect_sorted_genres,
     filter_and_sort_catalog,
 };
-use crate::ui::components::catalog_movies::{filter_pill, genre_pill};
+use crate::ui::components::catalog_movies::{filter_pill, genre_pill, render_sort_dropdown};
 use crate::ui::icons::{IconName, icon};
 use crate::ui::theme::{
     DisplayMetrics, colors, hover_glow, hover_pill_layer, lerp_hsla, radii,
@@ -40,7 +40,7 @@ pub fn render_shows_catalog(
     let pad_x = metrics.page_pad_x;
     let top_pad = metrics.nav_height + 16.0;
     let sec_title_px = metrics.section_title_px;
-    let title_px = metrics.section_title_px + metrics.s(8.0);
+    let title_px = metrics.section_title_px + metrics.t(8.0);
     let card_title_px = metrics.card_title_px;
     let card_sub_px = metrics.card_sub_px;
     let ui_scale = metrics.scale;
@@ -86,7 +86,7 @@ pub fn render_shows_catalog(
                                     .bg(colors::pill_surface())
                                     .border_1()
                                     .border_color(colors::border_subtle())
-                                    .text_size(px(11.))
+                                    .text_size(px(crate::ui::theme::ft(11.)))
                                     .text_color(colors::text_muted())
                                     .child(state.next_up_shows.len().to_string()),
                             ),
@@ -224,7 +224,7 @@ pub fn render_shows_catalog(
                                                                     .rounded(radii::pill())
                                                                     .bg(colors::cream_badge())
                                                                     .font_family(crate::ui::theme::FONT_MONO)
-                                                                    .text_size(px(10.))
+                                                                    .text_size(px(crate::ui::theme::ft(10.)))
                                                                     .font_weight(gpui::FontWeight::EXTRA_BOLD)
                                                                     .text_color(colors::black())
                                                                     .child(badge),
@@ -405,8 +405,8 @@ pub fn render_shows_catalog(
                         .child(
                             div()
                                 .pb(px(metrics.s(3.0)))
-                                .text_size(px(metrics.s(13.)))
-                                .line_height(px(metrics.s(14.)))
+                                .text_size(px(metrics.t(13.)))
+                                .line_height(px(metrics.lh(14.)))
                                 .font_weight(gpui::FontWeight::MEDIUM)
                                 .text_color(colors::text_muted())
                                 .child(format!("{} series", filtered.len())),
@@ -417,59 +417,14 @@ pub fn render_shows_catalog(
                         .flex()
                         .items_center()
                         .gap(px(10.))
-                        .child({
-                            let sort_t = transitions::is_hover_animated("shows-sort-btn");
-                            div()
-                                .id("shows-sort-btn")
-                                .relative()
-                                .cursor(CursorStyle::PointingHand)
-                                .h(px(36.))
-                                .px(px(14.))
-                                .flex()
-                                .items_center()
-                                .gap(px(8.))
-                                .text_size(px(12.))
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(lerp_hsla(
-                                    colors::text_secondary(),
-                                    colors::text_primary(),
-                                    sort_t,
-                                ))
-                                .on_hover(move |hovered, window, cx| {
-                                    transitions::set_target(
-                                        "shows-sort-btn",
-                                        if *hovered { 1.0 } else { 0.0 },
-                                        175,
-                                        window,
-                                        cx,
-                                    );
-                                })
-                                .on_click(move |_, _, cx| {
-                                    st_sort.update(cx, |s, cx| {
-                                        s.shows_sort = s.shows_sort.next();
-                                        cx.notify();
-                                    });
-                                })
-                                .child(hover_pill_layer(
-                                    sort_t,
-                                    1.5 * ui_scale,
-                                    radii::pill(),
-                                    lerp_hsla(colors::surface(), colors::pill_hover(), sort_t),
-                                    lerp_hsla(
-                                        colors::border_subtle(),
-                                        colors::border_strong(),
-                                        sort_t,
-                                    ),
-                                    colors::hover_glow(),
-                                    0.22,
-                                ))
-                                .child(icon(
-                                    IconName::ArrowUpDown,
-                                    13.,
-                                    lerp_hsla(colors::text_muted(), colors::text_primary(), sort_t),
-                                ))
-                                .child(state.shows_sort.label())
-                        })
+                        .child(render_sort_dropdown(
+                            "shows",
+                            "shows-sort-btn",
+                            state.shows_sort,
+                            state.open_sort_dropdown == Some("shows"),
+                            st_sort,
+                            metrics,
+                        ))
                         .child(
                             div()
                                 .p(px(3.))
@@ -586,7 +541,7 @@ pub fn render_shows_catalog(
                         .child(icon(IconName::Tv, 32., colors::text_subtle()))
                         .child(
                             div()
-                                .text_size(px(15.))
+                                .text_size(px(crate::ui::theme::ft(15.)))
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .text_color(colors::text_secondary())
                                 .child("No matching TV shows found"),
@@ -630,7 +585,7 @@ pub fn render_shows_catalog(
                             .gap(px(12.))
                             .child(
                                 div()
-                                    .text_size(px(12.))
+                                    .text_size(px(crate::ui::theme::ft(12.)))
                                     .text_color(colors::text_muted())
                                     .child(format!(
                                         "Showing {} of {} series",
@@ -648,7 +603,7 @@ pub fn render_shows_catalog(
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .text_size(px(12.))
+                                    .text_size(px(crate::ui::theme::ft(12.)))
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(colors::text_primary())
                                     .on_hover(move |hovered, window, cx| {

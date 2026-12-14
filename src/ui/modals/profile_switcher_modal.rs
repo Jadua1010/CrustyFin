@@ -67,35 +67,35 @@ impl ProfileSwitcherModal {
                 .with_placeholder("Password")
                 .password(true)
                 .centered(true)
-                .text_size(px(14.))
+                .text_size(px(crate::ui::theme::ft(14.)))
         });
         let manual_user_input = cx.new(|cx| {
             TextInput::new(cx)
                 .with_placeholder("Username")
-                .text_size(px(13.))
+                .text_size(px(crate::ui::theme::ft(13.)))
         });
         let manual_pass_input = cx.new(|cx| {
             TextInput::new(cx)
                 .with_placeholder("Password")
                 .password(true)
-                .text_size(px(13.))
+                .text_size(px(crate::ui::theme::ft(13.)))
         });
         let srv_name_input = cx.new(|cx| {
             TextInput::new(cx)
                 .with_placeholder("Server Name / Alias (optional)")
-                .text_size(px(13.))
+                .text_size(px(crate::ui::theme::ft(13.)))
         });
         let srv_local_url_input = cx.new(|cx| {
             TextInput::new(cx)
                 .with_placeholder("http://192.168.1.100:8096")
                 .monospace(true)
-                .text_size(px(13.))
+                .text_size(px(crate::ui::theme::ft(13.)))
         });
         let srv_remote_url_input = cx.new(|cx| {
             TextInput::new(cx)
                 .with_placeholder("https://jellyfin.example.com (optional)")
                 .monospace(true)
-                .text_size(px(13.))
+                .text_size(px(crate::ui::theme::ft(13.)))
         });
 
         let sub1 = cx.subscribe(&pass_input, |this, _, ev: &TextInputEvent, cx| {
@@ -624,7 +624,7 @@ impl Render for ProfileSwitcherModal {
                                             .gap(px(2.))
                                             .child(
                                                 div()
-                                                    .text_size(px(19.))
+                                                    .text_size(px(crate::ui::theme::ft(19.)))
                                                     .font_weight(gpui::FontWeight::BLACK)
                                                     .text_color(colors::text_primary())
                                                     .truncate()
@@ -632,7 +632,7 @@ impl Render for ProfileSwitcherModal {
                                             )
                                             .child(
                                                 div()
-                                                    .text_size(px(12.))
+                                                    .text_size(px(crate::ui::theme::ft(12.)))
                                                     .text_color(colors::text_muted())
                                                     .truncate()
                                                     .child(ellipsis(subtitle)),
@@ -658,7 +658,7 @@ impl Render for ProfileSwitcherModal {
                                                 .flex()
                                                 .items_center()
                                                 .gap(px(6.))
-                                                .text_size(px(12.))
+                                                .text_size(px(crate::ui::theme::ft(12.)))
                                                 .font_weight(gpui::FontWeight::EXTRA_BOLD)
                                                 .text_color(colors::on_accent())
                                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -689,7 +689,7 @@ impl Render for ProfileSwitcherModal {
                                             .hover(|s| s.bg(colors::pill_hover()))
                                             .flex()
                                             .items_center()
-                                            .text_size(px(12.))
+                                            .text_size(px(crate::ui::theme::ft(12.)))
                                             .font_weight(gpui::FontWeight::SEMIBOLD)
                                             .text_color(colors::text_primary())
                                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -795,7 +795,7 @@ impl Render for ProfileSwitcherModal {
                                     .flex()
                                     .items_center()
                                     .gap(px(8.))
-                                    .text_size(px(12.))
+                                    .text_size(px(crate::ui::theme::ft(12.)))
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(colors::text_secondary())
                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -824,7 +824,7 @@ impl Render for ProfileSwitcherModal {
                                         .flex()
                                         .items_center()
                                         .gap(px(8.))
-                                        .text_size(px(12.))
+                                        .text_size(px(crate::ui::theme::ft(12.)))
                                         .font_weight(gpui::FontWeight::SEMIBOLD)
                                         .text_color(colors::red_light())
                                         .when(armed, |b| b.bg(colors::with_alpha(colors::red(), 0.26)))
@@ -893,7 +893,7 @@ impl ProfileSwitcherModal {
                         .bg(colors::red_tint())
                         .border_1()
                         .border_color(colors::red_border())
-                        .text_size(px(12.))
+                        .text_size(px(crate::ui::theme::ft(12.)))
                         .text_color(colors::red_light())
                         .child(err.clone()),
                 )
@@ -964,7 +964,7 @@ impl ProfileSwitcherModal {
                                             .gap(px(8.))
                                             .child(
                                                 div()
-                                                    .text_size(px(16.))
+                                                    .text_size(px(crate::ui::theme::ft(16.)))
                                                     .font_weight(gpui::FontWeight::BLACK)
                                                     .text_color(colors::text_primary())
                                                     .child(srv.name.clone()),
@@ -979,7 +979,7 @@ impl ProfileSwitcherModal {
                                                         .border_1()
                                                         .border_color(colors::emerald_border())
                                                         .font_family(theme::FONT_MONO)
-                                                        .text_size(px(10.))
+                                                        .text_size(px(crate::ui::theme::ft(10.)))
                                                         .font_weight(gpui::FontWeight::BOLD)
                                                         .text_color(colors::emerald_light())
                                                         .child("ACTIVE"),
@@ -992,7 +992,7 @@ impl ProfileSwitcherModal {
                                                     .rounded(radii::pill())
                                                     .bg(colors::emerald_tint())
                                                     .font_family(theme::FONT_MONO)
-                                                    .text_size(px(11.))
+                                                    .text_size(px(crate::ui::theme::ft(11.)))
                                                     .text_color(colors::emerald_light())
                                                     .child(format!(
                                                         "• {}ms • {} • {}",
@@ -1007,7 +1007,7 @@ impl ProfileSwitcherModal {
                                                     .rounded(radii::pill())
                                                     .bg(colors::red_tint())
                                                     .font_family(theme::FONT_MONO)
-                                                    .text_size(px(11.))
+                                                    .text_size(px(crate::ui::theme::ft(11.)))
                                                     .text_color(colors::red_light())
                                                     .child("• OFFLINE")
                                                     .into_any_element(),
@@ -1017,7 +1017,7 @@ impl ProfileSwitcherModal {
                                                     .rounded(radii::pill())
                                                     .bg(colors::pill_surface())
                                                     .font_family(theme::FONT_MONO)
-                                                    .text_size(px(11.))
+                                                    .text_size(px(crate::ui::theme::ft(11.)))
                                                     .text_color(colors::text_muted())
                                                     .child("CHECKING")
                                                     .into_any_element(),
@@ -1027,7 +1027,7 @@ impl ProfileSwitcherModal {
                                         col.child(
                                             div()
                                                 .font_family(theme::FONT_MONO)
-                                                .text_size(px(11.))
+                                                .text_size(px(crate::ui::theme::ft(11.)))
                                                 .text_color(colors::text_muted())
                                                 .truncate()
                                                 .child(ellipsis(format!("LAN   {}", l))),
@@ -1037,7 +1037,7 @@ impl ProfileSwitcherModal {
                                         col.child(
                                             div()
                                                 .font_family(theme::FONT_MONO)
-                                                .text_size(px(11.))
+                                                .text_size(px(crate::ui::theme::ft(11.)))
                                                 .text_color(colors::text_muted())
                                                 .truncate()
                                                 .child(ellipsis(format!("HTTPS {}", r))),
@@ -1054,7 +1054,7 @@ impl ProfileSwitcherModal {
                                                 .child(
                                                     div()
                                                         .font_family(theme::FONT_MONO)
-                                                        .text_size(px(10.))
+                                                        .text_size(px(crate::ui::theme::ft(10.)))
                                                         .text_color(colors::text_subtle())
                                                         .child("PROFILES:"),
                                                 )
@@ -1072,7 +1072,7 @@ impl ProfileSwitcherModal {
                                                         .flex()
                                                         .items_center()
                                                         .gap(px(6.))
-                                                        .text_size(px(11.))
+                                                        .text_size(px(crate::ui::theme::ft(11.)))
                                                         .font_weight(gpui::FontWeight::MEDIUM)
                                                         .text_color(colors::text_primary())
                                                         .child(
@@ -1141,7 +1141,7 @@ impl ProfileSwitcherModal {
                                         .hover(|s| s.bg(colors::accent_hover()))
                                         .flex()
                                         .items_center()
-                                        .text_size(px(12.))
+                                        .text_size(px(crate::ui::theme::ft(12.)))
                                         .font_weight(gpui::FontWeight::EXTRA_BOLD)
                                         .text_color(colors::on_accent())
                                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -1163,7 +1163,7 @@ impl ProfileSwitcherModal {
                                     .hover(|s| s.bg(colors::pill_hover()))
                                     .flex()
                                     .items_center()
-                                    .text_size(px(12.))
+                                    .text_size(px(crate::ui::theme::ft(12.)))
                                     .font_weight(gpui::FontWeight::BOLD)
                                     .text_color(colors::text_primary())
                                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -1259,7 +1259,7 @@ impl ProfileSwitcherModal {
                                 .bg(if active { colors::accent() } else { colors::pill_surface() })
                                 .border_1()
                                 .border_color(if active { colors::accent() } else { colors::border_subtle() })
-                                .text_size(px(12.))
+                                .text_size(px(crate::ui::theme::ft(12.)))
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .text_color(if active { colors::on_accent() } else { colors::text_secondary() })
                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -1284,7 +1284,7 @@ impl ProfileSwitcherModal {
                         .gap(px(10.))
                         .child(
                             div()
-                                .text_size(px(12.))
+                                .text_size(px(crate::ui::theme::ft(12.)))
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .text_color(colors::text_secondary())
                                 .child(format!("Server: {}", srv_label)),
@@ -1292,7 +1292,7 @@ impl ProfileSwitcherModal {
                         .child(
                             div()
                                 .font_family(theme::FONT_MONO)
-                                .text_size(px(11.))
+                                .text_size(px(crate::ui::theme::ft(11.)))
                                 .text_color(colors::text_muted())
                                 .truncate()
                                 .child(ellipsis(srv_url.clone())),
@@ -1308,7 +1308,7 @@ impl ProfileSwitcherModal {
                         .bg(colors::red_tint())
                         .border_1()
                         .border_color(colors::red_border())
-                        .text_size(px(12.))
+                        .text_size(px(crate::ui::theme::ft(12.)))
                         .text_color(colors::red_light())
                         .child(err.clone()),
                 )
@@ -1319,7 +1319,7 @@ impl ProfileSwitcherModal {
                         .py(px(24.))
                         .flex()
                         .justify_center()
-                        .text_size(px(12.))
+                        .text_size(px(crate::ui::theme::ft(12.)))
                         .text_color(colors::text_muted())
                         .child("Loading server profiles..."),
                 )
@@ -1408,7 +1408,7 @@ impl ProfileSwitcherModal {
                                                             .flex()
                                                             .items_center()
                                                             .justify_center()
-                                                            .text_size(px(26.))
+                                                            .text_size(px(crate::ui::theme::ft(26.)))
                                                             .font_weight(gpui::FontWeight::BOLD)
                                                             .text_color(colors::text_primary())
                                                             .child(init.clone())
@@ -1449,7 +1449,7 @@ impl ProfileSwitcherModal {
                             })
                             .child(
                                 div()
-                                    .text_size(px(13.))
+                                    .text_size(px(crate::ui::theme::ft(13.)))
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(colors::text_primary())
                                     .truncate()
@@ -1472,7 +1472,7 @@ impl ProfileSwitcherModal {
                             .border_1()
                             .border_color(colors::border_subtle())
                             .hover(|s| s.bg(colors::pill_hover()))
-                            .text_size(px(12.))
+                            .text_size(px(crate::ui::theme::ft(12.)))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(colors::text_secondary())
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -1529,7 +1529,7 @@ impl ProfileSwitcherModal {
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .text_size(px(26.))
+                                    .text_size(px(crate::ui::theme::ft(26.)))
                                     .font_weight(gpui::FontWeight::BOLD)
                                     .text_color(colors::text_primary())
                                     .child(init.clone())
@@ -1539,7 +1539,7 @@ impl ProfileSwitcherModal {
             )
             .child(
                 div()
-                    .text_size(px(18.))
+                    .text_size(px(crate::ui::theme::ft(18.)))
                     .font_weight(gpui::FontWeight::BOLD)
                     .text_color(colors::text_primary())
                     .child(u.name.clone()),
@@ -1547,7 +1547,7 @@ impl ProfileSwitcherModal {
             .when_some(self.error_msg.as_ref(), |col, err| {
                 col.child(
                     div()
-                        .text_size(px(12.))
+                        .text_size(px(crate::ui::theme::ft(12.)))
                         .text_color(colors::red_light())
                         .child(err.clone()),
                 )
@@ -1572,7 +1572,7 @@ impl ProfileSwitcherModal {
                             .bg(colors::amber_tint())
                             .border_1()
                             .border_color(colors::amber_border())
-                            .text_size(px(11.))
+                            .text_size(px(crate::ui::theme::ft(11.)))
                             .text_color(colors::amber_light())
                             .child("Remote URL uses unencrypted HTTP — HTTPS (e.g. Cloudflare Tunnel) is recommended."),
                     )
@@ -1608,7 +1608,7 @@ impl ProfileSwitcherModal {
                             .border_color(colors::border_subtle())
                             .flex()
                             .items_center()
-                            .text_size(px(12.))
+                            .text_size(px(crate::ui::theme::ft(12.)))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(colors::text_secondary())
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -1629,7 +1629,7 @@ impl ProfileSwitcherModal {
                             .hover(|s| s.bg(colors::accent_hover()))
                             .flex()
                             .items_center()
-                            .text_size(px(13.))
+                            .text_size(px(crate::ui::theme::ft(13.)))
                             .font_weight(gpui::FontWeight::EXTRA_BOLD)
                             .text_color(colors::on_accent())
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -1650,7 +1650,7 @@ impl ProfileSwitcherModal {
             .when_some(self.error_msg.as_ref(), |col, err| {
                 col.child(
                     div()
-                        .text_size(px(12.))
+                        .text_size(px(crate::ui::theme::ft(12.)))
                         .text_color(colors::red_light())
                         .child(err.clone()),
                 )
@@ -1675,7 +1675,7 @@ impl ProfileSwitcherModal {
                             .bg(colors::amber_tint())
                             .border_1()
                             .border_color(colors::amber_border())
-                            .text_size(px(11.))
+                            .text_size(px(crate::ui::theme::ft(11.)))
                             .text_color(colors::amber_light())
                             .child("Remote URL uses unencrypted HTTP — HTTPS (e.g. Cloudflare Tunnel) is recommended."),
                     )
@@ -1726,7 +1726,7 @@ impl ProfileSwitcherModal {
                             .border_color(colors::border_subtle())
                             .flex()
                             .items_center()
-                            .text_size(px(12.))
+                            .text_size(px(crate::ui::theme::ft(12.)))
                             .text_color(colors::text_secondary())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.error_msg = None;
@@ -1747,7 +1747,7 @@ impl ProfileSwitcherModal {
                             .hover(|s| s.bg(colors::accent_hover()))
                             .flex()
                             .items_center()
-                            .text_size(px(12.))
+                            .text_size(px(crate::ui::theme::ft(12.)))
                             .font_weight(gpui::FontWeight::EXTRA_BOLD)
                             .text_color(colors::on_accent())
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -1770,7 +1770,7 @@ impl ProfileSwitcherModal {
             .when_some(self.error_msg.as_ref(), |col, err| {
                 col.child(
                     div()
-                        .text_size(px(12.))
+                        .text_size(px(crate::ui::theme::ft(12.)))
                         .text_color(colors::red_light())
                         .child(err.clone()),
                 )
@@ -1795,7 +1795,7 @@ impl ProfileSwitcherModal {
                             .bg(colors::amber_tint())
                             .border_1()
                             .border_color(colors::amber_border())
-                            .text_size(px(11.))
+                            .text_size(px(crate::ui::theme::ft(11.)))
                             .text_color(colors::amber_light())
                             .child("Remote URL uses unencrypted HTTP — HTTPS (e.g. Cloudflare Tunnel) is recommended."),
                     )
@@ -1809,7 +1809,7 @@ impl ProfileSwitcherModal {
                     .child(
                         div()
                             .font_family(theme::FONT_MONO)
-                            .text_size(px(10.))
+                            .text_size(px(crate::ui::theme::ft(10.)))
                             .font_weight(gpui::FontWeight::BOLD)
                             .text_color(colors::text_muted())
                             .child("SERVER NAME / ALIAS"),
@@ -1835,7 +1835,7 @@ impl ProfileSwitcherModal {
                     .child(
                         div()
                             .font_family(theme::FONT_MONO)
-                            .text_size(px(10.))
+                            .text_size(px(crate::ui::theme::ft(10.)))
                             .font_weight(gpui::FontWeight::BOLD)
                             .text_color(colors::text_muted())
                             .child("LOCAL URL (LAN — PRIORITIZED FIRST)"),
@@ -1861,7 +1861,7 @@ impl ProfileSwitcherModal {
                     .child(
                         div()
                             .font_family(theme::FONT_MONO)
-                            .text_size(px(10.))
+                            .text_size(px(crate::ui::theme::ft(10.)))
                             .font_weight(gpui::FontWeight::BOLD)
                             .text_color(colors::text_muted())
                             .child("REMOTE HTTPS URL (FALLBACK OVER INTERNET)"),
@@ -1898,7 +1898,7 @@ impl ProfileSwitcherModal {
                                             .bg(colors::red())
                                             .flex()
                                             .items_center()
-                                            .text_size(px(12.))
+                                            .text_size(px(crate::ui::theme::ft(12.)))
                                             .font_weight(gpui::FontWeight::BOLD)
                                             .text_color(colors::white())
                                             .on_click(cx.listener(|this, _, _, cx| {
@@ -1954,7 +1954,7 @@ impl ProfileSwitcherModal {
                                             .flex()
                                             .items_center()
                                             .gap(px(6.))
-                                            .text_size(px(12.))
+                                            .text_size(px(crate::ui::theme::ft(12.)))
                                             .text_color(colors::red_light())
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.delete_confirm_server_id =
@@ -1984,7 +1984,7 @@ impl ProfileSwitcherModal {
                                     .border_color(colors::border_subtle())
                                     .flex()
                                     .items_center()
-                                    .text_size(px(12.))
+                                    .text_size(px(crate::ui::theme::ft(12.)))
                                     .text_color(colors::text_secondary())
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.error_msg = None;
@@ -2004,7 +2004,7 @@ impl ProfileSwitcherModal {
                                     .hover(|s| s.bg(colors::accent_hover()))
                                     .flex()
                                     .items_center()
-                                    .text_size(px(12.))
+                                    .text_size(px(crate::ui::theme::ft(12.)))
                                     .font_weight(gpui::FontWeight::EXTRA_BOLD)
                                     .text_color(colors::on_accent())
                                     .on_click(cx.listener(move |this, _, _, cx| {

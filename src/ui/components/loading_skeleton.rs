@@ -84,7 +84,7 @@ pub fn status_loading_pill(id: &str, label: String, s: f32) -> impl IntoElement 
         )
         .child(
             div()
-                .text_size(px(12.0 * s))
+                .text_size(px(crate::ui::theme::ft(12.0 * s)))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .text_color(colors::text_secondary())
                 .child(label),
@@ -322,7 +322,7 @@ pub fn render_home_loading_screen(
 ) -> AnyElement {
     let s = metrics.scale;
     let pad_x = metrics.page_pad_x;
-    let hero_h = (metrics.hero_height - metrics.s(28.0)).max(metrics.s(440.0));
+    let hero_h = (metrics.hero_height - metrics.s(28.0)).max(metrics.s(290.0));
     let gap = metrics.s(18.0);
     let arrow_sz = metrics.s(30.0);
 

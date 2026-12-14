@@ -1,6 +1,5 @@
 use anyhow::{Context, Result, bail};
 use reqwest::header::{ACCEPT, HeaderMap, HeaderValue, USER_AGENT};
-#[cfg(any(target_os = "windows", target_os = "macos"))]
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -990,13 +989,35 @@ fn install_macos_mpv_zip(zip_path: &Path, tmp_dir: &Path) -> Result<()> {
     Ok(())
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExternalPlayerMonitor {
+    /// MPV JSON IPC over Windows named pipe or Unix domain socket (`mpv`, `iina-cli`, `celluloid`).
+    MpvIpc {
+        ipc_path: String,
+        #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+        mpris_fallback_hint: Option<String>,
+    },
+    /// VLC Lua HTTP interface (`GET /requests/status.json` on 127.0.0.1 with HTTP Basic auth).
+    VlcHttp { port: u16, password: String },
+    /// Windows MPC-HC built-in Web Interface (`GET /variables.html`).
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    MpcHcHttp { port: u16 },
+    /// Windows PotPlayer `WM_USER` `SendMessageTimeoutW` polling against child window.
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    PotPlayerWm,
+    /// Linux MPRIS2 D-Bus interface (`org.mpris.MediaPlayer2.Player`), matched by child PID or hint.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    Mpris { player_hint: String },
+}
+
 #[derive(Debug)]
 pub struct ExternalPlayerLaunch {
     pub player_id: String,
     pub message: String,
     pub child: Option<std::process::Child>,
-    pub ipc_path: Option<String>,
+    pub monitor: Option<ExternalPlayerMonitor>,
     pub start_seconds: u64,
+    pub notice: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -1005,6 +1026,7 @@ pub struct ExternalMpvIpcState {
     pub duration_secs: Option<f64>,
     pub paused: Option<bool>,
     pub eof_reached: bool,
+    pub stopped: bool,
 }
 
 const MPV_IPC_BATCH: &[u8] = b"{\"command\":[\"get_property\",\"time-pos\"],\"request_id\":1}\n\
@@ -1114,6 +1136,976 @@ pub fn query_mpv_ipc_state(ipc_path: &str) -> std::io::Result<ExternalMpvIpcStat
     }
 }
 
+fn next_mpv_ipc_path(prefix: &str) -> String {
+    static NEXT_IPC_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let pid = std::process::id();
+    let seq = NEXT_IPC_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    #[cfg(target_os = "windows")]
+    {
+        format!(r"\\.\pipe\crustyfin-{}-{}-{}", prefix, pid, seq)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        std::env::temp_dir()
+            .join(format!("crustyfin-{}-{}-{}.sock", prefix, pid, seq))
+            .to_string_lossy()
+            .into_owned()
+    }
+}
+
+fn reserve_loopback_ephemeral_port() -> std::io::Result<u16> {
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0))?;
+    Ok(listener.local_addr()?.port())
+}
+
+fn generate_ephemeral_secret() -> String {
+    use sha2::{Digest, Sha256};
+    static SECRET_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let seq = SECRET_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut stack_marker: u64 = seq;
+    let ptr_bits = (&mut stack_marker as *mut u64) as usize as u64;
+    let mut hasher = Sha256::new();
+    hasher.update(nanos.to_le_bytes());
+    hasher.update(std::process::id().to_le_bytes());
+    hasher.update(seq.to_le_bytes());
+    hasher.update(ptr_bits.to_le_bytes());
+    let digest = hasher.finalize();
+    let mut out = String::with_capacity(32);
+    for b in &digest[..16] {
+        use std::fmt::Write as _;
+        let _ = write!(out, "{:02x}", b);
+    }
+    out
+}
+
+fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0];
+        let b1 = *chunk.get(1).unwrap_or(&0);
+        let b2 = *chunk.get(2).unwrap_or(&0);
+        out.push(TABLE[(b0 >> 2) as usize] as char);
+        out.push(TABLE[(((b0 & 0x03) << 4) | (b1 >> 4)) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[(((b1 & 0x0F) << 2) | (b2 >> 6)) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(b2 & 0x3F) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+fn decode_chunked_body(raw: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(raw.len());
+    let mut pos = 0usize;
+    while pos < raw.len() {
+        let rem = &raw[pos..];
+        let Some(rel_end) = rem.iter().position(|&b| b == b'\n') else {
+            break;
+        };
+        let line = std::str::from_utf8(&rem[..rel_end])
+            .unwrap_or("")
+            .trim_end_matches('\r');
+        let hex_part = line.split(';').next().unwrap_or("").trim();
+        let Ok(chunk_len) = usize::from_str_radix(hex_part, 16) else {
+            return raw.to_vec();
+        };
+        pos += rel_end + 1;
+        if chunk_len == 0 {
+            break;
+        }
+        let end = pos.saturating_add(chunk_len).min(raw.len());
+        out.extend_from_slice(&raw[pos..end]);
+        pos = end;
+        if raw.get(pos..pos + 2) == Some(b"\r\n") {
+            pos += 2;
+        } else if raw.get(pos) == Some(&b'\n') {
+            pos += 1;
+        }
+    }
+    out
+}
+
+fn parse_http_loopback_response(raw: &[u8]) -> std::io::Result<String> {
+    let (hdr_end, sep_len) = if let Some(i) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+        (i, 4)
+    } else if let Some(i) = raw.windows(2).position(|w| w == b"\n\n") {
+        (i, 2)
+    } else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "Malformed HTTP loopback response",
+        ));
+    };
+    let hdr_str = String::from_utf8_lossy(&raw[..hdr_end]);
+    let status_code = hdr_str
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|s| s.parse::<u16>().ok())
+        .unwrap_or(0);
+    if status_code != 200 {
+        return Err(std::io::Error::other(format!(
+            "Loopback player HTTP status {}",
+            status_code
+        )));
+    }
+    let body = &raw[hdr_end + sep_len..];
+    let is_chunked = hdr_str
+        .to_ascii_lowercase()
+        .contains("transfer-encoding: chunked");
+    let decoded = if is_chunked {
+        decode_chunked_body(body)
+    } else {
+        body.to_vec()
+    };
+    Ok(String::from_utf8_lossy(&decoded).into_owned())
+}
+
+fn http_get_loopback(
+    port: u16,
+    path: &str,
+    basic_auth_password: Option<&str>,
+) -> std::io::Result<String> {
+    use std::io::Write;
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    let mut stream =
+        std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(250))?;
+    let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(350)));
+    let _ = stream.set_write_timeout(Some(std::time::Duration::from_millis(250)));
+
+    let mut req = format!(
+        "GET {} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n",
+        path, port
+    );
+    if let Some(pw) = basic_auth_password {
+        let token = encode_base64(format!(":{}", pw).as_bytes());
+        req.push_str(&format!("Authorization: Basic {}\r\n", token));
+    }
+    req.push_str("\r\n");
+    stream.write_all(req.as_bytes())?;
+
+    let mut raw = Vec::with_capacity(4096);
+    let mut buf = [0u8; 4096];
+    const MAX_RESP_BYTES: usize = 512 * 1024;
+    loop {
+        match stream.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                let take = n.min(MAX_RESP_BYTES.saturating_sub(raw.len()));
+                raw.extend_from_slice(&buf[..take]);
+                if raw.len() >= MAX_RESP_BYTES {
+                    break;
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock
+                || e.kind() == std::io::ErrorKind::TimedOut =>
+            {
+                if !raw.is_empty() {
+                    break;
+                }
+                return Err(e);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    parse_http_loopback_response(&raw)
+}
+
+pub fn parse_vlc_status_json(body: &str) -> Option<ExternalMpvIpcState> {
+    let v: serde_json::Value = serde_json::from_str(body.trim()).ok()?;
+    let state = v.get("state").and_then(|s| s.as_str())?;
+    if state.eq_ignore_ascii_case("stopped") {
+        return Some(ExternalMpvIpcState {
+            stopped: true,
+            ..Default::default()
+        });
+    }
+    let paused = if state.eq_ignore_ascii_case("paused") {
+        Some(true)
+    } else if state.eq_ignore_ascii_case("playing") {
+        Some(false)
+    } else {
+        return None;
+    };
+    let duration_secs = v
+        .get("length")
+        .and_then(|n| n.as_f64())
+        .filter(|d| d.is_finite() && *d > 0.0);
+    let time_secs = v
+        .get("time")
+        .and_then(|n| n.as_f64())
+        .filter(|t| t.is_finite() && *t >= 0.0);
+    let pos_frac = v
+        .get("position")
+        .and_then(|n| n.as_f64())
+        .filter(|p| p.is_finite() && (0.0..=1.0).contains(p));
+    let position_secs = time_secs.or_else(|| duration_secs.zip(pos_frac).map(|(d, f)| d * f));
+    Some(ExternalMpvIpcState {
+        position_secs,
+        duration_secs,
+        paused,
+        eof_reached: false,
+        stopped: false,
+    })
+}
+
+pub fn query_vlc_http_state(port: u16, password: &str) -> std::io::Result<ExternalMpvIpcState> {
+    let body = http_get_loopback(port, "/requests/status.json", Some(password))?;
+    parse_vlc_status_json(&body).ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "Invalid VLC status.json payload",
+        )
+    })
+}
+
+fn extract_html_p_id_value(html: &str, target_id: &str) -> Option<String> {
+    let lower = html.to_ascii_lowercase();
+    let needle = format!("id=\"{}\"", target_id.to_ascii_lowercase());
+    let alt_needle = format!("id='{}'", target_id.to_ascii_lowercase());
+    let idx = lower.find(&needle).or_else(|| lower.find(&alt_needle))?;
+    let after_id = &html[idx..];
+    let gt = after_id.find('>')?;
+    let content_start = gt + 1;
+    let rest = &after_id[content_start..];
+    let end = rest.to_ascii_lowercase().find("</p>")?;
+    Some(rest[..end].trim().to_string())
+}
+
+pub fn parse_mpc_hc_variables_html(html: &str) -> Option<ExternalMpvIpcState> {
+    let state_raw = extract_html_p_id_value(html, "state")?;
+    let state_code = state_raw.parse::<i32>().ok()?;
+    match state_code {
+        0 => Some(ExternalMpvIpcState {
+            stopped: true,
+            ..Default::default()
+        }),
+        1 | 2 => {
+            let pos_ms = extract_html_p_id_value(html, "position")
+                .and_then(|s| s.parse::<f64>().ok())
+                .filter(|v| v.is_finite() && *v >= 0.0);
+            let dur_ms = extract_html_p_id_value(html, "duration")
+                .and_then(|s| s.parse::<f64>().ok())
+                .filter(|v| v.is_finite() && *v > 0.0);
+            Some(ExternalMpvIpcState {
+                position_secs: pos_ms.map(|v| v / 1000.0),
+                duration_secs: dur_ms.map(|v| v / 1000.0),
+                paused: Some(state_code == 1),
+                eof_reached: false,
+                stopped: false,
+            })
+        }
+        _ => None,
+    }
+}
+
+pub fn query_mpc_hc_http_state(port: u16) -> std::io::Result<ExternalMpvIpcState> {
+    let body = http_get_loopback(port, "/variables.html", None)?;
+    parse_mpc_hc_variables_html(&body).ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "MPC-HC variables.html not reporting active playback",
+        )
+    })
+}
+
+pub fn parse_potplayer_wm_values(
+    play_status: Option<isize>,
+    pos_ms: Option<isize>,
+    total_ms: Option<isize>,
+) -> Option<ExternalMpvIpcState> {
+    let status = play_status?;
+    match status {
+        0 | -1 => Some(ExternalMpvIpcState {
+            stopped: true,
+            ..Default::default()
+        }),
+        1 | 2 => Some(ExternalMpvIpcState {
+            position_secs: pos_ms.filter(|&v| v >= 0).map(|v| v as f64 / 1000.0),
+            duration_secs: total_ms.filter(|&v| v > 0).map(|v| v as f64 / 1000.0),
+            paused: Some(status == 1),
+            eof_reached: false,
+            stopped: false,
+        }),
+        _ => None,
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn query_potplayer_wm_state(child_pid: u32) -> std::io::Result<ExternalMpvIpcState> {
+    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetClassNameW, GetWindowThreadProcessId, SMTO_ABORTIFHUNG, SendMessageTimeoutW,
+        WM_USER,
+    };
+    use windows::core::BOOL;
+
+    struct Search {
+        pid: u32,
+        found: Option<HWND>,
+    }
+    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let search = unsafe { &mut *(lparam.0 as *mut Search) };
+        let mut win_pid: u32 = 0;
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut win_pid)) };
+        if win_pid == search.pid {
+            let mut cls = [0u16; 64];
+            let len = unsafe { GetClassNameW(hwnd, &mut cls) } as usize;
+            if len > 0 {
+                let name = String::from_utf16_lossy(&cls[..len]);
+                if name.to_ascii_lowercase().starts_with("potplayer") {
+                    search.found = Some(hwnd);
+                    return BOOL(0);
+                }
+            }
+        }
+        BOOL(1)
+    }
+
+    let mut search = Search {
+        pid: child_pid,
+        found: None,
+    };
+    let _ = unsafe { EnumWindows(Some(enum_proc), LPARAM((&mut search as *mut Search) as isize)) };
+    let hwnd = search.found.ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "PotPlayer window not found for child PID",
+        )
+    })?;
+
+    let send_query = |cmd: usize| -> Option<isize> {
+        let mut out: usize = 0;
+        let ok = unsafe {
+            SendMessageTimeoutW(
+                hwnd,
+                WM_USER,
+                WPARAM(cmd),
+                LPARAM(0),
+                SMTO_ABORTIFHUNG,
+                150,
+                Some(&mut out),
+            )
+        };
+        if ok.0 != 0 { Some(out as isize) } else { None }
+    };
+
+    let status = send_query(0x5006);
+    let pos_ms = send_query(0x5004);
+    let total_ms = send_query(0x5002);
+    parse_potplayer_wm_values(status, pos_ms, total_ms).ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "PotPlayer WM_USER query returned unavailable status",
+        )
+    })
+}
+
+#[cfg(not(target_os = "windows"))]
+fn query_potplayer_wm_state(_child_pid: u32) -> std::io::Result<ExternalMpvIpcState> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "PotPlayer WM_USER polling is Windows-only",
+    ))
+}
+
+#[cfg(target_os = "linux")]
+pub fn map_mpris_properties(
+    playback_status: &str,
+    position_us: Option<i64>,
+    length_us: Option<i64>,
+) -> Option<ExternalMpvIpcState> {
+    if playback_status.eq_ignore_ascii_case("stopped") {
+        return Some(ExternalMpvIpcState {
+            stopped: true,
+            ..Default::default()
+        });
+    }
+    let paused = if playback_status.eq_ignore_ascii_case("paused") {
+        Some(true)
+    } else if playback_status.eq_ignore_ascii_case("playing") {
+        Some(false)
+    } else {
+        return None;
+    };
+    Some(ExternalMpvIpcState {
+        position_secs: position_us
+            .filter(|&v| v >= 0)
+            .map(|v| v as f64 / 1_000_000.0),
+        duration_secs: length_us
+            .filter(|&v| v > 0)
+            .map(|v| v as f64 / 1_000_000.0),
+        paused,
+        eof_reached: false,
+        stopped: false,
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn query_mpris_state(child_pid: u32, player_hint: &str) -> std::io::Result<ExternalMpvIpcState> {
+    use std::collections::HashMap;
+    use zbus::blocking::{Connection, Proxy};
+    use zbus::zvariant::OwnedValue;
+
+    let conn = Connection::session().map_err(|e| std::io::Error::other(e.to_string()))?;
+    let dbus_proxy = Proxy::new(
+        &conn,
+        "org.freedesktop.DBus",
+        "/org/freedesktop/DBus",
+        "org.freedesktop.DBus",
+    )
+    .map_err(|e| std::io::Error::other(e.to_string()))?;
+    let names: Vec<String> = dbus_proxy
+        .call("ListNames", &())
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
+
+    let mpris_names: Vec<String> = names
+        .into_iter()
+        .filter(|n| n.starts_with("org.mpris.MediaPlayer2."))
+        .collect();
+
+    let mut chosen: Option<String> = None;
+    for name in &mpris_names {
+        if let Ok(pid) = dbus_proxy.call::<_, _, u32>("GetConnectionUnixProcessID", &(name.as_str(),))
+            && pid == child_pid
+        {
+            chosen = Some(name.clone());
+            break;
+        }
+    }
+    if chosen.is_none() && !player_hint.is_empty() {
+        let hint_l = player_hint.to_ascii_lowercase();
+        chosen = mpris_names
+            .into_iter()
+            .find(|n| n.to_ascii_lowercase().contains(&hint_l));
+    }
+
+    let service = chosen.ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "No matching MPRIS2 media player bus name",
+        )
+    })?;
+    let player_proxy = Proxy::new(
+        &conn,
+        service.as_str(),
+        "/org/mpris/MediaPlayer2",
+        "org.mpris.MediaPlayer2.Player",
+    )
+    .map_err(|e| std::io::Error::other(e.to_string()))?;
+
+    let status: String = player_proxy
+        .get_property("PlaybackStatus")
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
+    let position_us = player_proxy.get_property::<i64>("Position").ok();
+    let length_us = player_proxy
+        .get_property::<HashMap<String, OwnedValue>>("Metadata")
+        .ok()
+        .and_then(|meta| {
+            meta.get("mpris:length").and_then(|val| {
+                val.downcast_ref::<i64>()
+                    .ok()
+                    .or_else(|| val.downcast_ref::<u64>().ok().and_then(|u| i64::try_from(u).ok()))
+            })
+        });
+
+    map_mpris_properties(&status, position_us, length_us).ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "Unsupported MPRIS PlaybackStatus",
+        )
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+fn query_mpris_state(_child_pid: u32, _player_hint: &str) -> std::io::Result<ExternalMpvIpcState> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "MPRIS2 D-Bus polling is Linux-only",
+    ))
+}
+
+pub fn poll_external_player_state(
+    monitor: &ExternalPlayerMonitor,
+    child_pid: u32,
+    elapsed_secs: u64,
+) -> std::io::Result<ExternalMpvIpcState> {
+    match monitor {
+        ExternalPlayerMonitor::MpvIpc {
+            ipc_path,
+            mpris_fallback_hint,
+        } => {
+            let res = query_mpv_ipc_state(ipc_path);
+            #[cfg(target_os = "linux")]
+            if res.is_err()
+                && elapsed_secs >= 2
+                && let Some(hint) = mpris_fallback_hint.as_deref()
+            {
+                return query_mpris_state(child_pid, hint);
+            }
+            let _ = (elapsed_secs, mpris_fallback_hint);
+            res
+        }
+        ExternalPlayerMonitor::VlcHttp { port, password } => {
+            query_vlc_http_state(*port, password)
+        }
+        ExternalPlayerMonitor::MpcHcHttp { port } => query_mpc_hc_http_state(*port),
+        ExternalPlayerMonitor::PotPlayerWm => query_potplayer_wm_state(child_pid),
+        ExternalPlayerMonitor::Mpris { player_hint } => query_mpris_state(child_pid, player_hint),
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct MpcHcWebConfig {
+    enabled: Option<bool>,
+    port: u16,
+}
+
+fn parse_mpc_hc_ini_str(contents: &str) -> MpcHcWebConfig {
+    let mut in_settings = false;
+    let mut enabled = None;
+    let mut port = 13579u16;
+    for raw_line in contents.lines() {
+        let line = raw_line.trim();
+        if line.starts_with('[') && line.ends_with(']') {
+            in_settings = line.eq_ignore_ascii_case("[Settings]");
+            continue;
+        }
+        if !in_settings {
+            continue;
+        }
+        if let Some((k, v)) = line.split_once('=') {
+            let key = k.trim();
+            let val = v.trim();
+            if key.eq_ignore_ascii_case("EnableWebServer")
+                && let Ok(n) = val.parse::<u32>()
+            {
+                enabled = Some(n != 0);
+            } else if key.eq_ignore_ascii_case("WebServerPort")
+                && let Ok(p) = val.parse::<u16>()
+                && p > 0
+            {
+                port = p;
+            }
+        }
+    }
+    MpcHcWebConfig { enabled, port }
+}
+
+#[cfg(target_os = "windows")]
+fn read_mpc_hc_registry_dword(subkey: &str, name: &str) -> Option<u32> {
+    use windows::Win32::System::Registry::{
+        HKEY, HKEY_CURRENT_USER, KEY_READ, REG_DWORD, REG_VALUE_TYPE, RegCloseKey, RegOpenKeyExW,
+        RegQueryValueExW,
+    };
+    use windows::core::PCWSTR;
+
+    let subkey_w: Vec<u16> = subkey.encode_utf16().chain(std::iter::once(0)).collect();
+    let name_w: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut hkey = HKEY::default();
+    let open_rc = unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(subkey_w.as_ptr()),
+            Some(0),
+            KEY_READ,
+            &mut hkey,
+        )
+    };
+    if open_rc.0 != 0 {
+        return None;
+    }
+    let mut val_type = REG_VALUE_TYPE::default();
+    let mut data: u32 = 0;
+    let mut data_len = std::mem::size_of::<u32>() as u32;
+    let q_rc = unsafe {
+        RegQueryValueExW(
+            hkey,
+            PCWSTR(name_w.as_ptr()),
+            None,
+            Some(&mut val_type),
+            Some((&mut data as *mut u32) as *mut u8),
+            Some(&mut data_len),
+        )
+    };
+    unsafe {
+        let _ = RegCloseKey(hkey);
+    }
+    if q_rc.0 == 0 && val_type == REG_DWORD {
+        Some(data)
+    } else {
+        None
+    }
+}
+
+fn read_mpc_hc_web_config(exe_path: &str) -> MpcHcWebConfig {
+    if let Some(dir) = Path::new(exe_path).parent() {
+        for ini_name in ["mpc-hc64.ini", "mpc-hc.ini", "mplayerc64.ini", "mplayerc.ini"] {
+            let candidate = dir.join(ini_name);
+            if let Ok(text) = std::fs::read_to_string(&candidate) {
+                let parsed = parse_mpc_hc_ini_str(&text);
+                if parsed.enabled.is_some() {
+                    return parsed;
+                }
+            }
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        for subkey in [
+            r"Software\MPC-HC\MPC-HC\Settings",
+            r"Software\MPC-BE\Settings",
+        ] {
+            let enabled = read_mpc_hc_registry_dword(subkey, "EnableWebServer");
+            let port = read_mpc_hc_registry_dword(subkey, "WebServerPort")
+                .and_then(|p| u16::try_from(p).ok())
+                .filter(|&p| p > 0);
+            if enabled.is_some() || port.is_some() {
+                return MpcHcWebConfig {
+                    enabled: enabled.map(|v| v != 0),
+                    port: port.unwrap_or(13579),
+                };
+            }
+        }
+    }
+    MpcHcWebConfig {
+        enabled: None,
+        port: 13579,
+    }
+}
+
+fn legacy_url_for_player(parsed_stream_url: &url::Url, token: Option<&str>) -> String {
+    match token.map(str::trim).filter(|t| !t.is_empty()) {
+        Some(t)
+            if !parsed_stream_url
+                .query_pairs()
+                .any(|(k, _)| crate::backend::normalizer::is_token_query_key(&k)) =>
+        {
+            let mut u = parsed_stream_url.clone();
+            u.query_pairs_mut().append_pair("ApiKey", t);
+            u.to_string()
+        }
+        _ => parsed_stream_url.as_str().to_string(),
+    }
+}
+
+fn infer_player_id_from_path(bin_path: &str) -> Option<&'static str> {
+    let lower = bin_path.trim().to_ascii_lowercase();
+    if lower.ends_with("vlc.app")
+        || lower.ends_with("/vlc")
+        || lower.ends_with(r"\vlc.exe")
+        || lower == "vlc"
+    {
+        return Some("vlc");
+    }
+    if lower.ends_with("iina.app")
+        || lower.ends_with("iina-cli")
+        || lower.ends_with("/iina")
+        || lower == "iina"
+    {
+        return Some("iina");
+    }
+    if lower.ends_with("/celluloid") || lower == "celluloid" {
+        return Some("celluloid");
+    }
+    if lower.ends_with(r"\mpc-hc64.exe")
+        || lower.ends_with(r"\mpc-hc.exe")
+        || lower.ends_with("mpc-hc64")
+        || lower.ends_with("mpc-hc")
+    {
+        return Some("mpc-hc");
+    }
+    if lower.ends_with("potplayermini64.exe")
+        || lower.ends_with("potplayermini.exe")
+        || lower.ends_with("potplayer.exe")
+        || lower.contains("potplayer")
+    {
+        return Some("potplayer");
+    }
+    if lower.ends_with("/smplayer") || lower.ends_with(r"\smplayer.exe") || lower == "smplayer" {
+        return Some("smplayer");
+    }
+    if lower.ends_with("mpv.exe") || lower.ends_with("/mpv") || lower == "mpv" {
+        return Some("mpv");
+    }
+    None
+}
+
+fn spawn_vlc_at(
+    bin_path: &str,
+    title: &str,
+    start_seconds: Option<u64>,
+    legacy_url: &str,
+) -> std::result::Result<ExternalPlayerLaunch, String> {
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+    let mut resolved = bin_path.to_string();
+    #[cfg(target_os = "macos")]
+    if bin_path.ends_with(".app") {
+        let candidate = Path::new(bin_path).join("Contents/MacOS/VLC");
+        if candidate.is_file() {
+            resolved = candidate.to_string_lossy().into_owned();
+        }
+    }
+    let port = reserve_loopback_ephemeral_port()
+        .map_err(|e| format!("Failed allocating loopback port for VLC HTTP interface: {e}"))?;
+    let password = generate_ephemeral_secret();
+
+    let mut cmd = Command::new(&resolved);
+    #[cfg(not(target_os = "macos"))]
+    cmd.arg("--no-one-instance");
+    cmd.arg("--extraintf=http");
+    cmd.arg("--http-host=127.0.0.1");
+    cmd.arg(format!("--http-port={}", port));
+    cmd.arg(format!("--http-password={}", password));
+    cmd.arg(format!("--meta-title=CrustyFin - {}", title));
+    if let Some(sec) = start_seconds
+        && sec > 0
+    {
+        cmd.arg(format!("--start-time={}", sec));
+    }
+    cmd.arg("--");
+    cmd.arg(legacy_url);
+    let child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed launching VLC: {:#}", e))?;
+    Ok(ExternalPlayerLaunch {
+        player_id: "vlc".to_string(),
+        message: format!("VLC launched via {}", resolved),
+        child: Some(child),
+        monitor: Some(ExternalPlayerMonitor::VlcHttp { port, password }),
+        start_seconds: start_seconds.unwrap_or(0),
+        notice: None,
+    })
+}
+
+fn spawn_iina_at(
+    bin_path: &str,
+    start_seconds: Option<u64>,
+    legacy_url: &str,
+) -> std::result::Result<ExternalPlayerLaunch, String> {
+    let cli_path = if bin_path.ends_with(".app") {
+        let inner = Path::new(bin_path).join("Contents/MacOS/iina-cli");
+        inner
+            .is_file()
+            .then(|| inner.to_string_lossy().into_owned())
+    } else {
+        Some(bin_path.to_string())
+    };
+    if let Some(cli) = cli_path {
+        let ipc_path = next_mpv_ipc_path("iina");
+        let mut cmd = Command::new(&cli);
+        cmd.arg("--keep-running");
+        cmd.arg("--no-stdin");
+        cmd.arg(format!("--mpv-input-ipc-server={}", ipc_path));
+        if let Some(sec) = start_seconds
+            && sec > 0
+        {
+            cmd.arg(format!("--mpv-start={}", sec));
+        }
+        cmd.arg("--");
+        cmd.arg(legacy_url);
+        let child = cmd
+            .spawn()
+            .map_err(|e| format!("Failed launching IINA CLI: {:#}", e))?;
+        return Ok(ExternalPlayerLaunch {
+            player_id: "iina".to_string(),
+            message: format!("IINA launched via {}", cli),
+            child: Some(child),
+            monitor: Some(ExternalPlayerMonitor::MpvIpc {
+                ipc_path,
+                mpris_fallback_hint: None,
+            }),
+            start_seconds: start_seconds.unwrap_or(0),
+            notice: None,
+        });
+    }
+    Command::new("open")
+        .args(["-a", bin_path, legacy_url])
+        .spawn()
+        .map_err(|e| format!("Failed launching IINA: {:#}", e))?;
+    Ok(ExternalPlayerLaunch {
+        player_id: "iina".to_string(),
+        message: format!("IINA launched via {}", bin_path),
+        child: None,
+        monitor: None,
+        start_seconds: start_seconds.unwrap_or(0),
+        notice: None,
+    })
+}
+
+fn spawn_celluloid_at(
+    bin_path: &str,
+    start_seconds: Option<u64>,
+    legacy_url: &str,
+) -> std::result::Result<ExternalPlayerLaunch, String> {
+    let ipc_path = next_mpv_ipc_path("celluloid");
+    let mut cmd = Command::new(bin_path);
+    cmd.arg(format!("--mpv-input-ipc-server={}", ipc_path));
+    if let Some(sec) = start_seconds
+        && sec > 0
+    {
+        cmd.arg(format!("--mpv-start={}", sec));
+    }
+    cmd.arg(legacy_url);
+    let child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed launching Celluloid: {:#}", e))?;
+    Ok(ExternalPlayerLaunch {
+        player_id: "celluloid".to_string(),
+        message: format!("Celluloid launched via {}", bin_path),
+        child: Some(child),
+        monitor: Some(ExternalPlayerMonitor::MpvIpc {
+            ipc_path,
+            mpris_fallback_hint: Some("celluloid".to_string()),
+        }),
+        start_seconds: start_seconds.unwrap_or(0),
+        notice: None,
+    })
+}
+
+fn spawn_mpc_hc_at(
+    bin_path: &str,
+    start_seconds: Option<u64>,
+    legacy_url: &str,
+) -> std::result::Result<ExternalPlayerLaunch, String> {
+    let web_cfg = read_mpc_hc_web_config(bin_path);
+    let mut cmd = Command::new(bin_path);
+    cmd.arg(legacy_url);
+    if let Some(sec) = start_seconds
+        && sec > 0
+    {
+        cmd.arg("/start");
+        cmd.arg((sec * 1000).to_string());
+    }
+    let child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed launching MPC-HC: {:#}", e))?;
+    let notice = if web_cfg.enabled != Some(true) {
+        Some(
+            "MPC-HC Web Interface is disabled; enable View -> Options -> Web Interface to sync progress."
+                .to_string(),
+        )
+    } else {
+        None
+    };
+    Ok(ExternalPlayerLaunch {
+        player_id: "mpc-hc".to_string(),
+        message: format!("MPC-HC launched via {}", bin_path),
+        child: Some(child),
+        monitor: Some(ExternalPlayerMonitor::MpcHcHttp { port: web_cfg.port }),
+        start_seconds: start_seconds.unwrap_or(0),
+        notice,
+    })
+}
+
+fn spawn_potplayer_at(
+    bin_path: &str,
+    start_seconds: Option<u64>,
+    legacy_url: &str,
+) -> std::result::Result<ExternalPlayerLaunch, String> {
+    let mut cmd = Command::new(bin_path);
+    cmd.arg(legacy_url);
+    let child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed launching PotPlayer: {:#}", e))?;
+    Ok(ExternalPlayerLaunch {
+        player_id: "potplayer".to_string(),
+        message: format!("PotPlayer launched via {}", bin_path),
+        child: Some(child),
+        monitor: Some(ExternalPlayerMonitor::PotPlayerWm),
+        start_seconds: start_seconds.unwrap_or(0),
+        notice: None,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_player_by_id(
+    player_id: &str,
+    player_name: &str,
+    player_path: &str,
+    settings: &MpvEngineSettings,
+    safe_url: &str,
+    legacy_url: &str,
+    title: &str,
+    start_seconds: Option<u64>,
+    token: Option<&str>,
+    audio_id: Option<&str>,
+    subtitle_id: Option<&str>,
+    audio_lang: Option<&str>,
+    subtitle_lang: Option<&str>,
+    external_subtitles: &[crate::backend::inbuilt_player::ExternalSubtitle],
+) -> std::result::Result<ExternalPlayerLaunch, String> {
+    let base_start = start_seconds.unwrap_or(0);
+    match player_id {
+        "mpv" => spawn_mpv_at(
+            player_path,
+            safe_url,
+            title,
+            start_seconds,
+            Some(&settings.hwdec),
+            token,
+            audio_id,
+            subtitle_id,
+            audio_lang,
+            subtitle_lang,
+            Some(&settings.cache_size),
+            Some(settings.audio_passthrough),
+            external_subtitles,
+        ),
+        "vlc" => spawn_vlc_at(player_path, title, start_seconds, legacy_url),
+        "mpc-hc" => spawn_mpc_hc_at(player_path, start_seconds, legacy_url),
+        "potplayer" => spawn_potplayer_at(player_path, start_seconds, legacy_url),
+        "iina" => spawn_iina_at(player_path, start_seconds, legacy_url),
+        "celluloid" => spawn_celluloid_at(player_path, start_seconds, legacy_url),
+        "quicktime" => {
+            Command::new("open")
+                .args(["-a", "QuickTime Player", legacy_url])
+                .spawn()
+                .map_err(|e| format!("Failed launching QuickTime Player: {:#}", e))?;
+            Ok(ExternalPlayerLaunch {
+                player_id: "quicktime".to_string(),
+                message: "QuickTime Player launched".to_string(),
+                child: None,
+                monitor: None,
+                start_seconds: base_start,
+                notice: None,
+            })
+        }
+        _ => {
+            let child = Command::new(player_path)
+                .arg(legacy_url)
+                .spawn()
+                .map_err(|e| format!("Failed launching {}: {:#}", player_name, e))?;
+            let monitor = if cfg!(target_os = "linux") {
+                Some(ExternalPlayerMonitor::Mpris {
+                    player_hint: player_id.to_string(),
+                })
+            } else {
+                None
+            };
+            Ok(ExternalPlayerLaunch {
+                player_id: player_id.to_string(),
+                message: format!("{} launched", player_name),
+                child: Some(child),
+                monitor,
+                start_seconds: base_start,
+                notice: None,
+            })
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_external_player(
     settings: &MpvEngineSettings,
@@ -1127,56 +2119,49 @@ pub fn spawn_external_player(
     subtitle_lang: Option<&str>,
     external_subtitles: &[crate::backend::inbuilt_player::ExternalSubtitle],
 ) -> std::result::Result<ExternalPlayerLaunch, String> {
+    let parsed_stream_url = url::Url::parse(stream_url.trim())
+        .map_err(|_| "Invalid playback stream URL".to_string())?;
+    if !matches!(parsed_stream_url.scheme(), "http" | "https")
+        || parsed_stream_url.host_str().is_none()
+    {
+        return Err("Unsupported stream URL scheme for external player".to_string());
+    }
+    let safe_url = parsed_stream_url.as_str();
+    let legacy_url = legacy_url_for_player(&parsed_stream_url, token);
+
     let pref = settings.external_player_id.trim();
-    let base_start = start_seconds.unwrap_or(0);
     if pref.eq_ignore_ascii_case("custom") {
         let custom = settings.custom_player_path.trim();
         if custom.is_empty() {
             return Err("Custom external player path is empty. Set it in Settings -> MPV Engine.".to_string());
         }
-        let lower = custom.to_ascii_lowercase();
-        if lower.ends_with("mpv.exe") || lower.ends_with("/mpv") || lower == "mpv" {
-            return spawn_mpv_at(
-                custom,
-                stream_url,
-                title,
-                start_seconds,
-                Some(&settings.hwdec),
-                token,
-                audio_id,
-                subtitle_id,
-                audio_lang,
-                subtitle_lang,
-                Some(&settings.cache_size),
-                Some(settings.audio_passthrough),
-                external_subtitles,
-            );
-        }
         let clean = custom.trim().trim_matches('"').trim_matches('\'');
         let path = std::path::Path::new(clean);
-        if !path.is_file() {
+        let is_mac_app_bundle = cfg!(target_os = "macos") && clean.ends_with(".app") && path.is_dir();
+        if !path.is_file() && !is_mac_app_bundle {
             return Err(format!(
                 "Configured custom player executable does not exist: {}",
                 clean
             ));
         }
-        let parsed = url::Url::parse(stream_url.trim())
-            .map_err(|_| "Invalid playback stream URL".to_string())?;
-        if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
-            return Err("Unsupported stream URL scheme for external player".to_string());
-        }
-        let mut cmd = Command::new(path);
-        cmd.arg(parsed.as_str());
-        let child = cmd
-            .spawn()
-            .map_err(|e| format!("Failed launching custom player ({}): {:#}", custom, e))?;
-        return Ok(ExternalPlayerLaunch {
-            player_id: "custom".to_string(),
-            message: format!("Launched custom player {}", custom),
-            child: Some(child),
-            ipc_path: None,
-            start_seconds: base_start,
-        });
+        let inferred_id = infer_player_id_from_path(clean).unwrap_or("custom");
+        let name = if inferred_id == "custom" { clean } else { inferred_id };
+        return spawn_player_by_id(
+            inferred_id,
+            name,
+            clean,
+            settings,
+            safe_url,
+            &legacy_url,
+            title,
+            start_seconds,
+            token,
+            audio_id,
+            subtitle_id,
+            audio_lang,
+            subtitle_lang,
+            external_subtitles,
+        );
     }
 
     let detected = detect_system_players();
@@ -1196,161 +2181,22 @@ pub fn spawn_external_player(
         );
     };
 
-    let parsed_stream_url = url::Url::parse(stream_url.trim())
-        .map_err(|_| "Invalid playback stream URL".to_string())?;
-    if !matches!(parsed_stream_url.scheme(), "http" | "https")
-        || parsed_stream_url.host_str().is_none()
-    {
-        return Err("Unsupported stream URL scheme for external player".to_string());
-    }
-    let safe_url = parsed_stream_url.as_str();
-    // Players that can't send HTTP headers (VLC, MPC-HC, PotPlayer, IINA) get the token as a query
-    // parameter. Jellyfin 10.11+/12 only accepts `ApiKey` (the legacy `api_key` returns 401 when
-    // legacy authorization is disabled), so use that spelling. mpv gets an auth header instead.
-    let authed_url_for_legacy = match token.map(str::trim).filter(|t| !t.is_empty()) {
-        Some(t)
-            if !parsed_stream_url
-                .query_pairs()
-                .any(|(k, _)| crate::backend::normalizer::is_token_query_key(&k)) =>
-        {
-            let mut u = parsed_stream_url.clone();
-            u.query_pairs_mut().append_pair("ApiKey", t);
-            u.to_string()
-        }
-        _ => safe_url.to_string(),
-    };
-    let legacy_url = authed_url_for_legacy.as_str();
-
-    match player.id.as_str() {
-        "mpv" => spawn_mpv_at(
-            &player.path,
-            safe_url,
-            title,
-            start_seconds,
-            Some(&settings.hwdec),
-            token,
-            audio_id,
-            subtitle_id,
-            audio_lang,
-            subtitle_lang,
-            Some(&settings.cache_size),
-            Some(settings.audio_passthrough),
-            external_subtitles,
-        ),
-        "vlc" => {
-            let mut cmd = Command::new(&player.path);
-            cmd.arg(format!("--meta-title=CrustyFin - {}", title));
-            if let Some(sec) = start_seconds
-                && sec > 0 {
-                    cmd.arg(format!("--start-time={}", sec));
-                }
-            cmd.arg("--");
-            cmd.arg(legacy_url);
-            let child = cmd
-                .spawn()
-                .map_err(|e| format!("Failed launching VLC: {:#}", e))?;
-            Ok(ExternalPlayerLaunch {
-                player_id: "vlc".to_string(),
-                message: format!("VLC launched via {}", player.path),
-                child: Some(child),
-                ipc_path: None,
-                start_seconds: base_start,
-            })
-        }
-        "mpc-hc" => {
-            let mut cmd = Command::new(&player.path);
-            cmd.arg(legacy_url);
-            if let Some(sec) = start_seconds
-                && sec > 0 {
-                    cmd.arg("/start");
-                    cmd.arg((sec * 1000).to_string());
-                }
-            let child = cmd
-                .spawn()
-                .map_err(|e| format!("Failed launching MPC-HC: {:#}", e))?;
-            Ok(ExternalPlayerLaunch {
-                player_id: "mpc-hc".to_string(),
-                message: format!("MPC-HC launched via {}", player.path),
-                child: Some(child),
-                ipc_path: None,
-                start_seconds: base_start,
-            })
-        }
-        "potplayer" => {
-            let mut cmd = Command::new(&player.path);
-            cmd.arg(legacy_url);
-            let child = cmd
-                .spawn()
-                .map_err(|e| format!("Failed launching PotPlayer: {:#}", e))?;
-            Ok(ExternalPlayerLaunch {
-                player_id: "potplayer".to_string(),
-                message: format!("PotPlayer launched via {}", player.path),
-                child: Some(child),
-                ipc_path: None,
-                start_seconds: base_start,
-            })
-        }
-        "iina" => {
-            if player.path.ends_with(".app") {
-                Command::new("open")
-                    .args(["-a", &player.path, legacy_url])
-                    .spawn()
-                    .map_err(|e| format!("Failed launching IINA: {:#}", e))?;
-                Ok(ExternalPlayerLaunch {
-                    player_id: "iina".to_string(),
-                    message: format!("IINA launched via {}", player.path),
-                    child: None,
-                    ipc_path: None,
-                    start_seconds: base_start,
-                })
-            } else {
-                let mut cmd = Command::new(&player.path);
-                cmd.arg("--no-stdin");
-                if let Some(sec) = start_seconds
-                    && sec > 0 {
-                        cmd.arg(format!("--mpv-start={}", sec));
-                    }
-                cmd.arg("--");
-                cmd.arg(legacy_url);
-                let child = cmd
-                    .spawn()
-                    .map_err(|e| format!("Failed launching IINA CLI: {:#}", e))?;
-                Ok(ExternalPlayerLaunch {
-                    player_id: "iina".to_string(),
-                    message: format!("IINA launched via {}", player.path),
-                    child: Some(child),
-                    ipc_path: None,
-                    start_seconds: base_start,
-                })
-            }
-        }
-        "quicktime" => {
-            Command::new("open")
-                .args(["-a", "QuickTime Player", legacy_url])
-                .spawn()
-                .map_err(|e| format!("Failed launching QuickTime Player: {:#}", e))?;
-            Ok(ExternalPlayerLaunch {
-                player_id: "quicktime".to_string(),
-                message: "QuickTime Player launched".to_string(),
-                child: None,
-                ipc_path: None,
-                start_seconds: base_start,
-            })
-        }
-        _ => {
-            let child = Command::new(&player.path)
-                .arg(legacy_url)
-                .spawn()
-                .map_err(|e| format!("Failed launching {}: {:#}", player.name, e))?;
-            Ok(ExternalPlayerLaunch {
-                player_id: player.id,
-                message: format!("{} launched", player.name),
-                child: Some(child),
-                ipc_path: None,
-                start_seconds: base_start,
-            })
-        }
-    }
+    spawn_player_by_id(
+        player.id.as_str(),
+        &player.name,
+        &player.path,
+        settings,
+        safe_url,
+        &legacy_url,
+        title,
+        start_seconds,
+        token,
+        audio_id,
+        subtitle_id,
+        audio_lang,
+        subtitle_lang,
+        external_subtitles,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1369,8 +2215,6 @@ fn spawn_mpv_at(
     passthrough: Option<bool>,
     external_subtitles: &[crate::backend::inbuilt_player::ExternalSubtitle],
 ) -> std::result::Result<ExternalPlayerLaunch, String> {
-    static NEXT_IPC_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-
     let parsed_url = url::Url::parse(stream_url.trim())
         .map_err(|_| "Invalid playback stream URL".to_string())?;
     if !matches!(parsed_url.scheme(), "http" | "https") || parsed_url.host_str().is_none() {
@@ -1383,15 +2227,7 @@ fn spawn_mpv_at(
         parsed_url.to_string()
     };
 
-    let pid = std::process::id();
-    let seq = NEXT_IPC_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    #[cfg(target_os = "windows")]
-    let ipc_path = format!(r"\\.\pipe\crustyfin-mpv-{}-{}", pid, seq);
-    #[cfg(not(target_os = "windows"))]
-    let ipc_path = std::env::temp_dir()
-        .join(format!("crustyfin-mpv-{}-{}.sock", pid, seq))
-        .to_string_lossy()
-        .into_owned();
+    let ipc_path = next_mpv_ipc_path("mpv");
 
     let mut cmd = Command::new(mpv_path);
     cmd.arg(format!("--title=CrustyFin - {}", title));
@@ -1469,8 +2305,12 @@ fn spawn_mpv_at(
         player_id: "mpv".to_string(),
         message: format!("MPV spawned successfully using {}", mpv_path),
         child: Some(child),
-        ipc_path: Some(ipc_path),
+        monitor: Some(ExternalPlayerMonitor::MpvIpc {
+            ipc_path,
+            mpris_fallback_hint: None,
+        }),
         start_seconds: start_seconds.unwrap_or(0),
+        notice: None,
     })
 }
 
@@ -1687,5 +2527,103 @@ mod tests {
         let s2 = query_mpv_ipc_state(&ipc_path)
             .expect("second sequential query_mpv_ipc_state call should reuse pipe cleanly");
         assert_eq!(s2.paused, Some(false));
+    }
+
+    #[test]
+    fn parses_vlc_status_json_states_cleanly() {
+        let playing = parse_vlc_status_json(
+            r#"{"state":"playing","time":1432,"length":5400,"position":0.265}"#,
+        )
+        .unwrap();
+        assert_eq!(playing.position_secs, Some(1432.0));
+        assert_eq!(playing.duration_secs, Some(5400.0));
+        assert_eq!(playing.paused, Some(false));
+        assert!(!playing.stopped);
+
+        let paused = parse_vlc_status_json(r#"{"state":"paused","time":45.5,"length":0}"#).unwrap();
+        assert_eq!(paused.position_secs, Some(45.5));
+        assert_eq!(paused.duration_secs, None);
+        assert_eq!(paused.paused, Some(true));
+        assert!(!paused.stopped);
+
+        let stopped =
+            parse_vlc_status_json(r#"{"state":"stopped","time":0,"length":0,"position":0}"#)
+                .unwrap();
+        assert!(stopped.stopped);
+        assert_eq!(stopped.position_secs, None);
+
+        assert!(parse_vlc_status_json("{not json").is_none());
+    }
+
+    #[test]
+    fn queries_vlc_http_loopback_with_basic_auth_and_chunked_encoding() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let password = "secret-pw".to_string();
+        let expected_auth = format!(
+            "Authorization: Basic {}",
+            encode_base64(format!(":{}", password).as_bytes())
+        );
+
+        let jh = std::thread::spawn(move || {
+            let (mut conn, _) = listener.accept().unwrap();
+            let mut req_buf = [0u8; 2048];
+            let n = conn.read(&mut req_buf).unwrap();
+            let req = String::from_utf8_lossy(&req_buf[..n]);
+            assert!(req.contains("GET /requests/status.json HTTP/1.1"));
+            assert!(req.contains(&expected_auth));
+            let payload = r#"{"state":"playing","time":321,"length":1800}"#;
+            let chunk = format!("{:x}\r\n{}\r\n0\r\n\r\n", payload.len(), payload);
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{}",
+                chunk
+            );
+            conn.write_all(resp.as_bytes()).unwrap();
+        });
+
+        let state = query_vlc_http_state(port, &password).unwrap();
+        jh.join().unwrap();
+        assert_eq!(state.position_secs, Some(321.0));
+        assert_eq!(state.duration_secs, Some(1800.0));
+        assert_eq!(state.paused, Some(false));
+    }
+
+    #[test]
+    fn parses_mpc_hc_variables_html_and_ini_and_potplayer_values() {
+        let html = r#"<html><body>
+            <p id="state">1</p>
+            <p id="position">1432500</p>
+            <p id="duration">5400000</p>
+        </body></html>"#;
+        let st = parse_mpc_hc_variables_html(html).unwrap();
+        assert_eq!(st.paused, Some(true));
+        assert_eq!(st.position_secs, Some(1432.5));
+        assert_eq!(st.duration_secs, Some(5400.0));
+        assert!(!st.stopped);
+
+        let stopped_html = r#"<p id="state">0</p><p id="position">0</p>"#;
+        assert!(parse_mpc_hc_variables_html(stopped_html).unwrap().stopped);
+
+        let ini = "[Settings]\nEnableWebServer=1\nWebServerPort=14580\n";
+        let cfg = parse_mpc_hc_ini_str(ini);
+        assert_eq!(cfg.enabled, Some(true));
+        assert_eq!(cfg.port, 14580);
+
+        let pot = parse_potplayer_wm_values(Some(2), Some(95_000), Some(3_600_000)).unwrap();
+        assert_eq!(pot.paused, Some(false));
+        assert_eq!(pot.position_secs, Some(95.0));
+        assert_eq!(pot.duration_secs, Some(3600.0));
+        assert!(parse_potplayer_wm_values(Some(0), Some(0), Some(0)).unwrap().stopped);
+    }
+
+    #[test]
+    fn infers_external_player_ids_for_custom_paths() {
+        assert_eq!(infer_player_id_from_path(r"C:\Program Files\VideoLAN\VLC\vlc.exe"), Some("vlc"));
+        assert_eq!(infer_player_id_from_path("/Applications/IINA.app"), Some("iina"));
+        assert_eq!(infer_player_id_from_path("/usr/bin/celluloid"), Some("celluloid"));
+        assert_eq!(infer_player_id_from_path(r"C:\Program Files\MPC-HC\mpc-hc64.exe"), Some("mpc-hc"));
+        assert_eq!(infer_player_id_from_path(r"C:\Program Files\DAUM\PotPlayer\PotPlayerMini64.exe"), Some("potplayer"));
+        assert_eq!(infer_player_id_from_path("/usr/bin/custom-player"), None);
     }
 }

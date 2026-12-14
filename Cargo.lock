@@ -1306,12 +1306,13 @@ checksum = "460fbee9c2c2f33933d720630a6a0bac33ba7053db5344fac858d4b8952d77d5"
 
 [[package]]
 name = "crustyfin"
-version = "1.1.3"
+version = "1.1.4"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
  "bytes",
  "chrono",
+ "cocoa 0.26.0",
  "env_logger",
  "futures",
  "gpui",
@@ -1320,6 +1321,7 @@ dependencies = [
  "libc",
  "libloading",
  "log",
+ "objc",
  "raw-window-handle",
  "reqwest",
  "rusqlite",

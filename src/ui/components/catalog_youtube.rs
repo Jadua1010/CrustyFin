@@ -66,7 +66,7 @@ pub fn render_youtube_catalog(
                         )
                         .child(
                             div()
-                                .text_size(px(13.))
+                                .text_size(px(crate::ui::theme::ft(13.)))
                                 .font_weight(gpui::FontWeight::MEDIUM)
                                 .text_color(colors::text_muted())
                                 .child(format!("{} videos", filtered.len())),
@@ -75,7 +75,7 @@ pub fn render_youtube_catalog(
                 .child(
                     div()
                         .w(px(260.))
-                        .h(px(36.))
+                        .min_h(px(36.))
                         .px(px(12.))
                         .rounded(radii::pill())
                         .bg(colors::surface())
@@ -110,7 +110,7 @@ pub fn render_youtube_catalog(
                         .child(icon(IconName::Video, 32., colors::text_subtle()))
                         .child(
                             div()
-                                .text_size(px(15.))
+                                .text_size(px(crate::ui::theme::ft(15.)))
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .text_color(colors::text_secondary())
                                 .child("No YouTube videos found"),
@@ -260,7 +260,7 @@ pub fn render_youtube_catalog(
                                                                 .py(px(3.))
                                                                 .rounded(radii::pill())
                                                                 .bg(colors::cream_badge())
-                                                                .text_size(px(10.))
+                                                                .text_size(px(crate::ui::theme::ft(10.)))
                                                                 .font_weight(gpui::FontWeight::EXTRA_BOLD)
                                                                 .text_color(colors::black())
                                                                 .child("YouTube"),
@@ -414,7 +414,7 @@ pub fn render_youtube_catalog(
                                                                 .rounded(px(5.))
                                                                 .bg(gpui::rgba(0x000000B3))
                                                                 .font_family(crate::ui::theme::FONT_MONO)
-                                                                .text_size(px(10.))
+                                                                .text_size(px(crate::ui::theme::ft(10.)))
                                                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                                                 .text_color(colors::white())
                                                                 .child(dur_str),

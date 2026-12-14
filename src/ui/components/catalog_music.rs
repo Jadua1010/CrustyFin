@@ -32,7 +32,7 @@ pub fn render_music_catalog(
 
     let pad_x = metrics.page_pad_x;
     let top_pad = metrics.nav_height + 16.0;
-    let title_px = metrics.section_title_px + metrics.s(8.0);
+    let title_px = metrics.section_title_px + metrics.t(8.0);
     let cols_square = metrics.poster_cols;
     let gap = metrics.s(18.0);
     let usable_w = (metrics.vw - pad_x * 2.0).max(720.0);
@@ -83,7 +83,7 @@ pub fn render_music_catalog(
                         .child(
                             div()
                                 .w(px(240.))
-                                .h(px(36.))
+                                .min_h(px(36.))
                                 .px(px(12.))
                                 .rounded(radii::pill())
                                 .bg(colors::surface())
@@ -156,7 +156,7 @@ pub fn render_music_catalog(
                         .flex()
                         .items_center()
                         .justify_center()
-                        .text_size(px(12.))
+                        .text_size(px(crate::ui::theme::ft(12.)))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(if active {
                             colors::on_accent()
@@ -514,7 +514,7 @@ fn render_album_grid(
                         .gap(px(2.))
                         .child(
                             div()
-                                .text_size(px(13.))
+                                .text_size(px(crate::ui::theme::ft(13.)))
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .text_color(colors::text_primary())
                                 .truncate()
@@ -522,7 +522,7 @@ fn render_album_grid(
                         )
                         .child(
                             div()
-                                .text_size(px(11.))
+                                .text_size(px(crate::ui::theme::ft(11.)))
                                 .text_color(colors::text_muted())
                                 .truncate()
                                 .child(ellipsis(subtitle)),
@@ -625,7 +625,7 @@ fn render_artist_grid(
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .text_size(px(28.))
+                                    .text_size(px(crate::ui::theme::ft(28.)))
                                     .font_weight(gpui::FontWeight::BOLD)
                                     .text_color(colors::text_muted())
                                     .child(init.clone())
@@ -637,7 +637,7 @@ fn render_artist_grid(
                     div()
                         .w_full()
                         .text_center()
-                        .text_size(px(13.))
+                        .text_size(px(crate::ui::theme::ft(13.)))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(colors::text_primary())
                         .truncate()
@@ -703,7 +703,7 @@ fn render_genres_grid(
                 .child(icon(IconName::Disc3, 20., colors::accent()))
                 .child(
                     div()
-                        .text_size(px(15.))
+                        .text_size(px(crate::ui::theme::ft(15.)))
                         .font_weight(gpui::FontWeight::BOLD)
                         .text_color(colors::text_primary())
                         .truncate()
@@ -711,7 +711,7 @@ fn render_genres_grid(
                 )
                 .child(
                     div()
-                        .text_size(px(11.))
+                        .text_size(px(crate::ui::theme::ft(11.)))
                         .text_color(colors::text_muted())
                         .child(sub),
                 )
@@ -752,7 +752,7 @@ fn render_songs_table(
                 .flex()
                 .items_center()
                 .gap(px(12.))
-                .text_size(px(11.))
+                .text_size(px(crate::ui::theme::ft(11.)))
                 .font_weight(gpui::FontWeight::BOLD)
                 .text_color(colors::text_muted())
                 .child(div().w(px(34.)).child("#"))
@@ -833,7 +833,7 @@ fn render_songs_table(
                     div()
                         .w(px(34.))
                         .font_family(crate::ui::theme::FONT_MONO)
-                        .text_size(px(12.))
+                        .text_size(px(crate::ui::theme::ft(12.)))
                         .text_color(if is_playing_row {
                             colors::accent()
                         } else {
@@ -851,7 +851,7 @@ fn render_songs_table(
                         .child(icon(IconName::PlayFilled, 11., colors::accent()))
                         .child(
                             div()
-                                .text_size(px(13.))
+                                .text_size(px(crate::ui::theme::ft(13.)))
                                 .font_weight(if is_playing_row {
                                     gpui::FontWeight::BOLD
                                 } else {
@@ -870,7 +870,7 @@ fn render_songs_table(
                     row.child(
                         div()
                             .w(px(220.))
-                            .text_size(px(12.))
+                            .text_size(px(crate::ui::theme::ft(12.)))
                             .text_color(colors::text_secondary())
                             .truncate()
                             .child(ellipsis(album_txt)),
@@ -880,7 +880,7 @@ fn render_songs_table(
                     row.child(
                         div()
                             .w(px(180.))
-                            .text_size(px(12.))
+                            .text_size(px(crate::ui::theme::ft(12.)))
                             .text_color(colors::text_muted())
                             .truncate()
                             .child(ellipsis(artist_txt)),
@@ -891,7 +891,7 @@ fn render_songs_table(
                         .w(px(64.))
                         .text_right()
                         .font_family(crate::ui::theme::FONT_MONO)
-                        .text_size(px(12.))
+                        .text_size(px(crate::ui::theme::ft(12.)))
                         .text_color(colors::text_muted())
                         .child(time_txt),
                 )
@@ -910,7 +910,7 @@ fn empty_music_box(msg: &str) -> impl IntoElement {
         .child(icon(IconName::ListMusic, 32., colors::text_subtle()))
         .child(
             div()
-                .text_size(px(14.))
+                .text_size(px(crate::ui::theme::ft(14.)))
                 .text_color(colors::text_muted())
                 .child(msg.to_string()),
         )
@@ -1199,15 +1199,15 @@ fn render_music_drilldown_view(
                                 .gap(px(metrics.s(10.0)))
                                 .child(
                                     div()
-                                        .text_size(px(metrics.s(11.5)))
+                                        .text_size(px(metrics.t(11.5)))
                                         .font_weight(gpui::FontWeight::BOLD)
                                         .text_color(colors::accent())
                                         .child(kind_badge),
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(metrics.s(44.0)))
-                                        .line_height(px(metrics.s(48.0)))
+                                        .text_size(px(metrics.t(44.0)))
+                                        .line_height(px(metrics.lh(48.0)))
                                         .font_weight(gpui::FontWeight::BLACK)
                                         .text_color(colors::text_primary())
                                         .child(drill_title.to_string()),
@@ -1215,7 +1215,7 @@ fn render_music_drilldown_view(
                                 .when_some(state.music_drill_subtitle.clone(), |d, sub| {
                                     d.child(
                                         div()
-                                            .text_size(px(metrics.s(18.0)))
+                                            .text_size(px(metrics.t(18.0)))
                                             .font_weight(gpui::FontWeight::BOLD)
                                             .text_color(colors::text_secondary())
                                             .child(sub),
@@ -1228,7 +1228,7 @@ fn render_music_drilldown_view(
                                         .flex_wrap()
                                         .items_center()
                                         .gap(px(8.))
-                                        .text_size(px(metrics.s(13.0)))
+                                        .text_size(px(metrics.t(13.0)))
                                         .text_color(colors::text_muted())
                                         .child(meta_parts.join(" • "))
                                         .children(genres.into_iter().map(|g| {
@@ -1239,7 +1239,7 @@ fn render_music_drilldown_view(
                                                 .bg(pill_bg)
                                                 .border_1()
                                                 .border_color(colors::border_subtle())
-                                                .text_size(px(11.5))
+                                                .text_size(px(crate::ui::theme::ft(11.5)))
                                                 .text_color(colors::text_secondary())
                                                 .child(g)
                                         })),
@@ -1261,7 +1261,7 @@ fn render_music_drilldown_view(
                                                     .flex()
                                                     .items_center()
                                                     .gap(px(8.))
-                                                    .text_size(px(metrics.s(13.5)))
+                                                    .text_size(px(metrics.t(13.5)))
                                                     .font_weight(gpui::FontWeight::BOLD)
                                                     .text_color(colors::on_accent())
                                                     .on_hover(move |hovered, window, cx| {
@@ -1312,7 +1312,7 @@ fn render_music_drilldown_view(
                                                         .flex()
                                                         .items_center()
                                                         .gap(px(7.))
-                                                        .text_size(px(metrics.s(13.0)))
+                                                        .text_size(px(metrics.t(13.0)))
                                                         .font_weight(gpui::FontWeight::SEMIBOLD)
                                                         .text_color(colors::text_primary())
                                                         .on_hover(move |hovered, window, cx| {
@@ -1415,6 +1415,7 @@ fn drill_into_container(entity: Entity<CrustyFinState>, item: MediaItem, cx: &mu
     let req_gen = entity.read(cx).content_generation;
 
     entity.update(cx, |s, cx| {
+        s.push_nav_history();
         s.music_loading = true;
         s.music_drill_title = Some(title);
         s.music_drill_subtitle = sub;
@@ -1469,6 +1470,7 @@ fn drill_into_artist(
     let name_check = artist_name.clone();
     let req_gen = entity.read(cx).content_generation;
     entity.update(cx, |s, cx| {
+        s.push_nav_history();
         s.music_loading = true;
         s.music_drill_title = Some(artist_name);
         s.music_drill_subtitle = None;
@@ -1524,6 +1526,7 @@ fn drill_into_genre(entity: Entity<CrustyFinState>, genre_name: String, cx: &mut
     let req_gen = entity.read(cx).content_generation;
     let g_check = genre_name.clone();
     entity.update(cx, |s, cx| {
+        s.push_nav_history();
         s.music_loading = true;
         s.music_drill_title = Some(genre_name);
         s.music_drill_subtitle = None;

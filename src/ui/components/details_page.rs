@@ -185,6 +185,10 @@ pub fn render_details_page(
     let is_fav = item.is_favorite.unwrap_or(false);
 
     let hero_h = metrics.details_hero_height;
+    let det_compact_t = ((hero_h - 320.0) / (520.0 - 320.0)).clamp(0.0, 1.0);
+    let fg_pt = metrics.nav_height + lerp_f32(14.0, 42.0, det_compact_t);
+    let fg_pb = lerp_f32(20.0, 36.0, det_compact_t);
+    let fg_gap = lerp_f32(9.0, 14.0, det_compact_t);
     let pad_x = metrics.page_pad_x;
     let gap = metrics.s(16.0);
     let usable_w = (metrics.vw - pad_x * 2.0).max(720.0);
@@ -216,6 +220,7 @@ pub fn render_details_page(
     let st_play = entity.clone();
     let st_watch = entity.clone();
     let st_fav = entity.clone();
+    let st_go_series = entity.clone();
     let st_info = entity.clone();
     let st_refresh = entity.clone();
     // Metadata/image editing needs an administrator (the server answers 403 otherwise).
@@ -331,7 +336,7 @@ pub fn render_details_page(
                                 .bottom_0()
                                 .left_0()
                                 .right_0()
-                                .h(px((hero_h * 0.72).max(460.0)))
+                                .h(px((hero_h * 0.72).clamp(hero_h.min(240.0), hero_h)))
                                 .bg(linear_gradient(
                                     0.0,
                                     linear_color_stop(art_fade, 0.14),
@@ -360,11 +365,11 @@ pub fn render_details_page(
                         .relative()
                         .w_full()
                         .px(px(pad_x))
-                        .pt(px(metrics.nav_height + 42.0))
-                        .pb(px(36.))
+                        .pt(px(fg_pt))
+                        .pb(px(fg_pb))
                         .flex()
                         .flex_col()
-                        .gap(px(14.))
+                        .gap(px(fg_gap))
                         .when(is_episode, |col| {
                             let sn = item.season_number.unwrap_or(1);
                             let en = item.episode_number.unwrap_or(1);
@@ -377,18 +382,25 @@ pub fn render_details_page(
                                 div()
                                     .flex()
                                     .items_center()
-                                    .text_size(px(12.))
+                                    .text_size(px(crate::ui::theme::ft(12.)))
                                     .font_weight(gpui::FontWeight::BOLD)
                                     .text_color(colors::emerald_light())
                                     .child(
                                         // The show's name opens the show, on this episode's season.
                                         div()
                                             .id("details-series-link")
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(3.))
                                             .when(can_open_series, |d| {
                                                 d.cursor(CursorStyle::PointingHand)
                                                     .text_color(lerp_hsla(colors::emerald_light(), colors::white(), series_t))
                                                     .border_b_1()
-                                                    .border_color(with_alpha(colors::white(), series_t * 0.8))
+                                                    .border_color(lerp_hsla(
+                                                        colors::emerald_border(),
+                                                        colors::white(),
+                                                        series_t,
+                                                    ))
                                                     .on_hover(|h, window, cx| {
                                                         transitions::set_target(
                                                             "details-series-link",
@@ -402,7 +414,18 @@ pub fn render_details_page(
                                                         st_series.update(cx, |s, cx| s.open_series_of(&ep_for_series, cx));
                                                     })
                                             })
-                                            .child(sname),
+                                            .child(sname)
+                                            .when(can_open_series, |d| {
+                                                d.child(icon(
+                                                    IconName::ChevronRight,
+                                                    12.,
+                                                    lerp_hsla(
+                                                        colors::emerald_light(),
+                                                        colors::white(),
+                                                        series_t,
+                                                    ),
+                                                ))
+                                            }),
                                     )
                                     .child(format!("\u{a0}• SEASON {} EPISODE {}", sn, en)),
                             )
@@ -411,8 +434,8 @@ pub fn render_details_page(
                         .child({
                             let upper = item.title.to_uppercase();
                             let title_max_w = metrics.s(860.0);
-                            let title_sz = metrics.s(54.0);
-                            let title_lh = metrics.s(58.0);
+                            let title_sz = metrics.t(54.0);
+                            let title_lh = metrics.lh(58.0);
                             let logo_max_w = metrics.s(640.0);
                             let logo_box_h = metrics.s(152.0);
                             let logo_img_h = metrics.s(150.0);
@@ -464,7 +487,7 @@ pub fn render_details_page(
                                 .when(item.year > 0, |r| {
                                     r.child(
                                         div()
-                                            .text_size(px(13.))
+                                            .text_size(px(crate::ui::theme::ft(13.)))
                                             .font_weight(gpui::FontWeight::SEMIBOLD)
                                             .text_color(gpui::rgba(0xFFFFFFBD))
                                             .child(item.year.to_string()),
@@ -473,7 +496,7 @@ pub fn render_details_page(
                                 .when(item.duration_minutes > 0, |r| {
                                     r.child(
                                         div()
-                                            .text_size(px(13.))
+                                            .text_size(px(crate::ui::theme::ft(13.)))
                                             .text_color(gpui::rgba(0xFFFFFFBD))
                                             .child(format_runtime_hm(item.duration_minutes)),
                                     )
@@ -487,7 +510,7 @@ pub fn render_details_page(
                                             .bg(gpui::rgba(0xFFFFFF12))
                                             .border_1()
                                             .border_color(gpui::rgba(0xFFFFFF29))
-                                            .text_size(px(11.))
+                                            .text_size(px(crate::ui::theme::ft(11.)))
                                             .font_weight(gpui::FontWeight::BOLD)
                                             .text_color(gpui::rgba(0xFFFFFFBD))
                                             .child(off.clone()),
@@ -499,7 +522,7 @@ pub fn render_details_page(
                                             .flex()
                                             .items_center()
                                             .gap(px(4.))
-                                            .text_size(px(13.))
+                                            .text_size(px(crate::ui::theme::ft(13.)))
                                             .font_weight(gpui::FontWeight::BOLD)
                                             .text_color(colors::amber_light())
                                             .child(icon(IconName::StarFilled, 13., colors::amber_light()))
@@ -516,7 +539,7 @@ pub fn render_details_page(
                                             .border_1()
                                             .border_color(gpui::rgba(0xFFFFFF1A))
                                             .font_family(theme::FONT_MONO)
-                                            .text_size(px(11.))
+                                            .text_size(px(crate::ui::theme::ft(11.)))
                                             .font_weight(gpui::FontWeight::BOLD)
                                             .text_color(colors::white())
                                             .child(item.resolution.clone()),
@@ -525,7 +548,7 @@ pub fn render_details_page(
                                 .when(!ends_at.is_empty(), |r| {
                                     r.child(
                                         div()
-                                            .text_size(px(12.))
+                                            .text_size(px(crate::ui::theme::ft(12.)))
                                             .text_color(gpui::rgba(0xFFFFFF85))
                                             .child(ends_at),
                                     )
@@ -551,7 +574,7 @@ pub fn render_details_page(
                                         .items_center()
                                         .justify_center()
                                         .gap(px(metrics.s(10.)))
-                                        .text_size(px(metrics.s(15.5)))
+                                        .text_size(px(metrics.t(15.5)))
                                         .font_weight(gpui::FontWeight::EXTRA_BOLD)
                                         .text_color(colors::on_accent())
                                         .on_hover(|hovered, window, cx| {
@@ -649,6 +672,68 @@ pub fn render_details_page(
                                         });
                                     },
                                 ))
+                                // Explicit View Series pill on Episode details pages
+                                .when(
+                                    is_episode
+                                        && item.series_id.as_deref().is_some_and(|s| !s.is_empty()),
+                                    |row| {
+                                        let series_btn_t =
+                                            transitions::is_hover_animated("details-series-btn");
+                                        let ep_item = item.clone();
+                                        let st_sbtn = st_go_series.clone();
+                                        row.child(
+                                            div()
+                                                .id("details-series-btn")
+                                                .cursor(CursorStyle::PointingHand)
+                                                .relative()
+                                                .h(px(circle_sz))
+                                                .px(px(metrics.s(15.)))
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(metrics.s(7.)))
+                                                .text_size(px(metrics.t(13.)))
+                                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                .text_color(colors::white())
+                                                .on_hover(|hovered, window, cx| {
+                                                    transitions::set_target(
+                                                        "details-series-btn",
+                                                        if *hovered { 1.0 } else { 0.0 },
+                                                        165,
+                                                        window,
+                                                        cx,
+                                                    );
+                                                })
+                                                .on_click(move |_, _, cx| {
+                                                    st_sbtn.update(cx, |s, cx| {
+                                                        s.open_series_of(&ep_item, cx);
+                                                    });
+                                                })
+                                                .child(hover_pill_layer(
+                                                    series_btn_t,
+                                                    1.5 * ui_scale,
+                                                    radii::pill(),
+                                                    lerp_hsla(
+                                                        gpui::rgba(0xFFFFFF12).into(),
+                                                        gpui::rgba(0xFFFFFF24).into(),
+                                                        series_btn_t,
+                                                    ),
+                                                    lerp_hsla(
+                                                        colors::border_medium(),
+                                                        colors::accent(),
+                                                        series_btn_t,
+                                                    ),
+                                                    colors::hover_glow(),
+                                                    0.35,
+                                                ))
+                                                .child(icon(
+                                                    IconName::Tv,
+                                                    metrics.s(15.),
+                                                    colors::white(),
+                                                ))
+                                                .child("View Series"),
+                                        )
+                                    },
+                                )
                                 // Media Info circle (only for playable video items like movies/episodes, not shows)
                                 .when(show_media_info, |row| {
                                     row.child(circle_action_btn(
@@ -844,7 +929,7 @@ pub fn render_details_page(
                             col.child(
                                 div()
                                     .max_w(px(760.))
-                                    .text_size(px(14.))
+                                    .text_size(px(crate::ui::theme::ft(14.)))
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(colors::emerald_light())
                                     .child(tag),
@@ -854,8 +939,8 @@ pub fn render_details_page(
                             col.child(
                                 div()
                                     .max_w(px(780.))
-                                    .text_size(px(14.))
-                                    .line_height(px(22.))
+                                    .text_size(px(metrics.t(14.)))
+                                    .line_height(px(metrics.lh(22.)))
                                     .text_color(gpui::rgba(0xFFFFFFC8))
                                     .child(item.overview.clone()),
                             )
@@ -876,7 +961,7 @@ pub fn render_details_page(
                                             .bg(gpui::rgba(0xFFFFFF10))
                                             .border_1()
                                             .border_color(gpui::rgba(0xFFFFFF1F))
-                                            .text_size(px(11.))
+                                            .text_size(px(crate::ui::theme::ft(11.)))
                                             .font_weight(gpui::FontWeight::MEDIUM)
                                             .text_color(gpui::rgba(0xFFFFFFBD))
                                             .child(g.clone())
@@ -926,7 +1011,7 @@ pub fn render_details_page(
                                                 .flex()
                                                 .items_center()
                                                 .gap(px(8.))
-                                                .text_size(px(12.))
+                                                .text_size(px(crate::ui::theme::ft(12.)))
                                                 .font_weight(gpui::FontWeight::BOLD)
                                                 .text_color(colors::text_muted())
                                                 .child(icon(IconName::FileVideo, 14., colors::text_muted()))
@@ -963,7 +1048,7 @@ pub fn render_details_page(
                                         .when(sources.is_empty(), |c| {
                                             c.child(
                                                 div()
-                                                    .text_size(px(12.))
+                                                    .text_size(px(crate::ui::theme::ft(12.)))
                                                     .text_color(colors::text_subtle())
                                                     .child("Default Direct Stream"),
                                             )
@@ -980,7 +1065,7 @@ pub fn render_details_page(
                                                 .flex()
                                                 .items_center()
                                                 .gap(px(8.))
-                                                .text_size(px(12.))
+                                                .text_size(px(crate::ui::theme::ft(12.)))
                                                 .font_weight(gpui::FontWeight::BOLD)
                                                 .text_color(colors::text_muted())
                                                 .child(icon(IconName::Volume2, 14., colors::text_muted()))
@@ -1028,7 +1113,7 @@ pub fn render_details_page(
                                         .when(ranked_audio.is_empty(), |c| {
                                             c.child(
                                                 div()
-                                                    .text_size(px(12.))
+                                                    .text_size(px(crate::ui::theme::ft(12.)))
                                                     .text_color(colors::text_subtle())
                                                     .child("No audio track list"),
                                             )
@@ -1046,7 +1131,7 @@ pub fn render_details_page(
                                             .flex()
                                             .items_center()
                                             .gap(px(8.))
-                                            .text_size(px(12.))
+                                            .text_size(px(crate::ui::theme::ft(12.)))
                                             .font_weight(gpui::FontWeight::BOLD)
                                             .text_color(colors::text_muted())
                                             .child(icon(IconName::Subtitles, 14., colors::text_muted()))
@@ -1166,7 +1251,7 @@ pub fn render_details_page(
                                                 .gap(px(metrics.s(10.0)))
                                                 .child(
                                                     div()
-                                                        .text_size(px(metrics.s(13.0)))
+                                                        .text_size(px(metrics.t(13.0)))
                                                         .font_weight(gpui::FontWeight::EXTRA_BOLD)
                                                         .text_color(colors::text_muted())
                                                         .child(format!(
@@ -1185,7 +1270,7 @@ pub fn render_details_page(
                                                             .border_color(colors::ink_alpha(0.14))
                                                             .flex()
                                                             .items_center()
-                                                            .text_size(px(metrics.s(11.0)))
+                                                            .text_size(px(metrics.t(11.0)))
                                                             .font_weight(
                                                                 gpui::FontWeight::SEMIBOLD,
                                                             )
@@ -1212,8 +1297,9 @@ pub fn render_details_page(
                                                     div()
                                                         .id("det-season-dropdown-trigger")
                                                         .cursor_pointer()
-                                                        .h(px(metrics.s(28.0)))
+                                                        .min_h(px(metrics.s(28.0)))
                                                         .px(px(metrics.s(12.0)))
+                                                        .py(px(metrics.s(3.0)))
                                                         .rounded(px(999.))
                                                         .bg(colors::ink_alpha(
                                                             if dropdown_open { 0.14 } else { 0.08 },
@@ -1241,7 +1327,7 @@ pub fn render_details_page(
                                                         })
                                                         .child(
                                                             div()
-                                                                .text_size(px(metrics.s(11.5)))
+                                                                .text_size(px(metrics.t(11.5)))
                                                                 .font_weight(
                                                                     gpui::FontWeight::SEMIBOLD,
                                                                 )
@@ -1250,7 +1336,7 @@ pub fn render_details_page(
                                                         )
                                                         .child(
                                                             div()
-                                                                .text_size(px(metrics.s(10.5)))
+                                                                .text_size(px(metrics.t(10.5)))
                                                                 .text_color(colors::text_muted())
                                                                 .child(format!(
                                                                     "· {} seasons",
@@ -1317,8 +1403,9 @@ pub fn render_details_page(
                                                                                     season.id
                                                                                 )))
                                                                                 .cursor_pointer()
-                                                                                .h(px(metrics.s(30.0)))
+                                                                                .min_h(px(metrics.s(30.0)))
                                                                                 .px(px(metrics.s(10.0)))
+                                                                                .py(px(metrics.s(4.0)))
                                                                                 .rounded(px(metrics.s(7.0)))
                                                                                 .flex()
                                                                                 .items_center()
@@ -1348,7 +1435,7 @@ pub fn render_details_page(
                                                                                         .flex_1()
                                                                                         .min_w_0()
                                                                                         .truncate()
-                                                                                        .text_size(px(metrics.s(11.5)))
+                                                                                        .text_size(px(metrics.t(11.5)))
                                                                                         .font_weight(if is_sel {
                                                                                             gpui::FontWeight::BOLD
                                                                                         } else {
@@ -1369,7 +1456,7 @@ pub fn render_details_page(
                                                                                         .when_some(season.episode_count, |r, cnt| {
                                                                                             r.child(
                                                                                                 div()
-                                                                                                    .text_size(px(metrics.s(10.5)))
+                                                                                                    .text_size(px(metrics.t(10.5)))
                                                                                                     .text_color(colors::text_subtle())
                                                                                                     .child(format!("{cnt}")),
                                                                                             )
@@ -1462,7 +1549,7 @@ pub fn render_details_page(
                                                         })
                                                         .child(
                                                             div()
-                                                                .text_size(px(metrics.s(11.0)))
+                                                                .text_size(px(metrics.t(11.0)))
                                                                 .font_weight(if is_sel {
                                                                     gpui::FontWeight::BOLD
                                                                 } else {
@@ -1480,7 +1567,7 @@ pub fn render_details_page(
                                                             |p, cnt| {
                                                                 p.child(
                                                                     div()
-                                                                        .text_size(px(metrics.s(10.0)))
+                                                                        .text_size(px(metrics.t(10.0)))
                                                                         .font_weight(
                                                                             gpui::FontWeight::MEDIUM,
                                                                         )
@@ -1612,7 +1699,7 @@ pub fn render_details_page(
                                                 })
                                                 .child(
                                                     div()
-                                                        .text_size(px(metrics.s(11.0)))
+                                                        .text_size(px(metrics.t(11.0)))
                                                         .font_weight(if unwatched_on {
                                                             gpui::FontWeight::BOLD
                                                         } else {
@@ -1683,7 +1770,7 @@ pub fn render_details_page(
                                             ))
                                             .child(
                                                 div()
-                                                    .text_size(px(metrics.s(11.0)))
+                                                    .text_size(px(metrics.t(11.0)))
                                                     .font_weight(if posters_on {
                                                         gpui::FontWeight::BOLD
                                                     } else {
@@ -1838,7 +1925,7 @@ pub fn render_details_page(
                                                                         .py(px(3.))
                                                                         .rounded(radii::pill())
                                                                         .bg(colors::accent())
-                                                                        .text_size(px(10.))
+                                                                        .text_size(px(crate::ui::theme::ft(10.)))
                                                                         .font_weight(gpui::FontWeight::EXTRA_BOLD)
                                                                         .text_color(colors::on_accent())
                                                                         .child("Selected"),
@@ -2051,7 +2138,7 @@ pub fn render_details_page(
                                     .when_some(active_season_name, |row, sname| {
                                         row.child(
                                             div()
-                                                .text_size(px(metrics.s(12.5)))
+                                                .text_size(px(metrics.t(12.5)))
                                                 .font_weight(gpui::FontWeight::MEDIUM)
                                                 .text_color(colors::text_muted())
                                                 .child(if filtered_episodes.len() != total_episodes {
@@ -2109,7 +2196,7 @@ pub fn render_details_page(
                                         ))
                                         .child(
                                             div()
-                                                .text_size(px(metrics.s(11.0)))
+                                                .text_size(px(metrics.t(11.0)))
                                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                                 .text_color(colors::text_primary())
                                                 .child(label),
@@ -2129,7 +2216,7 @@ pub fn render_details_page(
                                 .gap(px(metrics.s(6.0)))
                                 .child(
                                     div()
-                                        .text_size(px(metrics.s(10.0)))
+                                        .text_size(px(metrics.t(10.0)))
                                         .font_weight(gpui::FontWeight::BOLD)
                                         .text_color(colors::text_subtle())
                                         .mr(px(metrics.s(2.0)))
@@ -2170,7 +2257,7 @@ pub fn render_details_page(
                                         })
                                         .child(
                                             div()
-                                                .text_size(px(metrics.s(10.5)))
+                                                .text_size(px(metrics.t(10.5)))
                                                 .font_weight(if all_active {
                                                     gpui::FontWeight::BOLD
                                                 } else {
@@ -2224,7 +2311,7 @@ pub fn render_details_page(
                                             })
                                             .child(
                                                 div()
-                                                    .text_size(px(metrics.s(10.5)))
+                                                    .text_size(px(metrics.t(10.5)))
                                                     .font_weight(if is_active {
                                                         gpui::FontWeight::BOLD
                                                     } else {
@@ -2268,7 +2355,7 @@ pub fn render_details_page(
                                 .gap(px(metrics.s(12.0)))
                                 .child(
                                     div()
-                                        .text_size(px(metrics.s(12.5)))
+                                        .text_size(px(metrics.t(12.5)))
                                         .text_color(colors::text_muted())
                                         .child("No episodes match your current search or unwatched filter."),
                                 )
@@ -2285,7 +2372,7 @@ pub fn render_details_page(
                                         .hover(|st| st.bg(colors::ink_alpha(0.16)))
                                         .flex()
                                         .items_center()
-                                        .text_size(px(metrics.s(11.0)))
+                                        .text_size(px(metrics.t(11.0)))
                                         .font_weight(gpui::FontWeight::SEMIBOLD)
                                         .text_color(colors::text_primary())
                                         .on_click(move |_, _, cx| {
@@ -2428,7 +2515,7 @@ pub fn render_details_page(
                                                                     .rounded(radii::pill())
                                                                     .bg(colors::cream_badge())
                                                                     .font_family(theme::FONT_MONO)
-                                                                    .text_size(px(10.))
+                                                                    .text_size(px(crate::ui::theme::ft(10.)))
                                                                     .font_weight(gpui::FontWeight::EXTRA_BOLD)
                                                                     .text_color(colors::black())
                                                                     .child(ep_badge),
@@ -2576,7 +2663,7 @@ pub fn render_details_page(
                                                                         .border_1()
                                                                         .border_color(colors::border_medium())
                                                                         .cursor(CursorStyle::PointingHand)
-                                                                        .text_size(px(10.))
+                                                                        .text_size(px(crate::ui::theme::ft(10.)))
                                                                         .font_weight(gpui::FontWeight::BOLD)
                                                                         .text_color(lerp_hsla(colors::white(), colors::black(), t))
                                                                         .on_hover(move |h, window, cx| {
@@ -2617,7 +2704,7 @@ pub fn render_details_page(
                                                                     .rounded(px(5.))
                                                                     .bg(gpui::rgba(0x000000B8))
                                                                     .font_family(theme::FONT_MONO)
-                                                                    .text_size(px(10.))
+                                                                    .text_size(px(crate::ui::theme::ft(10.)))
                                                                     .text_color(colors::white())
                                                                     .child(dur),
                                                             )
@@ -2797,7 +2884,7 @@ pub fn render_details_page(
                                                         .flex()
                                                         .items_center()
                                                         .justify_center()
-                                                        .text_size(px(22.))
+                                                        .text_size(px(crate::ui::theme::ft(22.)))
                                                         .font_weight(gpui::FontWeight::BOLD)
                                                         .text_color(colors::text_muted())
                                                         .child(initials.clone())
@@ -2815,7 +2902,7 @@ pub fn render_details_page(
                                             .child(
                                                 div()
                                                     .max_w(px(122.))
-                                                    .text_size(px(13.))
+                                                    .text_size(px(crate::ui::theme::ft(13.)))
                                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                                     .text_color(colors::text_primary())
                                                     .truncate()
@@ -2825,7 +2912,7 @@ pub fn render_details_page(
                                                 d.child(
                                                     div()
                                                         .max_w(px(122.))
-                                                        .text_size(px(11.))
+                                                        .text_size(px(crate::ui::theme::ft(11.)))
                                                         .text_color(colors::text_muted())
                                                         .truncate()
                                                         .child(ellipsis(role)),
@@ -2960,7 +3047,7 @@ fn more_menu_row(
         .flex()
         .items_center()
         .gap(px(9.))
-        .text_size(px(13.))
+        .text_size(px(crate::ui::theme::ft(13.)))
         .font_weight(gpui::FontWeight::MEDIUM)
         .text_color(lerp_hsla(colors::text_secondary(), colors::text_primary(), hover_t))
         .on_hover(move |hovered, window, cx| {
@@ -3046,7 +3133,7 @@ fn track_select_row(
             div()
                 .flex_1()
                 .min_w_0()
-                .text_size(px(12.))
+                .text_size(px(crate::ui::theme::ft(12.)))
                 .font_weight(if active {
                     gpui::FontWeight::SEMIBOLD
                 } else {
@@ -3077,7 +3164,7 @@ fn track_select_row(
                     } else {
                         colors::amber_border()
                     })
-                    .text_size(px(10.))
+                    .text_size(px(crate::ui::theme::ft(10.)))
                     .font_weight(gpui::FontWeight::BOLD)
                     .text_color(if is_emerald {
                         colors::emerald_light()

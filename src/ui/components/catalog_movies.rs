@@ -1,7 +1,8 @@
-use gpui::{CursorStyle, Entity, IntoElement, SharedString, div, prelude::*, px};
+use gpui::{CursorStyle, Entity, IntoElement, MouseButton, SharedString, div, prelude::*, px};
 
 use crate::ui::app_state::{
-    CatalogFilterMode, CrustyFinState, collect_sorted_genres, filter_and_sort_catalog,
+    CatalogFilterMode, CatalogSortBy, CrustyFinState, collect_sorted_genres,
+    filter_and_sort_catalog,
 };
 use crate::ui::icons::{IconName, icon};
 use crate::ui::theme::{DisplayMetrics, colors, hover_pill_layer, lerp_hsla, radii};
@@ -28,7 +29,7 @@ pub fn render_movies_catalog(
     let col_h = metrics.poster_card_h;
     let pad_x = metrics.page_pad_x;
     let top_pad = metrics.nav_height + 16.0;
-    let title_px = metrics.section_title_px + metrics.s(8.0);
+    let title_px = metrics.section_title_px + metrics.t(8.0);
     let card_title_px = metrics.card_title_px;
     let card_sub_px = metrics.card_sub_px;
     let ui_scale = metrics.scale;
@@ -71,8 +72,8 @@ pub fn render_movies_catalog(
                         .child(
                             div()
                                 .pb(px(metrics.s(3.0)))
-                                .text_size(px(metrics.s(13.)))
-                                .line_height(px(metrics.s(14.)))
+                                .text_size(px(metrics.t(13.)))
+                                .line_height(px(metrics.lh(14.)))
                                 .font_weight(gpui::FontWeight::MEDIUM)
                                 .text_color(colors::text_muted())
                                 .child(format!("{} titles", filtered.len())),
@@ -83,60 +84,15 @@ pub fn render_movies_catalog(
                         .flex()
                         .items_center()
                         .gap(px(10.))
-                        // Sort cycle button
-                        .child({
-                            let sort_t = transitions::is_hover_animated("movies-sort-btn");
-                            div()
-                                .id("movies-sort-btn")
-                                .relative()
-                                .cursor(CursorStyle::PointingHand)
-                                .h(px(36.))
-                                .px(px(14.))
-                                .flex()
-                                .items_center()
-                                .gap(px(8.))
-                                .text_size(px(12.))
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(lerp_hsla(
-                                    colors::text_secondary(),
-                                    colors::text_primary(),
-                                    sort_t,
-                                ))
-                                .on_hover(move |hovered, window, cx| {
-                                    transitions::set_target(
-                                        "movies-sort-btn",
-                                        if *hovered { 1.0 } else { 0.0 },
-                                        175,
-                                        window,
-                                        cx,
-                                    );
-                                })
-                                .on_click(move |_, _, cx| {
-                                    st_sort.update(cx, |s, cx| {
-                                        s.movies_sort = s.movies_sort.next();
-                                        cx.notify();
-                                    });
-                                })
-                                .child(hover_pill_layer(
-                                    sort_t,
-                                    1.5 * ui_scale,
-                                    radii::pill(),
-                                    lerp_hsla(colors::surface(), colors::pill_hover(), sort_t),
-                                    lerp_hsla(
-                                        colors::border_subtle(),
-                                        colors::border_strong(),
-                                        sort_t,
-                                    ),
-                                    colors::hover_glow(),
-                                    0.22,
-                                ))
-                                .child(icon(
-                                    IconName::ArrowUpDown,
-                                    13.,
-                                    lerp_hsla(colors::text_muted(), colors::text_primary(), sort_t),
-                                ))
-                                .child(state.movies_sort.label())
-                        })
+                        // Sort dropdown
+                        .child(render_sort_dropdown(
+                            "movies",
+                            "movies-sort-btn",
+                            state.movies_sort,
+                            state.open_sort_dropdown == Some("movies"),
+                            st_sort,
+                            metrics,
+                        ))
                         // Filter pill switch
                         .child(
                             div()
@@ -254,7 +210,7 @@ pub fn render_movies_catalog(
                         .child(icon(IconName::Film, 32., colors::text_subtle()))
                         .child(
                             div()
-                                .text_size(px(15.))
+                                .text_size(px(crate::ui::theme::ft(15.)))
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .text_color(colors::text_secondary())
                                 .child("No matching movies found"),
@@ -299,7 +255,7 @@ pub fn render_movies_catalog(
                             .gap(px(12.))
                             .child(
                                 div()
-                                    .text_size(px(12.))
+                                    .text_size(px(crate::ui::theme::ft(12.)))
                                     .text_color(colors::text_muted())
                                     .child(format!(
                                         "Showing {} of {} movies",
@@ -316,7 +272,7 @@ pub fn render_movies_catalog(
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .text_size(px(12.))
+                                    .text_size(px(crate::ui::theme::ft(12.)))
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(colors::text_primary())
                                     .on_hover(move |hovered, window, cx| {
@@ -368,7 +324,7 @@ pub fn render_movies_catalog(
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .text_size(px(12.))
+                                    .text_size(px(crate::ui::theme::ft(12.)))
                                     .font_weight(gpui::FontWeight::MEDIUM)
                                     .text_color(lerp_hsla(
                                         colors::text_secondary(),
@@ -415,6 +371,163 @@ pub fn render_movies_catalog(
         })
 }
 
+pub fn render_sort_dropdown(
+    scope: &'static str,
+    trigger_id: &'static str,
+    current: CatalogSortBy,
+    is_open: bool,
+    entity: Entity<CrustyFinState>,
+    metrics: &DisplayMetrics,
+) -> impl IntoElement {
+    let sort_t = transitions::is_hover_animated(trigger_id);
+    let ui_scale = metrics.scale;
+    let st_trig = entity.clone();
+
+    div()
+        .relative()
+        .flex()
+        .items_center()
+        .child(
+            div()
+                .id(trigger_id)
+                .relative()
+                .cursor(CursorStyle::PointingHand)
+                .min_h(px(metrics.s(36.)))
+                .px(px(metrics.s(14.)))
+                .py(px(metrics.s(4.)))
+                .flex()
+                .items_center()
+                .gap(px(metrics.s(8.)))
+                .text_size(px(metrics.t(12.)))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(if is_open {
+                    colors::text_primary()
+                } else {
+                    lerp_hsla(colors::text_secondary(), colors::text_primary(), sort_t)
+                })
+                .on_hover(move |hovered, window, cx| {
+                    transitions::set_target(
+                        trigger_id,
+                        if *hovered { 1.0 } else { 0.0 },
+                        175,
+                        window,
+                        cx,
+                    );
+                })
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(move |_, _, cx| {
+                    st_trig.update(cx, |s, cx| {
+                        s.open_sort_dropdown = if s.open_sort_dropdown == Some(scope) {
+                            None
+                        } else {
+                            Some(scope)
+                        };
+                        cx.notify();
+                    });
+                })
+                .child(hover_pill_layer(
+                    if is_open { 1.0 } else { sort_t },
+                    1.5 * ui_scale,
+                    radii::pill(),
+                    if is_open {
+                        colors::pill_hover()
+                    } else {
+                        lerp_hsla(colors::surface(), colors::pill_hover(), sort_t)
+                    },
+                    if is_open {
+                        colors::border_strong()
+                    } else {
+                        lerp_hsla(colors::border_subtle(), colors::border_strong(), sort_t)
+                    },
+                    colors::hover_glow(),
+                    0.22,
+                ))
+                .child(icon(
+                    IconName::ArrowUpDown,
+                    metrics.s(13.),
+                    if is_open {
+                        colors::text_primary()
+                    } else {
+                        lerp_hsla(colors::text_muted(), colors::text_primary(), sort_t)
+                    },
+                ))
+                .child(current.label())
+                .child(icon(
+                    IconName::ChevronDown,
+                    metrics.s(12.),
+                    colors::text_muted(),
+                )),
+        )
+        .when(is_open, |wrap| {
+            let st_menu = entity.clone();
+            wrap.child(gpui::deferred(
+                div()
+                    .id(SharedString::from(format!("{trigger_id}-menu")))
+                    .occlude()
+                    .absolute()
+                    .top(px(metrics.s(42.)))
+                    .right_0()
+                    .w(px(metrics.s(216.)))
+                    .p(px(metrics.s(6.)))
+                    .rounded(radii::control())
+                    .bg(colors::popover_bg())
+                    .border_1()
+                    .border_color(colors::border_medium())
+                    .shadow_lg()
+                    .flex()
+                    .flex_col()
+                    .gap(px(metrics.s(2.)))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .children(CatalogSortBy::all().into_iter().enumerate().map(|(i, opt)| {
+                        let is_sel = opt == current;
+                        let st_pick = st_menu.clone();
+                        div()
+                            .id(SharedString::from(format!("{trigger_id}-opt-{i}")))
+                            .cursor(CursorStyle::PointingHand)
+                            .min_h(px(metrics.s(30.)))
+                            .px(px(metrics.s(10.)))
+                            .py(px(metrics.s(5.)))
+                            .rounded(px(metrics.s(7.)))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(metrics.s(8.)))
+                            .bg(if is_sel {
+                                colors::ink_alpha(0.14)
+                            } else {
+                                colors::ink_alpha(0.0)
+                            })
+                            .hover(|st| st.bg(colors::ink_alpha(0.09)))
+                            .on_click(move |_, _, cx| {
+                                st_pick.update(cx, |s, cx| {
+                                    s.set_catalog_sort(scope, opt, cx);
+                                });
+                            })
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(px(metrics.t(12.)))
+                                    .font_weight(if is_sel {
+                                        gpui::FontWeight::BOLD
+                                    } else {
+                                        gpui::FontWeight::MEDIUM
+                                    })
+                                    .text_color(if is_sel {
+                                        colors::text_primary()
+                                    } else {
+                                        colors::text_secondary()
+                                    })
+                                    .child(opt.label()),
+                            )
+                            .when(is_sel, |row| {
+                                row.child(icon(IconName::Check, metrics.s(12.5), colors::accent()))
+                            })
+                    })),
+            ))
+        })
+}
+
 pub fn filter_pill(
     id: impl Into<gpui::ElementId>,
     label: &str,
@@ -434,7 +547,7 @@ pub fn filter_pill(
         .flex()
         .items_center()
         .justify_center()
-        .text_size(px(12.))
+        .text_size(px(crate::ui::theme::ft(12.)))
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .text_color(if active {
             colors::on_accent()
@@ -492,7 +605,7 @@ pub fn genre_pill(
         .flex()
         .items_center()
         .justify_center()
-        .text_size(px(12.))
+        .text_size(px(crate::ui::theme::ft(12.)))
         .font_weight(gpui::FontWeight::MEDIUM)
         .text_color(if active {
             colors::on_accent()
@@ -544,7 +657,7 @@ pub fn render_custom_collection_catalog(
     let col_h = metrics.poster_card_h;
     let pad_x = metrics.page_pad_x;
     let top_pad = metrics.nav_height + 16.0;
-    let title_px = metrics.section_title_px + metrics.s(8.0);
+    let title_px = metrics.section_title_px + metrics.t(8.0);
     let card_title_px = metrics.card_title_px;
     let card_sub_px = metrics.card_sub_px;
     let ui_scale = metrics.scale;
@@ -587,8 +700,8 @@ pub fn render_custom_collection_catalog(
                         .child(
                             div()
                                 .pb(px(metrics.s(3.0)))
-                                .text_size(px(metrics.s(13.)))
-                                .line_height(px(metrics.s(14.)))
+                                .text_size(px(metrics.t(13.)))
+                                .line_height(px(metrics.lh(14.)))
                                 .font_weight(gpui::FontWeight::MEDIUM)
                                 .text_color(colors::text_muted())
                                 .child(format!("{} items", filtered.len())),
@@ -599,59 +712,14 @@ pub fn render_custom_collection_catalog(
                         .flex()
                         .items_center()
                         .gap(px(10.))
-                        .child({
-                            let sort_t = transitions::is_hover_animated("custom-sort-btn");
-                            div()
-                                .id("custom-sort-btn")
-                                .relative()
-                                .cursor(CursorStyle::PointingHand)
-                                .h(px(36.))
-                                .px(px(14.))
-                                .flex()
-                                .items_center()
-                                .gap(px(8.))
-                                .text_size(px(12.))
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(lerp_hsla(
-                                    colors::text_secondary(),
-                                    colors::text_primary(),
-                                    sort_t,
-                                ))
-                                .on_hover(move |hovered, window, cx| {
-                                    transitions::set_target(
-                                        "custom-sort-btn",
-                                        if *hovered { 1.0 } else { 0.0 },
-                                        175,
-                                        window,
-                                        cx,
-                                    );
-                                })
-                                .on_click(move |_, _, cx| {
-                                    st_sort.update(cx, |s, cx| {
-                                        s.custom_sort = s.custom_sort.next();
-                                        cx.notify();
-                                    });
-                                })
-                                .child(hover_pill_layer(
-                                    sort_t,
-                                    1.5 * ui_scale,
-                                    radii::pill(),
-                                    lerp_hsla(colors::surface(), colors::pill_hover(), sort_t),
-                                    lerp_hsla(
-                                        colors::border_subtle(),
-                                        colors::border_strong(),
-                                        sort_t,
-                                    ),
-                                    colors::hover_glow(),
-                                    0.22,
-                                ))
-                                .child(icon(
-                                    IconName::ArrowUpDown,
-                                    13.,
-                                    lerp_hsla(colors::text_muted(), colors::text_primary(), sort_t),
-                                ))
-                                .child(state.custom_sort.label())
-                        })
+                        .child(render_sort_dropdown(
+                            "custom",
+                            "custom-sort-btn",
+                            state.custom_sort,
+                            state.open_sort_dropdown == Some("custom"),
+                            st_sort,
+                            metrics,
+                        ))
                         .child(
                             div()
                                 .p(px(3.))
@@ -817,7 +885,7 @@ pub fn render_custom_collection_catalog(
                         .child(icon(IconName::Layers, 32., colors::text_subtle()))
                         .child(
                             div()
-                                .text_size(px(15.))
+                                .text_size(px(crate::ui::theme::ft(15.)))
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .text_color(colors::text_secondary())
                                 .child("No matching items found"),
@@ -861,7 +929,7 @@ pub fn render_custom_collection_catalog(
                             .gap(px(12.))
                             .child(
                                 div()
-                                    .text_size(px(12.))
+                                    .text_size(px(crate::ui::theme::ft(12.)))
                                     .text_color(colors::text_muted())
                                     .child(format!(
                                         "Showing {} of {} items",
@@ -878,7 +946,7 @@ pub fn render_custom_collection_catalog(
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .text_size(px(12.))
+                                    .text_size(px(crate::ui::theme::ft(12.)))
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(colors::text_primary())
                                     .on_click(move |_, _, cx| {

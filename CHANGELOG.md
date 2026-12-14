@@ -5,6 +5,29 @@ All notable changes to CrustyFin are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.4] - 2026-12-15
+
+### Added
+- **External Player Progress & Completion Sync**:
+  - **VLC** (Windows, macOS, Linux): Launches via `--extraintf=http` with an ephemeral loopback port (`127.0.0.1`) and per-launch HTTP Basic Auth password, handles VLC's `stopped` state after playback without overwriting saved progress to `0`, and detects near-end completion.
+  - **IINA** (macOS) & **Celluloid** (Linux): Uses `iina-cli --keep-running --mpv-input-ipc-server` and `--mpv-input-ipc-server` (with Linux MPRIS2 fallback).
+  - **SMPlayer / Linux MPRIS2**: Monitors `org.mpris.MediaPlayer2.Player` over session D-Bus (`zbus`) matched by child PID.
+  - **MPC-HC** & **PotPlayer** (Windows): Polls MPC-HC `/variables.html` (detecting `EnableWebServer` / `WebServerPort` from portable `.ini` or registry) and PotPlayer windows via `WM_USER` `SendMessageTimeoutW`.
+  - Routes custom external player binaries by executable name with `ApiKey` query preservation for non-mpv players.
+- **Independent Height & Typography Controls** (**Settings → Homepage Layout**):
+  - Added two independent height sliders (**Home hero height** and **Details backdrop height**, `45%–100%`) with live preview, reset buttons, and responsive compact scrim/foreground spacing.
+  - Added **FONT SIZE SCALING** (`Default 100%`, `Medium 112%`, `Large 125%`, `Extra Large 140%`) scaling typography across views, details, player HUD, and modals without enlarging card grids, navigation height, or layout padding.
+- **Navigation & Sort Improvements**:
+  - Unified Back/Forward history stack supporting **mouse Back/Forward side buttons**, `Alt+Left` / `Alt+Right`, `Backspace`, TopNav Back, player close/PiP expand on Back, and multi-hop drilldowns (`Episode → Series`).
+  - Added explicit **View Series** pill on episode details pages, resting link underline/chevron on series headers, and a **Go to Series** context-menu action on episodes.
+  - Replaced click-to-cycle catalog sort buttons on Movies, Shows, and Custom collections with dropdown menus displaying all sort modes.
+
+### Fixed
+- **Inbuilt Player Sharpness & Frame Pacing**:
+  - Lifted render target clamp from `1920x1080` to `3840x2160` (4K), enabled high-quality `vo=libmpv` scalers (`spline36` / `mitchell`, `dither-depth=auto`, `rgba16f` D3D11 intermediate FBO, SW `lanczos`), removed `BLOCK_FOR_TARGET_TIME` readback stalls and per-frame buffer zero-fills, switched active video redraws to VSync-locked `window.request_animation_frame()`, gated stream stat polling on Info (`I`) panel visibility, and snapped contain bounds to 1:1 physical device pixels across DPI scales.
+- **Picture-in-Picture Bottom-Right Placement**:
+  - Captures the main window's active display and places PiP cleanly at the bottom-right work area across monitors, DPI scales, Windows DWM invisible borders (`rcWork` + `DWMWA_EXTENDED_FRAME_BOUNDS`), macOS `visibleFrame` + floating level, and Linux (`WindowKind::Normal` to avoid WM dialog centering).
+
 ## [1.1.3] - 2026-12-13
 
 ### Added
@@ -68,6 +91,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - Inbuilt `libmpv` player, redesigned series layout, Picture-in-Picture mode, and UI polish.
 
+[1.1.4]: https://github.com/denindavis01/CrustyFin/compare/v1.1.3...v1.1.4
 [1.1.3]: https://github.com/denindavis01/CrustyFin/compare/v1.1.2...v1.1.3
 [1.1.2]: https://github.com/denindavis01/CrustyFin/compare/v1.1.0...v1.1.2
 [1.1.0]: https://github.com/denindavis01/CrustyFin/compare/v1.0.0...v1.1.0

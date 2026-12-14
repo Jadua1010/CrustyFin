@@ -432,7 +432,7 @@ pub fn render_continue_watching(
                                                                     .flex()
                                                                     .items_center()
                                                                     .justify_between()
-                                                                    .text_size(px(metrics.s(11.)))
+                                                                    .text_size(px(metrics.t(11.)))
                                                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                                                     .text_color(gpui::rgba(0xFFFFFFD6))
                                                                     .child(format!("{}m left", rem_mins))

@@ -1337,12 +1337,68 @@ impl UiScaleMode {
     }
 }
 
+pub const HERO_HEIGHT_PCT_MIN: u8 = 45;
+pub const HERO_HEIGHT_PCT_MAX: u8 = 100;
+pub const HERO_HEIGHT_PCT_DEFAULT: u8 = 100;
+
+fn default_hero_height_pct() -> u8 {
+    HERO_HEIGHT_PCT_DEFAULT
+}
+
+fn normalize_hero_height_pct(pct: u8) -> u8 {
+    if pct == 0 {
+        HERO_HEIGHT_PCT_DEFAULT
+    } else {
+        pct.clamp(HERO_HEIGHT_PCT_MIN, HERO_HEIGHT_PCT_MAX)
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum FontScaleMode {
+    #[default]
+    Default,
+    Medium,
+    Large,
+    ExtraLarge,
+}
+
+impl FontScaleMode {
+    pub fn all() -> [Self; 4] {
+        [Self::Default, Self::Medium, Self::Large, Self::ExtraLarge]
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Default => "Default (100%)",
+            Self::Medium => "Medium (112%)",
+            Self::Large => "Large (125%)",
+            Self::ExtraLarge => "Extra Large (140%)",
+        }
+    }
+
+    pub fn factor(self) -> f32 {
+        match self {
+            Self::Default => 1.00,
+            Self::Medium => 1.12,
+            Self::Large => 1.25,
+            Self::ExtraLarge => 1.40,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UserHomePreferences {
     pub sections: Vec<HomeSectionConfig>,
     #[serde(default)]
     pub ui_scale: UiScaleMode,
+    #[serde(default)]
+    pub font_scale: FontScaleMode,
+    #[serde(default = "default_hero_height_pct")]
+    pub home_hero_height_pct: u8,
+    #[serde(default = "default_hero_height_pct")]
+    pub details_hero_height_pct: u8,
     #[serde(default)]
     pub hidden_nav_views: Vec<String>,
     #[serde(default)]
@@ -1361,6 +1417,9 @@ impl Default for UserHomePreferences {
                 })
                 .collect(),
             ui_scale: UiScaleMode::Auto,
+            font_scale: FontScaleMode::Default,
+            home_hero_height_pct: HERO_HEIGHT_PCT_DEFAULT,
+            details_hero_height_pct: HERO_HEIGHT_PCT_DEFAULT,
             hidden_nav_views: Vec::new(),
             nav_view_order: Vec::new(),
         }
@@ -1402,6 +1461,9 @@ impl UserHomePreferences {
         Self {
             sections,
             ui_scale: self.ui_scale,
+            font_scale: self.font_scale,
+            home_hero_height_pct: normalize_hero_height_pct(self.home_hero_height_pct),
+            details_hero_height_pct: normalize_hero_height_pct(self.details_hero_height_pct),
             hidden_nav_views,
             nav_view_order,
         }
@@ -2140,8 +2202,7 @@ mod tests {
                 },
             ],
             ui_scale: UiScaleMode::Large,
-            hidden_nav_views: Vec::new(),
-            nav_view_order: Vec::new(),
+            ..Default::default()
         };
         let norm = partial.normalized();
         assert_eq!(norm.sections.len(), HomeSectionKind::all().len());
@@ -2406,10 +2467,15 @@ mod tests {
         assert!(legacy.hidden_nav_views.is_empty());
         assert!(legacy.nav_view_order.is_empty());
         assert_eq!(legacy.ui_scale, UiScaleMode::Compact);
+        assert_eq!(legacy.home_hero_height_pct, 100);
+        assert_eq!(legacy.details_hero_height_pct, 100);
 
         let dirty = UserHomePreferences {
             sections: Vec::new(),
             ui_scale: UiScaleMode::default(),
+            font_scale: FontScaleMode::Large,
+            home_hero_height_pct: 12,
+            details_hero_height_pct: 180,
             hidden_nav_views: vec![
                 " view-b ".into(),
                 "".into(),
@@ -2426,5 +2492,7 @@ mod tests {
         let norm = dirty.normalized();
         assert_eq!(norm.hidden_nav_views, vec!["view-b", "view-a"]);
         assert_eq!(norm.nav_view_order, vec!["v1", "v2"]);
+        assert_eq!(norm.home_hero_height_pct, 45);
+        assert_eq!(norm.details_hero_height_pct, 100);
     }
 }

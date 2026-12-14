@@ -40,6 +40,11 @@ pub fn render_context_menu(
     let vp = window.viewport_size();
     let item = menu.item.clone();
     let show_media_info = supports_media_info(item.media_type.as_deref());
+    let can_open_series = item
+        .media_type
+        .as_deref()
+        .is_some_and(|t| t.eq_ignore_ascii_case("Episode"))
+        && item.series_id.as_deref().is_some_and(|s| !s.is_empty());
     let hide_copy_url = item
         .media_type
         .as_deref()
@@ -61,7 +66,8 @@ pub fn render_context_menu(
         .filter(|s| s.len() > 1)
         .map(|s| s.iter().map(|src| (src.id.clone(), source_label(src))).collect())
         .unwrap_or_default();
-    let rows = if show_admin { 4u8 } else { 0 }
+    let rows = (can_open_series as u8)
+        + if show_admin { 4u8 } else { 0 }
         + (show_media_info as u8)
         + (!hide_copy_url as u8)
         + versions.len().min(20) as u8;
@@ -134,13 +140,14 @@ pub fn render_context_menu(
                 .flex_col()
                 .gap(px(2.))
                 .when(!versions.is_empty(), |col| {
-                    let has_more = show_admin || show_media_info || !hide_copy_url;
+                    let has_more =
+                        can_open_series || show_admin || show_media_info || !hide_copy_url;
                     col.child(
                         div()
                             .px(px(10.))
                             .pt(px(6.))
                             .pb(px(2.))
-                            .text_size(px(10.))
+                            .text_size(px(crate::ui::theme::ft(10.)))
                             .font_weight(gpui::FontWeight::BOLD)
                             .text_color(colors::text_subtle())
                             .child("PLAY VERSION"),
@@ -171,10 +178,25 @@ pub fn render_context_menu(
                         div()
                             .px(px(10.))
                             .py(px(9.))
-                            .text_size(px(12.))
+                            .text_size(px(crate::ui::theme::ft(12.)))
                             .text_color(colors::text_muted())
                             .child("No actions available"),
                     )
+                })
+                .when(can_open_series, |col| {
+                    let st = entity.clone();
+                    let ep_c = item.clone();
+                    col.child(ctx_row(
+                        "ctx-go-to-series",
+                        IconName::Tv,
+                        "Go to Series",
+                        move |cx| {
+                            st.update(cx, |s, cx| {
+                                s.context_menu = None;
+                                s.open_series_of(&ep_c, cx);
+                            });
+                        },
+                    ))
                 })
                 .when(show_admin, |col| col.child(ctx_row(
                     "ctx-edit-images",
@@ -276,7 +298,7 @@ pub fn render_context_menu(
                     },
                 )))
                 .when(!hide_copy_url, |col| {
-                    col.when(show_admin || show_media_info, |col| {
+                    col.when(can_open_series || show_admin || show_media_info, |col| {
                         col.child(div().h(px(1.)).my(px(4.)).bg(colors::border_subtle()))
                     })
                         .child(ctx_row(
@@ -360,7 +382,7 @@ fn ctx_row_inner(
         .flex()
         .items_center()
         .gap(px(10.))
-        .text_size(px(13.))
+        .text_size(px(crate::ui::theme::ft(13.)))
         .font_weight(gpui::FontWeight::MEDIUM)
         .text_color(if disabled {
             colors::text_subtle()

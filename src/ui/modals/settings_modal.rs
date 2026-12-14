@@ -13,9 +13,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use crate::backend::{
     app_updater::{self, AppUpdateApplyResult, AppUpdateInfo, GITHUB_RELEASES_URL},
     models::{
-        ColorSchemeMode, CustomThemeSpec, HomeSectionKind, InterfaceFontMode, JellyfinServer,
-        JellyfinSession, PlaybackEngineMode, UiScaleMode, built_in_theme_presets, format_hex_rgb,
-        parse_hex_rgb,
+        ColorSchemeMode, CustomThemeSpec, FontScaleMode, HomeSectionKind, InterfaceFontMode,
+        JellyfinServer, JellyfinSession, PlaybackEngineMode, UiScaleMode, built_in_theme_presets,
+        format_hex_rgb, parse_hex_rgb,
     },
     mpv_runner::{
         self, DetectedSystemPlayer, InbuiltLibMpvStatus, MpvInstallSource, MpvLocalStatus,
@@ -67,6 +67,8 @@ enum SettingsPingState {
 enum ThemeSlider {
     Contrast,
     GlassOpacity,
+    HomeHeroHeight,
+    DetailsHeroHeight,
 }
 
 const CURATED_ACCENT_SWATCHES: &[(&str, u32)] = &[
@@ -119,6 +121,8 @@ pub struct SettingsModal {
     dragging_slider: Option<ThemeSlider>,
     contrast_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
     glass_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    home_hero_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    details_hero_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
     theme_creator_open: bool,
     editing_custom_theme_id: Option<String>,
     custom_theme_name_input: Entity<TextInput>,
@@ -269,6 +273,8 @@ impl SettingsModal {
             dragging_slider: None,
             contrast_slider_bounds: Rc::new(Cell::new(Bounds::default())),
             glass_slider_bounds: Rc::new(Cell::new(Bounds::default())),
+            home_hero_slider_bounds: Rc::new(Cell::new(Bounds::default())),
+            details_hero_slider_bounds: Rc::new(Cell::new(Bounds::default())),
             theme_creator_open: false,
             editing_custom_theme_id: None,
             custom_theme_name_input,
@@ -767,6 +773,10 @@ impl SettingsModal {
         let (bounds, min_pct, max_pct) = match slider {
             ThemeSlider::Contrast => (self.contrast_slider_bounds.get(), 50.0_f32, 125.0_f32),
             ThemeSlider::GlassOpacity => (self.glass_slider_bounds.get(), 35.0_f32, 100.0_f32),
+            ThemeSlider::HomeHeroHeight => (self.home_hero_slider_bounds.get(), 45.0_f32, 100.0_f32),
+            ThemeSlider::DetailsHeroHeight => {
+                (self.details_hero_slider_bounds.get(), 45.0_f32, 100.0_f32)
+            }
         };
         let w: f32 = bounds.size.width.into();
         if w <= 4.0 {
@@ -779,11 +789,19 @@ impl SettingsModal {
         let current = match slider {
             ThemeSlider::Contrast => self.app_state.read(cx).theme_prefs.contrast_pct,
             ThemeSlider::GlassOpacity => self.app_state.read(cx).theme_prefs.glass_opacity_pct,
+            ThemeSlider::HomeHeroHeight => {
+                self.app_state.read(cx).home_prefs.normalized().home_hero_height_pct
+            }
+            ThemeSlider::DetailsHeroHeight => {
+                self.app_state.read(cx).home_prefs.normalized().details_hero_height_pct
+            }
         };
         if next_val != current {
             self.app_state.update(cx, |s, cx| match slider {
                 ThemeSlider::Contrast => s.set_theme_contrast(next_val, cx),
                 ThemeSlider::GlassOpacity => s.set_theme_glass_opacity(next_val, cx),
+                ThemeSlider::HomeHeroHeight => s.set_home_hero_height_pct(next_val, cx),
+                ThemeSlider::DetailsHeroHeight => s.set_details_hero_height_pct(next_val, cx),
             });
         }
     }
@@ -845,6 +863,158 @@ impl SettingsModal {
         self.theme_creator_open = false;
         self.flash_saved(cx);
         cx.notify();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_hero_height_slider_row(
+        &self,
+        id_prefix: &'static str,
+        title: &'static str,
+        subtitle: &'static str,
+        pct: u8,
+        slider_kind: ThemeSlider,
+        bounds_slot: Rc<Cell<Bounds<Pixels>>>,
+        metrics: &DisplayMetrics,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let frac = ((pct.clamp(45, 100) as f32 - 45.0) / 55.0).clamp(0.0, 1.0);
+        let reset_id = SharedString::from(format!("{id_prefix}-reset"));
+        let slider_id = SharedString::from(format!("{id_prefix}-slider"));
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap(px(metrics.s(14.)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(metrics.s(220.)))
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(metrics.s(8.)))
+                            .child(
+                                div()
+                                    .text_size(px(metrics.t(13.)))
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_color(colors::text_primary())
+                                    .child(title),
+                            )
+                            .when(pct != 100, |r| {
+                                r.child(
+                                    div()
+                                        .id(reset_id)
+                                        .cursor(CursorStyle::PointingHand)
+                                        .size(px(metrics.s(20.)))
+                                        .rounded(radii::pill())
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .hover(|s| s.bg(colors::pill_hover()))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.app_state.update(cx, |s, cx| match slider_kind {
+                                                ThemeSlider::HomeHeroHeight => {
+                                                    s.set_home_hero_height_pct(100, cx)
+                                                }
+                                                ThemeSlider::DetailsHeroHeight => {
+                                                    s.set_details_hero_height_pct(100, cx)
+                                                }
+                                                _ => {}
+                                            });
+                                            this.flash_saved(cx);
+                                        }))
+                                        .child(icon(IconName::RotateCcw, metrics.s(11.), colors::text_muted())),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(metrics.t(11.)))
+                            .text_color(colors::text_subtle())
+                            .child(subtitle),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(metrics.s(10.)))
+                    .child(
+                        div()
+                            .w(px(metrics.s(46.)))
+                            .py(px(metrics.s(4.)))
+                            .rounded(px(metrics.s(6.)))
+                            .bg(colors::surface())
+                            .border_1()
+                            .border_color(colors::border_subtle())
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .font_family(theme::FONT_MONO)
+                            .text_size(px(metrics.t(11.)))
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(colors::text_primary())
+                            .child(format!("{}%", pct)),
+                    )
+                    .child(
+                        div()
+                            .id(slider_id)
+                            .cursor(CursorStyle::PointingHand)
+                            .relative()
+                            .w(px(metrics.s(156.)))
+                            .h(px(metrics.s(26.)))
+                            .flex()
+                            .items_center()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    this.dragging_slider = Some(slider_kind);
+                                    this.update_slider_from_x(slider_kind, ev.position.x, cx);
+                                }),
+                            )
+                            .child(SliderBoundsTracker { slot: bounds_slot })
+                            .child(
+                                div()
+                                    .w_full()
+                                    .h(px(metrics.s(5.)))
+                                    .rounded(radii::pill())
+                                    .bg(colors::pill_surface())
+                                    .border_1()
+                                    .border_color(colors::border_faint())
+                                    .overflow_hidden()
+                                    .child(
+                                        div()
+                                            .h_full()
+                                            .w(gpui::relative(frac))
+                                            .bg(colors::accent()),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .absolute()
+                                    .inset_0()
+                                    .flex()
+                                    .items_center()
+                                    .child(div().w(gpui::relative(frac)).h(px(1.)))
+                                    .child(
+                                        div()
+                                            .ml(px(-metrics.s(14.) * frac))
+                                            .size(px(metrics.s(14.)))
+                                            .rounded(radii::pill())
+                                            .bg(colors::surface())
+                                            .border_2()
+                                            .border_color(colors::accent())
+                                            .shadow_sm(),
+                                    ),
+                            ),
+                    ),
+            )
     }
 
     fn render_appearance_section(
@@ -951,14 +1121,14 @@ impl SettingsModal {
                                     .gap(px(2.))
                                     .child(
                                         div()
-                                            .text_size(px(metrics.s(12.)))
+                                            .text_size(px(metrics.t(12.)))
                                             .font_weight(gpui::FontWeight::BOLD)
                                             .text_color(colors::text_muted())
                                             .child("COLOR SCHEME"),
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(metrics.s(11.)))
+                                            .text_size(px(metrics.t(11.)))
                                             .text_color(colors::text_subtle())
                                             .child("Follow your OS appearance automatically or lock Light / Dark mode"),
                                     ),
@@ -973,7 +1143,7 @@ impl SettingsModal {
                                         .border_1()
                                         .border_color(colors::border_subtle())
                                         .font_family(theme::FONT_MONO)
-                                        .text_size(px(metrics.s(10.)))
+                                        .text_size(px(metrics.t(10.)))
                                         .text_color(colors::text_secondary())
                                         .child(if sys_light {
                                             "OS: LIGHT"
@@ -1186,7 +1356,7 @@ impl SettingsModal {
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(metrics.s(12.)))
+                                            .text_size(px(metrics.t(12.)))
                                             .font_weight(if active {
                                                 gpui::FontWeight::BOLD
                                             } else {
@@ -1221,14 +1391,14 @@ impl SettingsModal {
                                     .gap(px(2.))
                                     .child(
                                         div()
-                                            .text_size(px(metrics.s(12.)))
+                                            .text_size(px(metrics.t(12.)))
                                             .font_weight(gpui::FontWeight::BOLD)
                                             .text_color(colors::text_muted())
                                             .child("THEMES"),
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(metrics.s(11.)))
+                                            .text_size(px(metrics.t(11.)))
                                             .text_color(colors::text_subtle())
                                             .child("Click any theme to preview light & dark palettes instantly"),
                                     ),
@@ -1243,7 +1413,7 @@ impl SettingsModal {
                                     .flex()
                                     .items_center()
                                     .gap(px(metrics.s(6.)))
-                                    .text_size(px(metrics.s(11.)))
+                                    .text_size(px(metrics.t(11.)))
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(if creator_open {
                                         colors::text_primary()
@@ -1326,7 +1496,7 @@ impl SettingsModal {
                                                 .child(
                                                     div()
                                                         .font_family(theme::FONT_MONO)
-                                                        .text_size(px(metrics.s(10.)))
+                                                        .text_size(px(metrics.t(10.)))
                                                         .font_weight(gpui::FontWeight::BOLD)
                                                         .text_color(colors::text_muted())
                                                         .child("CUSTOM THEME NAME"),
@@ -1393,7 +1563,7 @@ impl SettingsModal {
                                                 .child(
                                                     div()
                                                         .font_family(theme::FONT_MONO)
-                                                        .text_size(px(metrics.s(10.)))
+                                                        .text_size(px(metrics.t(10.)))
                                                         .font_weight(gpui::FontWeight::BOLD)
                                                         .text_color(colors::text_muted())
                                                         .child("ACCENT COLOR"),
@@ -1452,7 +1622,7 @@ impl SettingsModal {
                                                 .child(
                                                     div()
                                                         .font_family(theme::FONT_MONO)
-                                                        .text_size(px(metrics.s(10.)))
+                                                        .text_size(px(metrics.t(10.)))
                                                         .font_weight(gpui::FontWeight::BOLD)
                                                         .text_color(colors::text_muted())
                                                         .child("SURFACE TINT"),
@@ -1518,7 +1688,7 @@ impl SettingsModal {
                                                 .border_1()
                                                 .border_color(colors::border_subtle())
                                                 .hover(|s| s.bg(colors::pill_hover()))
-                                                .text_size(px(metrics.s(11.)))
+                                                .text_size(px(metrics.t(11.)))
                                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                                 .text_color(colors::text_secondary())
                                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -1536,7 +1706,7 @@ impl SettingsModal {
                                                 .rounded(radii::pill())
                                                 .bg(colors::accent())
                                                 .hover(|s| s.bg(colors::accent_hover()))
-                                                .text_size(px(metrics.s(11.)))
+                                                .text_size(px(metrics.t(11.)))
                                                 .font_weight(gpui::FontWeight::BOLD)
                                                 .text_color(colors::on_accent())
                                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -1673,7 +1843,7 @@ impl SettingsModal {
                                                             .gap(px(metrics.s(6.)))
                                                             .child(
                                                                 div()
-                                                                    .text_size(px(metrics.s(12.)))
+                                                                    .text_size(px(metrics.t(12.)))
                                                                     .font_weight(gpui::FontWeight::BOLD)
                                                                     .text_color(colors::text_primary())
                                                                     .truncate()
@@ -1688,7 +1858,7 @@ impl SettingsModal {
                                                                         .rounded(radii::pill())
                                                                         .bg(colors::pill_surface())
                                                                         .font_family(theme::FONT_MONO)
-                                                                        .text_size(px(metrics.s(9.)))
+                                                                        .text_size(px(metrics.t(9.)))
                                                                         .text_color(colors::text_muted())
                                                                         .child(tag),
                                                                 )
@@ -1761,7 +1931,7 @@ impl SettingsModal {
                     .gap(px(metrics.s(8.)))
                     .child(
                         div()
-                            .text_size(px(metrics.s(12.)))
+                            .text_size(px(metrics.t(12.)))
                             .font_weight(gpui::FontWeight::BOLD)
                             .text_color(colors::text_muted())
                             .child("INTERFACE"),
@@ -1798,7 +1968,7 @@ impl SettingsModal {
                                                     .gap(px(metrics.s(8.)))
                                                     .child(
                                                         div()
-                                                            .text_size(px(metrics.s(13.)))
+                                                            .text_size(px(metrics.t(13.)))
                                                             .font_weight(gpui::FontWeight::BOLD)
                                                             .text_color(colors::text_primary())
                                                             .child("Contrast"),
@@ -1824,7 +1994,7 @@ impl SettingsModal {
                                             )
                                             .child(
                                                 div()
-                                                    .text_size(px(metrics.s(11.)))
+                                                    .text_size(px(metrics.t(11.)))
                                                     .text_color(colors::text_subtle())
                                                     .child("Adjust the contrast of surfaces, text, and borders across the interface."),
                                             ),
@@ -1846,7 +2016,7 @@ impl SettingsModal {
                                                     .items_center()
                                                     .justify_center()
                                                     .font_family(theme::FONT_MONO)
-                                                    .text_size(px(metrics.s(11.)))
+                                                    .text_size(px(metrics.t(11.)))
                                                     .font_weight(gpui::FontWeight::BOLD)
                                                     .text_color(colors::text_primary())
                                                     .child(format!("{}%", prefs.contrast_pct)),
@@ -1928,7 +2098,7 @@ impl SettingsModal {
                                                     .gap(px(metrics.s(8.)))
                                                     .child(
                                                         div()
-                                                            .text_size(px(metrics.s(13.)))
+                                                            .text_size(px(metrics.t(13.)))
                                                             .font_weight(gpui::FontWeight::BOLD)
                                                             .text_color(colors::text_primary())
                                                             .child("Glass opacity"),
@@ -1954,7 +2124,7 @@ impl SettingsModal {
                                             )
                                             .child(
                                                 div()
-                                                    .text_size(px(metrics.s(11.)))
+                                                    .text_size(px(metrics.t(11.)))
                                                     .text_color(colors::text_subtle())
                                                     .child("Higher values make floating headers, bars, and frosted overlays more solid."),
                                             ),
@@ -1976,7 +2146,7 @@ impl SettingsModal {
                                                     .items_center()
                                                     .justify_center()
                                                     .font_family(theme::FONT_MONO)
-                                                    .text_size(px(metrics.s(11.)))
+                                                    .text_size(px(metrics.t(11.)))
                                                     .font_weight(gpui::FontWeight::BOLD)
                                                     .text_color(colors::text_primary())
                                                     .child(format!("{}%", prefs.glass_opacity_pct)),
@@ -2061,14 +2231,14 @@ impl SettingsModal {
                                             .gap(px(2.))
                                             .child(
                                                 div()
-                                                    .text_size(px(metrics.s(13.)))
+                                                    .text_size(px(metrics.t(13.)))
                                                     .font_weight(gpui::FontWeight::BOLD)
                                                     .text_color(colors::text_primary())
                                                     .child("Inherit details page background from title backdrop"),
                                             )
                                             .child(
                                                 div()
-                                                    .text_size(px(metrics.s(11.)))
+                                                    .text_size(px(metrics.t(11.)))
                                                     .text_color(colors::text_subtle())
                                                     .child("Tint movie, series & album pages using colors sampled from each title's backdrop or album cover."),
                                             ),
@@ -2116,7 +2286,7 @@ impl SettingsModal {
                     .gap(px(metrics.s(8.)))
                     .child(
                         div()
-                            .text_size(px(metrics.s(12.)))
+                            .text_size(px(metrics.t(12.)))
                             .font_weight(gpui::FontWeight::BOLD)
                             .text_color(colors::text_muted())
                             .child("TYPOGRAPHY"),
@@ -2140,14 +2310,14 @@ impl SettingsModal {
                                     .gap(px(2.))
                                     .child(
                                         div()
-                                            .text_size(px(metrics.s(13.)))
+                                            .text_size(px(metrics.t(13.)))
                                             .font_weight(gpui::FontWeight::BOLD)
                                             .text_color(colors::text_primary())
                                             .child("Interface font"),
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(metrics.s(11.)))
+                                            .text_size(px(metrics.t(11.)))
                                             .text_color(colors::text_subtle())
                                             .child("Used across navigation, cards, and panels (technical metadata remains monospace)."),
                                     ),
@@ -2213,14 +2383,14 @@ impl SettingsModal {
                             .gap(px(metrics.s(2.)))
                             .child(
                                 div()
-                                    .text_size(px(metrics.s(12.)))
+                                    .text_size(px(metrics.t(12.)))
                                     .font_weight(gpui::FontWeight::BOLD)
                                     .text_color(colors::text_muted())
                                     .child("TOP BAR COLLECTIONS"),
                             )
                             .child(
                                 div()
-                                    .text_size(px(metrics.s(11.)))
+                                    .text_size(px(metrics.t(11.)))
                                     .text_color(colors::text_subtle())
                                     .child("Choose which server collections appear as tabs in the top bar (Home stays pinned)"),
                             ),
@@ -2236,7 +2406,7 @@ impl SettingsModal {
                                 .flex()
                                 .items_center()
                                 .gap(px(metrics.s(5.)))
-                                .text_size(px(metrics.s(11.)))
+                                .text_size(px(metrics.t(11.)))
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .text_color(lerp_hsla(
                                     colors::text_secondary(),
@@ -2297,7 +2467,7 @@ impl SettingsModal {
                             .bg(colors::modal_wizard())
                             .border_1()
                             .border_color(colors::border_faint())
-                            .text_size(px(metrics.s(12.)))
+                            .text_size(px(metrics.t(12.)))
                             .text_color(colors::text_muted())
                             .child("No server collections loaded yet. Connect to a Jellyfin server to manage tabs."),
                     );
@@ -2387,7 +2557,7 @@ impl SettingsModal {
                                         ))
                                         .child(
                                             div()
-                                                .text_size(px(metrics.s(13.)))
+                                                .text_size(px(metrics.t(13.)))
                                                 .font_weight(gpui::FontWeight::BOLD)
                                                 .text_color(if enabled {
                                                     colors::text_primary()
@@ -2405,7 +2575,7 @@ impl SettingsModal {
                                                 .rounded(radii::pill())
                                                 .bg(colors::pill_surface())
                                                 .font_family(theme::FONT_MONO)
-                                                .text_size(px(metrics.s(10.)))
+                                                .text_size(px(metrics.t(10.)))
                                                 .text_color(colors::text_subtle())
                                                 .child(kind_label),
                                         ),
@@ -2425,7 +2595,7 @@ impl SettingsModal {
                                                 .items_center()
                                                 .justify_center()
                                                 .font_family(theme::FONT_MONO)
-                                                .text_size(px(metrics.s(12.)))
+                                                .text_size(px(metrics.t(12.)))
                                                 .text_color(if can_up {
                                                     colors::text_primary()
                                                 } else {
@@ -2478,7 +2648,7 @@ impl SettingsModal {
                                                 .items_center()
                                                 .justify_center()
                                                 .font_family(theme::FONT_MONO)
-                                                .text_size(px(metrics.s(12.)))
+                                                .text_size(px(metrics.t(12.)))
                                                 .text_color(if can_down {
                                                     colors::text_primary()
                                                 } else {
@@ -2532,7 +2702,7 @@ impl SettingsModal {
                                                 .flex()
                                                 .items_center()
                                                 .justify_center()
-                                                .text_size(px(metrics.s(11.)))
+                                                .text_size(px(metrics.t(11.)))
                                                 .font_weight(gpui::FontWeight::BOLD)
                                                 .text_color(if enabled {
                                                     colors::emerald_light()
@@ -2613,7 +2783,7 @@ impl Render for SettingsModal {
         let prefs = st.media_prefs.clone();
         let home_prefs = st.home_prefs.normalized();
         let vp = window.viewport_size();
-        let metrics = DisplayMetrics::compute(vp.width.into(), vp.height.into(), home_prefs.ui_scale);
+        let metrics = DisplayMetrics::compute_for(vp.width.into(), vp.height.into(), &home_prefs);
         let ui_scale = metrics.scale;
         let mpv = st.mpv_settings.clone();
         let profile_label = active_session
@@ -2704,7 +2874,7 @@ impl Render for SettingsModal {
                                     .child(
                                         div()
                                             .font_family(theme::FONT_MONO)
-                                            .text_size(px(metrics.s(13.)))
+                                            .text_size(px(metrics.t(13.)))
                                             .font_weight(gpui::FontWeight::BOLD)
                                             .text_color(colors::text_primary())
                                             .child("SETTINGS & PREFERENCES"),
@@ -2718,7 +2888,7 @@ impl Render for SettingsModal {
                                                 .bg(colors::emerald_tint())
                                                 .border_1()
                                                 .border_color(colors::emerald_border())
-                                                .text_size(px(metrics.s(11.)))
+                                                .text_size(px(metrics.t(11.)))
                                                 .font_weight(gpui::FontWeight::BOLD)
                                                 .text_color(colors::emerald_light())
                                                 .child("Saved"),
@@ -2837,7 +3007,7 @@ impl Render for SettingsModal {
                                                         .gap(px(3.))
                                                         .child(
                                                             div()
-                                                                .text_size(px(13.))
+                                                                .text_size(px(crate::ui::theme::ft(13.)))
                                                                 .font_weight(gpui::FontWeight::BOLD)
                                                                 .text_color(colors::text_primary())
                                                                 .child(format!(
@@ -2849,7 +3019,7 @@ impl Render for SettingsModal {
                                                         .child(
                                                             div()
                                                                 .font_family(theme::FONT_MONO)
-                                                                .text_size(px(11.))
+                                                                .text_size(px(crate::ui::theme::ft(11.)))
                                                                 .text_color(colors::emerald_light())
                                                                 .child(sess.server_url.clone()),
                                                         ),
@@ -2866,7 +3036,7 @@ impl Render for SettingsModal {
                                                         .flex()
                                                         .items_center()
                                                         .justify_center()
-                                                        .text_size(px(12.))
+                                                        .text_size(px(crate::ui::theme::ft(12.)))
                                                         .font_weight(gpui::FontWeight::BOLD)
                                                         .text_color(colors::on_accent())
                                                         .on_hover(|hovered, window, cx| {
@@ -2912,7 +3082,7 @@ impl Render for SettingsModal {
                                                     .justify_between()
                                                     .child(
                                                         div()
-                                                            .text_size(px(12.))
+                                                            .text_size(px(crate::ui::theme::ft(12.)))
                                                             .font_weight(gpui::FontWeight::BOLD)
                                                             .text_color(colors::text_muted())
                                                             .child("SAVED SERVERS"),
@@ -2933,7 +3103,7 @@ impl Render for SettingsModal {
                                                                     .flex()
                                                                     .items_center()
                                                                     .justify_center()
-                                                                    .text_size(px(11.))
+                                                                    .text_size(px(crate::ui::theme::ft(11.)))
                                                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                                                     .text_color(lerp_hsla(
                                                                         colors::text_secondary(),
@@ -2982,7 +3152,7 @@ impl Render for SettingsModal {
                                                                     .flex()
                                                                     .items_center()
                                                                     .justify_center()
-                                                                    .text_size(px(11.))
+                                                                    .text_size(px(crate::ui::theme::ft(11.)))
                                                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                                                     .text_color(colors::text_primary())
                                                                     .on_hover(|hovered, window, cx| {
@@ -3074,7 +3244,7 @@ impl Render for SettingsModal {
                                                                     .gap(px(8.))
                                                                     .child(
                                                                         div()
-                                                                            .text_size(px(13.))
+                                                                            .text_size(px(crate::ui::theme::ft(13.)))
                                                                             .font_weight(gpui::FontWeight::SEMIBOLD)
                                                                             .text_color(colors::text_primary())
                                                                             .child(s.name.clone()),
@@ -3089,7 +3259,7 @@ impl Render for SettingsModal {
                                                                                 .border_1()
                                                                                 .border_color(colors::emerald_border())
                                                                                 .font_family(theme::FONT_MONO)
-                                                                                .text_size(px(9.))
+                                                                                .text_size(px(crate::ui::theme::ft(9.)))
                                                                                 .font_weight(gpui::FontWeight::BOLD)
                                                                                 .text_color(colors::emerald_light())
                                                                                 .child("ACTIVE"),
@@ -3099,7 +3269,7 @@ impl Render for SettingsModal {
                                                                         r.child(
                                                                             div()
                                                                                 .font_family(theme::FONT_MONO)
-                                                                                .text_size(px(11.))
+                                                                                .text_size(px(crate::ui::theme::ft(11.)))
                                                                                 .text_color(col)
                                                                                 .child(txt),
                                                                         )
@@ -3109,7 +3279,7 @@ impl Render for SettingsModal {
                                                                 col.child(
                                                                     div()
                                                                         .font_family(theme::FONT_MONO)
-                                                                        .text_size(px(11.))
+                                                                        .text_size(px(crate::ui::theme::ft(11.)))
                                                                         .text_color(colors::text_muted())
                                                                         .truncate()
                                                                         .child(ellipsis(format!("LAN   {}", l))),
@@ -3119,7 +3289,7 @@ impl Render for SettingsModal {
                                                                 col.child(
                                                                     div()
                                                                         .font_family(theme::FONT_MONO)
-                                                                        .text_size(px(11.))
+                                                                        .text_size(px(crate::ui::theme::ft(11.)))
                                                                         .text_color(colors::text_muted())
                                                                         .truncate()
                                                                         .child(ellipsis(format!("HTTPS {}", r))),
@@ -3145,7 +3315,7 @@ impl Render for SettingsModal {
                                                                         .flex()
                                                                         .items_center()
                                                                         .justify_center()
-                                                                        .text_size(px(11.))
+                                                                        .text_size(px(crate::ui::theme::ft(11.)))
                                                                         .font_weight(gpui::FontWeight::BOLD)
                                                                         .text_color(colors::on_accent())
                                                                         .on_hover(move |hovered, window, cx| {
@@ -3190,7 +3360,7 @@ impl Render for SettingsModal {
                                                                         .flex()
                                                                         .items_center()
                                                                         .justify_center()
-                                                                        .text_size(px(11.))
+                                                                        .text_size(px(crate::ui::theme::ft(11.)))
                                                                         .font_weight(gpui::FontWeight::BOLD)
                                                                         .text_color(colors::emerald_light())
                                                                         .on_hover(move |hovered, window, cx| {
@@ -3234,7 +3404,7 @@ impl Render for SettingsModal {
                                                                     .flex()
                                                                     .items_center()
                                                                     .justify_center()
-                                                                    .text_size(px(11.))
+                                                                    .text_size(px(crate::ui::theme::ft(11.)))
                                                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                                                     .text_color(lerp_hsla(
                                                                         colors::text_secondary(),
@@ -3295,20 +3465,20 @@ impl Render for SettingsModal {
                                                     .justify_between()
                                                     .child(
                                                         div()
-                                                            .text_size(px(13.))
+                                                            .text_size(px(crate::ui::theme::ft(13.)))
                                                             .font_weight(gpui::FontWeight::BOLD)
                                                             .text_color(colors::text_primary())
                                                             .child("Quick Connect / Pair Dual-URL Server"),
                                                     )
                                                     .child(
                                                         div()
-                                                            .text_size(px(11.))
+                                                            .text_size(px(crate::ui::theme::ft(11.)))
                                                             .text_color(colors::text_muted())
                                                             .child("Local prioritized • HTTPS fallback"),
                                                     ),
                                             )
                                             .when_some(self.connect_error.as_ref(), |c, err| {
-                                                c.child(div().text_size(px(12.)).text_color(colors::red_light()).child(err.clone()))
+                                                c.child(div().text_size(px(crate::ui::theme::ft(12.))).text_color(colors::red_light()).child(err.clone()))
                                             })
                                             .when(remote_plain_http, |c| {
                                                 c.child(
@@ -3319,7 +3489,7 @@ impl Render for SettingsModal {
                                                         .bg(colors::amber_tint())
                                                         .border_1()
                                                         .border_color(colors::amber_border())
-                                                        .text_size(px(11.))
+                                                        .text_size(px(crate::ui::theme::ft(11.)))
                                                         .text_color(colors::amber_light())
                                                         .child("Remote URL uses unencrypted HTTP — HTTPS (e.g. Cloudflare Tunnel) is recommended."),
                                                 )
@@ -3397,7 +3567,7 @@ impl Render for SettingsModal {
                                                             .flex()
                                                             .items_center()
                                                             .justify_center()
-                                                            .text_size(px(12.))
+                                                            .text_size(px(crate::ui::theme::ft(12.)))
                                                             .font_weight(gpui::FontWeight::EXTRA_BOLD)
                                                             .text_color(colors::on_accent())
                                                             .on_hover(|hovered, window, cx| {
@@ -3437,7 +3607,7 @@ impl Render for SettingsModal {
                                             .gap(px(10.))
                                             .child(
                                                 div()
-                                                    .text_size(px(12.))
+                                                    .text_size(px(crate::ui::theme::ft(12.)))
                                                     .font_weight(gpui::FontWeight::BOLD)
                                                     .text_color(colors::text_muted())
                                                     .child("PREFERRED AUDIO LANGUAGE"),
@@ -3474,7 +3644,7 @@ impl Render for SettingsModal {
                                             .gap(px(10.))
                                             .child(
                                                 div()
-                                                    .text_size(px(12.))
+                                                    .text_size(px(crate::ui::theme::ft(12.)))
                                                     .font_weight(gpui::FontWeight::BOLD)
                                                     .text_color(colors::text_muted())
                                                     .child("DEFAULT SUBTITLE BEHAVIOR"),
@@ -3496,7 +3666,7 @@ impl Render for SettingsModal {
                                             .gap(px(10.))
                                             .child(
                                                 div()
-                                                    .text_size(px(12.))
+                                                    .text_size(px(crate::ui::theme::ft(12.)))
                                                     .font_weight(gpui::FontWeight::BOLD)
                                                     .text_color(colors::text_muted())
                                                     .child("PREFERRED SUBTITLE LANGUAGE"),
@@ -3533,7 +3703,7 @@ impl Render for SettingsModal {
                                             .gap(px(10.))
                                             .child(
                                                 div()
-                                                    .text_size(px(12.))
+                                                    .text_size(px(crate::ui::theme::ft(12.)))
                                                     .font_weight(gpui::FontWeight::BOLD)
                                                     .text_color(colors::text_muted())
                                                     .child("INTROS"),
@@ -3548,7 +3718,7 @@ impl Render for SettingsModal {
                                             )
                                             .child(
                                                 div()
-                                                    .text_size(px(11.))
+                                                    .text_size(px(crate::ui::theme::ft(11.)))
                                                     .text_color(colors::text_muted())
                                                     .child("Uses the intro timestamps your server provides, for example from the Intro Skipper plugin. Applies to the built-in player. When you skip an intro yourself, CrustyFin asks whether to skip that show's intros automatically."),
                                             )
@@ -3562,7 +3732,7 @@ impl Render for SettingsModal {
                                                 col.child(
                                                     div()
                                                         .mt(px(6.))
-                                                        .text_size(px(12.))
+                                                        .text_size(px(crate::ui::theme::ft(12.)))
                                                         .font_weight(gpui::FontWeight::BOLD)
                                                         .text_color(colors::text_muted())
                                                         .child("SHOWS WITH THEIR OWN SETTING"),
@@ -3585,7 +3755,7 @@ impl Render for SettingsModal {
                                             .gap(px(10.))
                                             .child(
                                                 div()
-                                                    .text_size(px(12.))
+                                                    .text_size(px(crate::ui::theme::ft(12.)))
                                                     .font_weight(gpui::FontWeight::BOLD)
                                                     .text_color(colors::text_muted())
                                                     .child("NEXT EPISODE"),
@@ -3600,7 +3770,7 @@ impl Render for SettingsModal {
                                             )
                                             .child(
                                                 div()
-                                                    .text_size(px(11.))
+                                                    .text_size(px(crate::ui::theme::ft(11.)))
                                                     .text_color(colors::text_muted())
                                                     .child("Applies to the built-in player. Up next appears when the credits start (if your server has their timestamps) or near the end. Press N or the next button to skip ahead any time."),
                                             ),
@@ -3628,7 +3798,7 @@ impl Render for SettingsModal {
                                                                 .gap(px(metrics.s(2.)))
                                                                 .child(
                                                                     div()
-                                                                        .text_size(px(metrics.s(12.)))
+                                                                        .text_size(px(metrics.t(12.)))
                                                                         .font_weight(gpui::FontWeight::BOLD)
                                                                         .text_color(colors::text_muted())
                                                                         .child(format!(
@@ -3638,7 +3808,7 @@ impl Render for SettingsModal {
                                                                 )
                                                                 .child(
                                                                     div()
-                                                                        .text_size(px(metrics.s(11.)))
+                                                                        .text_size(px(metrics.t(11.)))
                                                                         .text_color(colors::text_subtle())
                                                                         .child("Drag cards to reorder or toggle visibility"),
                                                                 ),
@@ -3655,7 +3825,7 @@ impl Render for SettingsModal {
                                                                 .flex()
                                                                 .items_center()
                                                                 .gap(px(metrics.s(5.)))
-                                                                .text_size(px(metrics.s(11.)))
+                                                                .text_size(px(metrics.t(11.)))
                                                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                                                 .text_color(lerp_hsla(
                                                                     colors::text_secondary(),
@@ -3822,7 +3992,7 @@ impl Render for SettingsModal {
                                                                                 .items_center()
                                                                                 .justify_center()
                                                                                 .font_family(theme::FONT_MONO)
-                                                                                .text_size(px(metrics.s(11.)))
+                                                                                .text_size(px(metrics.t(11.)))
                                                                                 .font_weight(gpui::FontWeight::BOLD)
                                                                                 .text_color(colors::text_muted())
                                                                                 .child(format!("{}", idx + 1)),
@@ -3836,7 +4006,7 @@ impl Render for SettingsModal {
                                                                                 .gap(px(metrics.s(2.)))
                                                                                 .child(
                                                                                     div()
-                                                                                        .text_size(px(metrics.s(13.)))
+                                                                                        .text_size(px(metrics.t(13.)))
                                                                                         .font_weight(gpui::FontWeight::BOLD)
                                                                                         .text_color(if enabled {
                                                                                             colors::text_primary()
@@ -3847,7 +4017,7 @@ impl Render for SettingsModal {
                                                                                 )
                                                                                 .child(
                                                                                     div()
-                                                                                        .text_size(px(metrics.s(11.)))
+                                                                                        .text_size(px(metrics.t(11.)))
                                                                                         .text_color(colors::text_subtle())
                                                                                         .child(kind.description()),
                                                                                 ),
@@ -3876,7 +4046,7 @@ impl Render for SettingsModal {
                                                                                 .items_center()
                                                                                 .justify_center()
                                                                                 .font_family(theme::FONT_MONO)
-                                                                                .text_size(px(metrics.s(12.)))
+                                                                                .text_size(px(metrics.t(12.)))
                                                                                 .text_color(if can_up {
                                                                                     colors::text_primary()
                                                                                 } else {
@@ -3936,7 +4106,7 @@ impl Render for SettingsModal {
                                                                                 .items_center()
                                                                                 .justify_center()
                                                                                 .font_family(theme::FONT_MONO)
-                                                                                .text_size(px(metrics.s(12.)))
+                                                                                .text_size(px(metrics.t(12.)))
                                                                                 .text_color(if can_down {
                                                                                     colors::text_primary()
                                                                                 } else {
@@ -3993,7 +4163,7 @@ impl Render for SettingsModal {
                                                                                 .flex()
                                                                                 .items_center()
                                                                                 .justify_center()
-                                                                                .text_size(px(metrics.s(11.)))
+                                                                                .text_size(px(metrics.t(11.)))
                                                                                 .font_weight(gpui::FontWeight::BOLD)
                                                                                 .text_color(if enabled {
                                                                                     colors::emerald_light()
@@ -4067,7 +4237,7 @@ impl Render for SettingsModal {
                                                         .justify_between()
                                                         .child(
                                                             div()
-                                                                .text_size(px(metrics.s(12.)))
+                                                                .text_size(px(metrics.t(12.)))
                                                                 .font_weight(gpui::FontWeight::BOLD)
                                                                 .text_color(colors::text_muted())
                                                                 .child("DISPLAY RESOLUTION SCALING"),
@@ -4075,7 +4245,7 @@ impl Render for SettingsModal {
                                                         .child(
                                                             div()
                                                                 .font_family(theme::FONT_MONO)
-                                                                .text_size(px(metrics.s(11.)))
+                                                                .text_size(px(metrics.t(11.)))
                                                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                                                 .text_color(colors::emerald_light())
                                                                 .child(format!("Active: {}%", scale_pct)),
@@ -4108,6 +4278,115 @@ impl Render for SettingsModal {
                                                                 }),
                                                             )
                                                         })),
+                                                ),
+                                        )
+                                        // 2b. Independent Font Size Scaling
+                                        .child({
+                                            let cur_font = home_prefs.font_scale;
+                                            let font_pct = (cur_font.factor() * 100.0).round() as i32;
+                                            div()
+                                                .flex()
+                                                .flex_col()
+                                                .gap(px(metrics.s(10.)))
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .items_center()
+                                                        .justify_between()
+                                                        .child(
+                                                            div()
+                                                                .text_size(px(metrics.t(12.)))
+                                                                .font_weight(gpui::FontWeight::BOLD)
+                                                                .text_color(colors::text_muted())
+                                                                .child("FONT SIZE SCALING"),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .font_family(theme::FONT_MONO)
+                                                                .text_size(px(metrics.t(11.)))
+                                                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                                .text_color(colors::emerald_light())
+                                                                .child(format!("Text: {}%", font_pct)),
+                                                        ),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_size(px(metrics.t(11.)))
+                                                        .text_color(colors::text_subtle())
+                                                        .child("Scale reading & label sizes independently without enlarging cards, nav bars, or grid columns."),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .flex_wrap()
+                                                        .gap(px(metrics.s(8.)))
+                                                        .children(FontScaleMode::all().iter().copied().map(|mode| {
+                                                            let active = cur_font == mode;
+                                                            let id_s = match mode {
+                                                                FontScaleMode::Default => "st-fscale-default",
+                                                                FontScaleMode::Medium => "st-fscale-medium",
+                                                                FontScaleMode::Large => "st-fscale-large",
+                                                                FontScaleMode::ExtraLarge => "st-fscale-xl",
+                                                            };
+                                                            option_pill(
+                                                                id_s.into(),
+                                                                mode.label(),
+                                                                active,
+                                                                ui_scale,
+                                                                cx.listener(move |this, _, _, cx| {
+                                                                    this.app_state.update(cx, |s, cx| {
+                                                                        s.set_font_scale(mode, cx);
+                                                                    });
+                                                                    this.flash_saved(cx);
+                                                                }),
+                                                            )
+                                                        })),
+                                                )
+                                        })
+                                        // Hero & Details Backdrop Height Sliders
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_col()
+                                                .gap(px(metrics.s(10.)))
+                                                .child(
+                                                    div()
+                                                        .text_size(px(metrics.t(12.)))
+                                                        .font_weight(gpui::FontWeight::BOLD)
+                                                        .text_color(colors::text_muted())
+                                                        .child("HERO & BACKDROP HEIGHT"),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .p(px(metrics.s(14.)))
+                                                        .rounded(radii::control())
+                                                        .bg(colors::modal_wizard())
+                                                        .border_1()
+                                                        .border_color(colors::border_subtle())
+                                                        .flex()
+                                                        .flex_col()
+                                                        .gap(px(metrics.s(12.)))
+                                                        .child(self.render_hero_height_slider_row(
+                                                            "st-home-hero",
+                                                            "Home hero height",
+                                                            "Adjust the height of the Spotlight hero banner on Home.",
+                                                            home_prefs.home_hero_height_pct,
+                                                            ThemeSlider::HomeHeroHeight,
+                                                            self.home_hero_slider_bounds.clone(),
+                                                            &metrics,
+                                                            cx,
+                                                        ))
+                                                        .child(div().h(px(1.)).bg(colors::border_faint()))
+                                                        .child(self.render_hero_height_slider_row(
+                                                            "st-details-hero",
+                                                            "Details backdrop height",
+                                                            "Independently scale the header backdrop on Movie, Series, and Episode pages.",
+                                                            home_prefs.details_hero_height_pct,
+                                                            ThemeSlider::DetailsHeroHeight,
+                                                            self.details_hero_slider_bounds.clone(),
+                                                            &metrics,
+                                                            cx,
+                                                        )),
                                                 ),
                                         )
                                         // 3. Top Bar Collections
@@ -4176,7 +4455,7 @@ impl Render for SettingsModal {
                                             .gap(px(metrics.s(12.)))
                                             .child(
                                                 div()
-                                                    .text_size(px(metrics.s(12.)))
+                                                    .text_size(px(metrics.t(12.)))
                                                     .font_weight(gpui::FontWeight::BOLD)
                                                     .text_color(colors::text_muted())
                                                     .child("PLAYBACK PLAYER MODE"),
@@ -4218,7 +4497,7 @@ impl Render for SettingsModal {
                                             )
                                             .child(
                                                 div()
-                                                    .text_size(px(metrics.s(11.)))
+                                                    .text_size(px(metrics.t(11.)))
                                                     .text_color(colors::text_muted())
                                                     .child(if is_inbuilt_mode {
                                                         "Streams video directly inside the CrustyFin window using libmpv with integrated seek, audio, and subtitle controls."
@@ -4242,7 +4521,7 @@ impl Render for SettingsModal {
                                                                 .justify_between()
                                                                 .child(
                                                                     div()
-                                                                        .text_size(px(metrics.s(11.)))
+                                                                        .text_size(px(metrics.t(11.)))
                                                                         .font_weight(gpui::FontWeight::BOLD)
                                                                         .text_color(colors::text_muted())
                                                                         .child(format!(
@@ -4260,7 +4539,7 @@ impl Render for SettingsModal {
                                                                         .bg(colors::pill_surface())
                                                                         .border_1()
                                                                         .border_color(colors::border_subtle())
-                                                                        .text_size(px(metrics.s(10.5)))
+                                                                        .text_size(px(metrics.t(10.5)))
                                                                         .font_weight(gpui::FontWeight::SEMIBOLD)
                                                                         .text_color(colors::text_secondary())
                                                                         .on_click(cx.listener(|this, _, _, cx| {
@@ -4360,7 +4639,7 @@ impl Render for SettingsModal {
                                                                             .rounded(radii::pill())
                                                                             .bg(colors::accent())
                                                                             .hover(|s| s.bg(colors::accent_hover()))
-                                                                            .text_size(px(metrics.s(11.)))
+                                                                            .text_size(px(metrics.t(11.)))
                                                                             .font_weight(gpui::FontWeight::BOLD)
                                                                             .text_color(colors::on_accent())
                                                                             .on_click(cx.listener(|this, _, _, cx| {
@@ -4403,7 +4682,7 @@ impl Render for SettingsModal {
                                                             .gap(px(metrics.s(8.)))
                                                             .child(
                                                                 div()
-                                                                    .text_size(px(metrics.s(12.)))
+                                                                    .text_size(px(metrics.t(12.)))
                                                                     .font_weight(gpui::FontWeight::BOLD)
                                                                     .text_color(colors::text_muted())
                                                                     .child("INBUILT ENGINE (LIBMPV)"),
@@ -4424,7 +4703,7 @@ impl Render for SettingsModal {
                                                                     } else {
                                                                         colors::amber_border()
                                                                     })
-                                                                    .text_size(px(metrics.s(10.)))
+                                                                    .text_size(px(metrics.t(10.)))
                                                                     .font_weight(gpui::FontWeight::BOLD)
                                                                     .text_color(if libmpv_ready {
                                                                         colors::emerald_light()
@@ -4441,7 +4720,7 @@ impl Render for SettingsModal {
                                                                 r.child(
                                                                     div()
                                                                         .font_family(theme::FONT_MONO)
-                                                                        .text_size(px(metrics.s(11.)))
+                                                                        .text_size(px(metrics.t(11.)))
                                                                         .text_color(colors::text_primary())
                                                                         .child(ver),
                                                                 )
@@ -4473,7 +4752,7 @@ impl Render for SettingsModal {
                                                                     .flex()
                                                                     .items_center()
                                                                     .gap(px(metrics.s(6.)))
-                                                                    .text_size(px(metrics.s(11.)))
+                                                                    .text_size(px(metrics.t(11.)))
                                                                     .font_weight(gpui::FontWeight::BOLD)
                                                                     .text_color(if primary_cta {
                                                                         colors::on_accent()
@@ -4535,7 +4814,7 @@ impl Render for SettingsModal {
                                                                     .flex()
                                                                     .items_center()
                                                                     .gap(px(metrics.s(5.)))
-                                                                    .text_size(px(metrics.s(11.)))
+                                                                    .text_size(px(metrics.t(11.)))
                                                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                                                     .text_color(lerp_hsla(colors::text_secondary(), colors::text_primary(), chk_t))
                                                                     .on_hover(|hovered, window, cx| {
@@ -4567,7 +4846,7 @@ impl Render for SettingsModal {
                                             .child(
                                                 div()
                                                     .font_family(theme::FONT_MONO)
-                                                    .text_size(px(metrics.s(11.)))
+                                                    .text_size(px(metrics.t(11.)))
                                                     .text_color(colors::text_muted())
                                                     .truncate()
                                                     .child(ellipsis(ellipsize_middle(
@@ -4595,7 +4874,7 @@ impl Render for SettingsModal {
                                             }), |c, (msg, is_err)| {
                                                 c.child(
                                                     div()
-                                                        .text_size(px(metrics.s(11.)))
+                                                        .text_size(px(metrics.t(11.)))
                                                         .text_color(if is_err { colors::red_light() } else { colors::emerald_light() })
                                                         .child(msg),
                                                 )
@@ -4632,7 +4911,7 @@ impl Render for SettingsModal {
                                                             .gap(px(metrics.s(8.)))
                                                             .child(
                                                                 div()
-                                                                    .text_size(px(metrics.s(12.)))
+                                                                    .text_size(px(metrics.t(12.)))
                                                                     .font_weight(gpui::FontWeight::BOLD)
                                                                     .text_color(colors::text_muted())
                                                                     .child("MPV CLI PLAYER (EXTERNAL)"),
@@ -4667,7 +4946,7 @@ impl Render for SettingsModal {
                                                                             colors::amber_border()
                                                                         }
                                                                     })
-                                                                    .text_size(px(metrics.s(10.)))
+                                                                    .text_size(px(metrics.t(10.)))
                                                                     .font_weight(gpui::FontWeight::BOLD)
                                                                     .text_color(match mpv_status.source {
                                                                         MpvInstallSource::Managed
@@ -4687,7 +4966,7 @@ impl Render for SettingsModal {
                                                                 r.child(
                                                                     div()
                                                                         .font_family(theme::FONT_MONO)
-                                                                        .text_size(px(metrics.s(11.)))
+                                                                        .text_size(px(metrics.t(11.)))
                                                                         .text_color(colors::text_primary())
                                                                         .child(ver),
                                                                 )
@@ -4719,7 +4998,7 @@ impl Render for SettingsModal {
                                                                     .flex()
                                                                     .items_center()
                                                                     .gap(px(metrics.s(6.)))
-                                                                    .text_size(px(metrics.s(11.)))
+                                                                    .text_size(px(metrics.t(11.)))
                                                                     .font_weight(gpui::FontWeight::BOLD)
                                                                     .text_color(if primary_cta {
                                                                         colors::on_accent()
@@ -4797,7 +5076,7 @@ impl Render for SettingsModal {
                                                                     .flex()
                                                                     .items_center()
                                                                     .gap(px(metrics.s(5.)))
-                                                                    .text_size(px(metrics.s(11.)))
+                                                                    .text_size(px(metrics.t(11.)))
                                                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                                                     .text_color(lerp_hsla(
                                                                         colors::text_secondary(),
@@ -4899,7 +5178,7 @@ impl Render for SettingsModal {
                                             .child(
                                                 div()
                                                     .font_family(theme::FONT_MONO)
-                                                    .text_size(px(metrics.s(11.)))
+                                                    .text_size(px(metrics.t(11.)))
                                                     .text_color(colors::text_muted())
                                                     .truncate()
                                                     .child(ellipsis(ellipsize_middle(
@@ -4930,7 +5209,7 @@ impl Render for SettingsModal {
                                             }), |c, (msg, is_err)| {
                                                 c.child(
                                                     div()
-                                                        .text_size(px(metrics.s(11.)))
+                                                        .text_size(px(metrics.t(11.)))
                                                         .text_color(if is_err {
                                                             colors::red_light()
                                                         } else if mpv_has_update {
@@ -4973,7 +5252,7 @@ impl Render for SettingsModal {
                                                             .child(app_logo(metrics.s(22.)))
                                                             .child(
                                                                 div()
-                                                                    .text_size(px(metrics.s(12.)))
+                                                                    .text_size(px(metrics.t(12.)))
                                                                     .font_weight(gpui::FontWeight::BOLD)
                                                                     .text_color(colors::text_muted())
                                                                     .child("CRUSTYFIN APP UPDATES"),
@@ -4987,7 +5266,7 @@ impl Render for SettingsModal {
                                                                     .border_1()
                                                                     .border_color(colors::border_subtle())
                                                                     .font_family(theme::FONT_MONO)
-                                                                    .text_size(px(metrics.s(10.)))
+                                                                    .text_size(px(metrics.t(10.)))
                                                                     .font_weight(gpui::FontWeight::BOLD)
                                                                     .text_color(colors::text_primary())
                                                                     .child(concat!("v", env!("CARGO_PKG_VERSION"))),
@@ -5012,7 +5291,7 @@ impl Render for SettingsModal {
                                                                         .flex()
                                                                         .items_center()
                                                                         .gap(px(metrics.s(6.)))
-                                                                        .text_size(px(metrics.s(11.)))
+                                                                        .text_size(px(metrics.t(11.)))
                                                                         .font_weight(gpui::FontWeight::BOLD)
                                                                         .text_color(colors::on_accent())
                                                                         .on_hover(|hovered, window, cx| {
@@ -5059,7 +5338,7 @@ impl Render for SettingsModal {
                                                                     .flex()
                                                                     .items_center()
                                                                     .gap(px(metrics.s(5.)))
-                                                                    .text_size(px(metrics.s(11.)))
+                                                                    .text_size(px(metrics.t(11.)))
                                                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                                                     .text_color(lerp_hsla(
                                                                         colors::text_secondary(),
@@ -5122,7 +5401,7 @@ impl Render for SettingsModal {
                                                                     .flex()
                                                                     .items_center()
                                                                     .gap(px(metrics.s(5.)))
-                                                                    .text_size(px(metrics.s(11.)))
+                                                                    .text_size(px(metrics.t(11.)))
                                                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                                                     .text_color(colors::text_primary())
                                                                     .on_hover(|hovered, window, cx| {
@@ -5215,7 +5494,7 @@ impl Render for SettingsModal {
                                                     )
                                                 };
                                                 div()
-                                                    .text_size(px(metrics.s(11.)))
+                                                    .text_size(px(metrics.t(11.)))
                                                     .text_color(status_col)
                                                     .child(status_txt)
                                             }),
@@ -5227,7 +5506,7 @@ impl Render for SettingsModal {
                                             .gap(px(10.))
                                             .child(
                                                 div()
-                                                    .text_size(px(12.))
+                                                    .text_size(px(crate::ui::theme::ft(12.)))
                                                     .font_weight(gpui::FontWeight::BOLD)
                                                     .text_color(colors::text_muted())
                                                     .child("HARDWARE VIDEO DECODING (--hwdec)"),
@@ -5271,7 +5550,7 @@ impl Render for SettingsModal {
                                             .gap(px(10.))
                                             .child(
                                                 div()
-                                                    .text_size(px(12.))
+                                                    .text_size(px(crate::ui::theme::ft(12.)))
                                                     .font_weight(gpui::FontWeight::BOLD)
                                                     .text_color(colors::text_muted())
                                                     .child("DEMUXER RAM CACHE BUFFER"),
@@ -5335,14 +5614,14 @@ impl Render for SettingsModal {
                                                     .gap(px(3.))
                                                     .child(
                                                         div()
-                                                            .text_size(px(13.))
+                                                            .text_size(px(crate::ui::theme::ft(13.)))
                                                             .font_weight(gpui::FontWeight::BOLD)
                                                             .text_color(colors::text_primary())
                                                             .child("HDMI / Optical Bitstream Passthrough"),
                                                     )
                                                     .child(
                                                         div()
-                                                            .text_size(px(12.))
+                                                            .text_size(px(crate::ui::theme::ft(12.)))
                                                             .text_color(colors::text_muted())
                                                             .child("Pass TrueHD, Atmos, DTS-HD MA, EAC3 & AC3 directly to AVR"),
                                                     ),
@@ -5357,7 +5636,7 @@ impl Render for SettingsModal {
                                                     } else {
                                                         colors::pill_surface()
                                                     })
-                                                    .text_size(px(11.))
+                                                    .text_size(px(crate::ui::theme::ft(11.)))
                                                     .font_weight(gpui::FontWeight::BOLD)
                                                     .text_color(if mpv.audio_passthrough {
                                                         colors::emerald_light()
@@ -5475,14 +5754,14 @@ impl gpui::Render for DragHomeSectionGhost {
             .child(
                 div()
                     .font_family(theme::FONT_MONO)
-                    .text_size(px(11. * self.scale))
+                    .text_size(px(theme::ft(11. * self.scale)))
                     .font_weight(gpui::FontWeight::BOLD)
                     .text_color(colors::emerald_light())
                     .child(format!("#{}", self.index + 1)),
             )
             .child(
                 div()
-                    .text_size(px(13. * self.scale))
+                    .text_size(px(theme::ft(13. * self.scale)))
                     .font_weight(gpui::FontWeight::BOLD)
                     .text_color(colors::text_primary())
                     .child(self.kind.label()),
@@ -5497,7 +5776,7 @@ fn engine_card_path_chars(metrics: &DisplayMetrics) -> usize {
     let panel_w = metrics.s(740.).min((metrics.vw - metrics.s(48.)).max(420.));
     // Body padding (2 x 24) + card padding (2 x 16) + scrollbar and rounding slack.
     let avail = panel_w - metrics.s(48. + 32. + 24.);
-    let advance = metrics.s(11.) * 0.6;
+    let advance = metrics.t(11.) * 0.6;
     (avail / advance).floor().max(16.0) as usize
 }
 
@@ -5534,7 +5813,7 @@ fn settings_tab_btn(
         .flex()
         .items_center()
         .gap(px((7. * ui_scale).round()))
-        .text_size(px(12. * ui_scale))
+        .text_size(px(theme::ft(12. * ui_scale)))
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .text_color(if active {
             colors::on_accent()
@@ -5592,7 +5871,7 @@ fn option_pill(
         .flex()
         .items_center()
         .justify_center()
-        .text_size(px(12. * ui_scale))
+        .text_size(px(theme::ft(12. * ui_scale)))
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .text_color(if active {
             colors::on_accent()
@@ -5741,7 +6020,7 @@ fn series_intro_row(
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .text_size(px(13.))
+                .text_size(px(crate::ui::theme::ft(13.)))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .text_color(colors::text_primary())
                 .child(ellipsis(choice.series_name.clone())),
@@ -5823,14 +6102,14 @@ fn choice_card(
         ))
         .child(
             div()
-                .text_size(px(13.))
+                .text_size(px(crate::ui::theme::ft(13.)))
                 .font_weight(gpui::FontWeight::BOLD)
                 .text_color(colors::text_primary())
                 .child(title),
         )
         .child(
             div()
-                .text_size(px(11.))
+                .text_size(px(crate::ui::theme::ft(11.)))
                 .text_color(colors::text_muted())
                 .child(desc),
         )

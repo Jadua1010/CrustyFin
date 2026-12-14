@@ -13,11 +13,11 @@ use crate::backend::{
         JellyfinService, PlaybackReportMeta, PlaybackSessionReporter, effective_playback_stop_secs,
     },
     models::{
-        ColorSchemeMode, CustomThemeSpec, HomeSectionKind, InterfaceFontMode, JellyfinPublicUser,
-        JellyfinServer, JellyfinSession, LibraryView, LiveStreamInfo, LiveTvChannel, MediaItem,
-        MpvEngineSettings, MusicArtist,
-        MusicGenreItem, PlaybackEngineMode, SeasonItem, SubtitleStyleSettings, ThemePreferences,
-        UiScaleMode, UserHomePreferences, UserMediaPreferences,
+        ColorSchemeMode, CustomThemeSpec, FontScaleMode, HomeSectionKind, InterfaceFontMode,
+        JellyfinPublicUser, JellyfinServer, JellyfinSession, LibraryView, LiveStreamInfo,
+        LiveTvChannel, MediaItem, MpvEngineSettings, MusicArtist, MusicGenreItem,
+        PlaybackEngineMode, SeasonItem, SubtitleStyleSettings, ThemePreferences, UiScaleMode,
+        UserHomePreferences, UserMediaPreferences,
     },
     mpv_runner,
     normalizer::{
@@ -61,6 +61,23 @@ pub struct MusicPlayerState {
     pub last_report_at: Instant,
     pub last_report_paused: Option<bool>,
     pub last_report_secs: f64,
+}
+
+#[derive(Debug, Clone)]
+pub struct MusicDrillSnapshot {
+    pub title: String,
+    pub subtitle: Option<String>,
+    pub item: Option<MediaItem>,
+    pub items: Vec<MediaItem>,
+}
+
+#[derive(Debug, Clone)]
+pub struct NavHistoryEntry {
+    pub active_view_id: String,
+    pub details_item: Option<MediaItem>,
+    pub selected_season_id: Option<String>,
+    pub music_sub_view: MusicSubView,
+    pub music_drill: Option<MusicDrillSnapshot>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -296,9 +313,12 @@ pub struct CrustyFinState {
     pub details_more_menu_open: bool,
     pub details_show_season_posters: bool,
     pub details_season_dropdown_open: bool,
+    pub open_sort_dropdown: Option<&'static str>,
     pub details_episode_search: String,
     pub details_episodes_unwatched_only: bool,
     pub details_episode_chunk: Option<usize>,
+    pub nav_back_stack: Vec<NavHistoryEntry>,
+    pub nav_forward_stack: Vec<NavHistoryEntry>,
 
     // Home / Catalog state
     pub content_generation: u64,
@@ -417,6 +437,7 @@ impl CrustyFinState {
         let subtitle_settings = cache.get_subtitle_settings();
         let theme_prefs = cache.get_theme_preferences();
         crate::ui::theme::apply_theme_preferences(&theme_prefs, false);
+        crate::ui::theme::set_active_font_scale(home_prefs.font_scale.factor());
 
         let launch_seed = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -471,9 +492,12 @@ impl CrustyFinState {
             details_more_menu_open: false,
             details_show_season_posters: false,
             details_season_dropdown_open: false,
+            open_sort_dropdown: None,
             details_episode_search: String::new(),
             details_episodes_unwatched_only: false,
             details_episode_chunk: None,
+            nav_back_stack: Vec::new(),
+            nav_forward_stack: Vec::new(),
             content_generation: 0,
             launch_seed,
             is_loading_content: false,
@@ -1079,6 +1103,9 @@ impl CrustyFinState {
         self.selected_subtitle_stream_index = None;
         self.details_more_menu_open = false;
         self.context_menu = None;
+        self.open_sort_dropdown = None;
+        self.nav_back_stack.clear();
+        self.nav_forward_stack.clear();
         self.recent_scroll_offset = 0.0;
     }
 
@@ -1162,6 +1189,7 @@ impl CrustyFinState {
         self.home_prefs = self
             .cache
             .get_user_home_prefs(&norm_session.server_url, &norm_session.user_id);
+        crate::ui::theme::set_active_font_scale(self.home_prefs.font_scale.factor());
         self.active_view_id = "home".to_string();
         self.active_modal = None;
         self.persist_from_cache();
@@ -1826,8 +1854,158 @@ impl CrustyFinState {
         .detach();
     }
 
+    fn capture_nav_entry(&self) -> NavHistoryEntry {
+        NavHistoryEntry {
+            active_view_id: self.active_view_id.clone(),
+            details_item: self.selected_media_for_details.clone(),
+            selected_season_id: self.selected_season_id.clone(),
+            music_sub_view: self.music_sub_view,
+            music_drill: self.music_drill_title.as_ref().map(|title| MusicDrillSnapshot {
+                title: title.clone(),
+                subtitle: self.music_drill_subtitle.clone(),
+                item: self.music_drill_item.clone(),
+                items: self.music_drill_items.clone(),
+            }),
+        }
+    }
+
+    fn same_nav_location(a: &NavHistoryEntry, b: &NavHistoryEntry) -> bool {
+        a.active_view_id == b.active_view_id
+            && a.details_item.as_ref().map(|m| m.id.as_str())
+                == b.details_item.as_ref().map(|m| m.id.as_str())
+            && a.music_sub_view == b.music_sub_view
+            && a.music_drill.as_ref().map(|d| d.title.as_str())
+                == b.music_drill.as_ref().map(|d| d.title.as_str())
+    }
+
+    /// Record the current location onto the Back stack (and clear Forward) before navigating.
+    pub fn push_nav_history(&mut self) {
+        let snap = self.capture_nav_entry();
+        nav_push_entry(&mut self.nav_back_stack, &mut self.nav_forward_stack, snap);
+    }
+
+    fn ensure_active_view_loaded(&mut self, cx: &mut Context<Self>) {
+        let active_view = self.active_library_view().cloned();
+        let cat = self.active_view_category();
+        match cat {
+            ViewCategory::Movies => {
+                let multi_movies = self
+                    .library_views
+                    .iter()
+                    .filter(|v| classify_library(v) == ViewCategory::Movies)
+                    .count()
+                    > 1;
+                if let Some(view) = active_view
+                    && (multi_movies || self.movies_catalog.is_empty())
+                    && !self.library_items.contains_key(&view.id)
+                {
+                    self.load_library_view_items(view, cx);
+                }
+            }
+            ViewCategory::TvShows => {
+                let multi_shows = self
+                    .library_views
+                    .iter()
+                    .filter(|v| classify_library(v) == ViewCategory::TvShows)
+                    .count()
+                    > 1;
+                if let Some(view) = active_view
+                    && (multi_shows || self.shows_catalog.is_empty())
+                    && !self.library_items.contains_key(&view.id)
+                {
+                    self.load_library_view_items(view, cx);
+                }
+            }
+            ViewCategory::Music => {
+                if self.music_albums.is_empty()
+                    && self.music_songs.is_empty()
+                    && !self.music_loading
+                {
+                    self.load_music_catalog(cx);
+                }
+            }
+            ViewCategory::Playlists => {
+                if self.playlists_catalog.is_empty() && !self.playlists_loading {
+                    self.load_playlists_catalog(cx);
+                }
+            }
+            ViewCategory::Other => {
+                if let Some(view) = active_view
+                    && !self.library_items.contains_key(&view.id)
+                {
+                    self.load_library_view_items(view, cx);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn apply_nav_entry(&mut self, entry: NavHistoryEntry, cx: &mut Context<Self>) {
+        self.clear_hero_hover();
+        self.context_menu = None;
+        self.details_more_menu_open = false;
+        self.details_season_dropdown_open = false;
+        self.open_sort_dropdown = None;
+        self.active_view_id = entry.active_view_id;
+        self.music_sub_view = entry.music_sub_view;
+        if let Some(drill) = entry.music_drill {
+            self.music_drill_title = Some(drill.title);
+            self.music_drill_subtitle = drill.subtitle;
+            self.music_drill_item = drill.item;
+            self.music_drill_items = drill.items;
+        } else {
+            self.clear_music_drill();
+        }
+        self.ensure_active_view_loaded(cx);
+        if let Some(item) = entry.details_item {
+            self.load_details_no_history(item, entry.selected_season_id, cx);
+        } else {
+            self.selected_media_for_details = None;
+            self.details_loading = false;
+            self.details_fetch_failed = false;
+            cx.notify();
+        }
+    }
+
+    pub fn navigate_back(&mut self, cx: &mut Context<Self>) -> bool {
+        let cur = self.capture_nav_entry();
+        if let Some(prev) = nav_pop_back(&mut self.nav_back_stack, &mut self.nav_forward_stack, cur) {
+            self.apply_nav_entry(prev, cx);
+            return true;
+        }
+        if self.selected_media_for_details.is_some() {
+            let cur = self.capture_nav_entry();
+            self.nav_forward_stack.push(cur);
+            self.close_details(cx);
+            return true;
+        }
+        if self.music_drill_title.is_some() {
+            let cur = self.capture_nav_entry();
+            self.nav_forward_stack.push(cur);
+            self.clear_music_drill();
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
+    pub fn navigate_forward(&mut self, cx: &mut Context<Self>) -> bool {
+        let cur = self.capture_nav_entry();
+        if let Some(next) = nav_pop_forward(&mut self.nav_back_stack, &mut self.nav_forward_stack, cur) {
+            self.apply_nav_entry(next, cx);
+            return true;
+        }
+        false
+    }
+
     pub fn select_nav_view(&mut self, view_id: impl Into<String>, cx: &mut Context<Self>) {
         let id = view_id.into();
+        let already_there = self.active_view_id == id
+            && self.selected_media_for_details.is_none()
+            && self.music_drill_title.is_none();
+        if !already_there {
+            self.push_nav_history();
+        }
         let is_music = self.active_view_category() == ViewCategory::Music;
         self.active_view_id = id;
         if !is_music {
@@ -1837,6 +2015,7 @@ impl CrustyFinState {
         self.selected_media_for_details = None;
         self.details_more_menu_open = false;
         self.context_menu = None;
+        self.open_sort_dropdown = None;
         let active_view = self.active_library_view().cloned();
         let cat = self.active_view_category();
         match cat {
@@ -1965,12 +2144,19 @@ impl CrustyFinState {
 
     pub fn reset_home_prefs(&mut self, cx: &mut Context<Self>) {
         let keep_scale = self.home_prefs.ui_scale;
+        let keep_font = self.home_prefs.font_scale;
+        let keep_home_hero = self.home_prefs.home_hero_height_pct;
+        let keep_details_hero = self.home_prefs.details_hero_height_pct;
         let keep_hidden = self.home_prefs.hidden_nav_views.clone();
         let keep_order = self.home_prefs.nav_view_order.clone();
         self.home_prefs = UserHomePreferences::default();
         self.home_prefs.ui_scale = keep_scale;
+        self.home_prefs.font_scale = keep_font;
+        self.home_prefs.home_hero_height_pct = keep_home_hero;
+        self.home_prefs.details_hero_height_pct = keep_details_hero;
         self.home_prefs.hidden_nav_views = keep_hidden;
         self.home_prefs.nav_view_order = keep_order;
+        crate::ui::theme::set_active_font_scale(keep_font.factor());
         self.save_home_prefs();
         cx.notify();
     }
@@ -1981,8 +2167,28 @@ impl CrustyFinState {
         cx.notify();
     }
 
+    pub fn set_font_scale(&mut self, font_scale: FontScaleMode, cx: &mut Context<Self>) {
+        self.home_prefs.font_scale = font_scale;
+        crate::ui::theme::set_active_font_scale(font_scale.factor());
+        self.save_home_prefs();
+        cx.notify();
+    }
+
+    pub fn set_home_hero_height_pct(&mut self, pct: u8, cx: &mut Context<Self>) {
+        self.home_prefs.home_hero_height_pct = pct.clamp(45, 100);
+        self.save_home_prefs();
+        cx.notify();
+    }
+
+    pub fn set_details_hero_height_pct(&mut self, pct: u8, cx: &mut Context<Self>) {
+        self.home_prefs.details_hero_height_pct = pct.clamp(45, 100);
+        self.save_home_prefs();
+        cx.notify();
+    }
+
     pub fn apply_active_theme(&self) {
         crate::ui::theme::apply_theme_preferences(&self.theme_prefs, self.system_is_light);
+        crate::ui::theme::set_active_font_scale(self.home_prefs.font_scale.factor());
     }
 
     fn save_and_apply_theme(&mut self, cx: &mut Context<Self>) {
@@ -2241,11 +2447,28 @@ impl CrustyFinState {
 
     /// Like `open_details`; for a show, `season_id` picks the season shown first.
     fn open_details_on_season(&mut self, item: MediaItem, season_id: Option<String>, cx: &mut Context<Self>) {
+        let opening_same = self
+            .selected_media_for_details
+            .as_ref()
+            .is_some_and(|cur| cur.id == item.id);
+        if !opening_same {
+            self.push_nav_history();
+        }
+        self.load_details_no_history(item, season_id, cx);
+    }
+
+    fn load_details_no_history(
+        &mut self,
+        item: MediaItem,
+        season_id: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         self.clear_hero_hover();
         self.context_menu = None;
         self.details_more_menu_open = false;
         self.details_show_season_posters = false;
         self.details_season_dropdown_open = false;
+        self.open_sort_dropdown = None;
         self.details_episode_search.clear();
         self.details_episodes_unwatched_only = false;
         self.details_episode_chunk = None;
@@ -2380,6 +2603,7 @@ impl CrustyFinState {
     pub fn select_season(&mut self, series_id: String, season_id: String, cx: &mut Context<Self>) {
         self.selected_season_id = Some(season_id.clone());
         self.details_season_dropdown_open = false;
+        self.open_sort_dropdown = None;
         self.details_episode_search.clear();
         self.details_episodes_unwatched_only = false;
         self.details_episode_chunk = None;
@@ -2437,7 +2661,24 @@ impl CrustyFinState {
         self.selected_media_for_details = None;
         self.details_more_menu_open = false;
         self.details_season_dropdown_open = false;
+        self.open_sort_dropdown = None;
         self.clear_hero_hover();
+        cx.notify();
+    }
+
+    pub fn set_catalog_sort(
+        &mut self,
+        scope: &'static str,
+        sort: CatalogSortBy,
+        cx: &mut Context<Self>,
+    ) {
+        match scope {
+            "movies" => self.movies_sort = sort,
+            "shows" => self.shows_sort = sort,
+            "custom" => self.custom_sort = sort,
+            _ => {}
+        }
+        self.open_sort_dropdown = None;
         cx.notify();
     }
 
@@ -3728,13 +3969,19 @@ impl CrustyFinState {
             match spawn_res {
                 Ok(launch) => {
                     eprintln!(
-                        "[crustyfin] external player launched: id={} ipc={} ({})",
+                        "[crustyfin] external player launched: id={} monitor={} ({})",
                         launch.player_id,
-                        launch.ipc_path.is_some(),
+                        launch.monitor.is_some(),
                         launch.message
                     );
                     let initial_pos = launch.start_seconds as f64;
                     reporter.report_start(initial_pos, false);
+
+                    if let Some(notice) = launch.notice.clone() {
+                        let _ = this.update(cx, |state, cx| {
+                            state.show_toast(notice, false, cx);
+                        });
+                    }
 
                     let Some(child) = launch.child else {
                         return;
@@ -3757,13 +4004,13 @@ impl CrustyFinState {
                     });
 
                     let (tx, mut rx) = futures::channel::mpsc::unbounded::<ExtMonitorMsg>();
-                    let ipc_path = launch.ipc_path;
+                    let monitor = launch.monitor;
                     let _ = std::thread::Builder::new()
                         .name("crustyfin-ext-monitor".into())
                         .spawn(move || {
                             run_external_player_monitor(
                                 child,
-                                ipc_path,
+                                monitor,
                                 initial_pos,
                                 reporter,
                                 rec_for_thread,
@@ -3889,19 +4136,69 @@ enum ExtMonitorMsg {
     Stopped { pos_secs: f64, completed: bool },
 }
 
+#[derive(Debug, Clone)]
+struct ExternalMonitorState {
+    observed_valid_pos: bool,
+    last_pos: f64,
+    last_dur: f64,
+    last_paused: bool,
+    saw_eof: bool,
+}
+
+impl ExternalMonitorState {
+    fn new(initial_pos: f64) -> Self {
+        Self {
+            observed_valid_pos: false,
+            last_pos: initial_pos,
+            last_dur: 0.0,
+            last_paused: false,
+            saw_eof: false,
+        }
+    }
+
+    fn apply_sample(&mut self, sample: mpv_runner::ExternalMpvIpcState) {
+        if sample.stopped {
+            // Players like VLC/MPC-HC/PotPlayer remain open on Stop/EOF and reset position to 0.
+            // Preserve the last observed playback position and detect EOF near duration.
+            if self.observed_valid_pos {
+                self.last_paused = true;
+                if self.last_dur > 10.0
+                    && self.last_pos >= (self.last_dur - 15.0).max(self.last_dur * 0.95)
+                {
+                    self.saw_eof = true;
+                }
+            }
+            return;
+        }
+        if let Some(dur) = sample.duration_secs {
+            self.last_dur = dur;
+        }
+        if let Some(pos) = sample.position_secs {
+            self.last_pos = pos;
+            if pos > 0.5 || self.last_dur > 0.0 {
+                self.observed_valid_pos = true;
+            }
+        }
+        if let Some(paused) = sample.paused {
+            self.last_paused = paused;
+        }
+        if sample.eof_reached {
+            self.saw_eof = true;
+        }
+    }
+}
+
 fn run_external_player_monitor(
     mut child: std::process::Child,
-    ipc_path: Option<String>,
+    monitor: Option<mpv_runner::ExternalPlayerMonitor>,
     initial_pos: f64,
     reporter: PlaybackSessionReporter,
     ext_record: Arc<Mutex<ExternalPlaybackRecord>>,
     tx: futures::channel::mpsc::UnboundedSender<ExtMonitorMsg>,
 ) {
-    let mut observed_valid_pos = false;
-    let mut last_pos = initial_pos;
-    let mut last_dur = 0.0f64;
-    let mut last_paused = false;
-    let mut saw_eof = false;
+    let started_at = std::time::Instant::now();
+    let child_pid = child.id();
+    let mut st = ExternalMonitorState::new(initial_pos);
     let mut last_sent_at = std::time::Instant::now();
     let mut last_sent_paused: Option<bool> = None;
     let mut last_sent_pos = initial_pos;
@@ -3913,45 +4210,34 @@ fn run_external_player_monitor(
             Ok(Some(_)) | Err(_) => true,
             Ok(None) => false,
         };
-        if let Some(ref path) = ipc_path
-            && let Ok(ipc) = mpv_runner::query_mpv_ipc_state(path)
+        if let Some(ref mon) = monitor
+            && let Ok(sample) =
+                mpv_runner::poll_external_player_state(mon, child_pid, started_at.elapsed().as_secs())
         {
-                if let Some(dur) = ipc.duration_secs {
-                    last_dur = dur;
+            st.apply_sample(sample);
+            if let Ok(mut g) = ext_record.lock() {
+                g.last_pos_secs = st.last_pos;
+                g.last_paused = st.last_paused;
+                g.observed_valid_pos = st.observed_valid_pos;
+            }
+            if st.observed_valid_pos && !exited {
+                let elapsed = last_sent_at.elapsed();
+                let pause_changed =
+                    last_sent_paused.map(|p| p != st.last_paused).unwrap_or(false);
+                let seek_jumped =
+                    (st.last_pos - last_sent_pos).abs() >= 8.0 && elapsed >= Duration::from_secs(1);
+                if pause_changed || seek_jumped || elapsed >= Duration::from_secs(5) {
+                    let ev = if pause_changed {
+                        if st.last_paused { "pause" } else { "unpause" }
+                    } else {
+                        "timeupdate"
+                    };
+                    last_sent_at = std::time::Instant::now();
+                    last_sent_paused = Some(st.last_paused);
+                    last_sent_pos = st.last_pos;
+                    reporter.report_progress(st.last_pos, st.last_paused, ev);
                 }
-                if let Some(pos) = ipc.position_secs {
-                    last_pos = pos;
-                    observed_valid_pos = true;
-                }
-                if let Some(paused) = ipc.paused {
-                    last_paused = paused;
-                }
-                if ipc.eof_reached {
-                    saw_eof = true;
-                }
-                if let Ok(mut g) = ext_record.lock() {
-                    g.last_pos_secs = last_pos;
-                    g.last_paused = last_paused;
-                    g.observed_valid_pos = observed_valid_pos;
-                }
-                if observed_valid_pos && !exited {
-                    let elapsed = last_sent_at.elapsed();
-                    let pause_changed =
-                        last_sent_paused.map(|p| p != last_paused).unwrap_or(false);
-                    let seek_jumped =
-                        (last_pos - last_sent_pos).abs() >= 8.0 && elapsed >= Duration::from_secs(1);
-                    if pause_changed || seek_jumped || elapsed >= Duration::from_secs(5) {
-                        let ev = if pause_changed {
-                            if last_paused { "pause" } else { "unpause" }
-                        } else {
-                            "timeupdate"
-                        };
-                        last_sent_at = std::time::Instant::now();
-                        last_sent_paused = Some(last_paused);
-                        last_sent_pos = last_pos;
-                        reporter.report_progress(last_pos, last_paused, ev);
-                    }
-                let pos_round = last_pos.round() as i64;
+                let pos_round = st.last_pos.round() as i64;
                 if (pos_round - last_ui_secs).abs() >= 2 {
                     last_ui_secs = pos_round;
                     let _ = tx.unbounded_send(ExtMonitorMsg::Progress(pos_round));
@@ -3964,13 +4250,18 @@ fn run_external_player_monitor(
     }
 
     #[cfg(not(target_os = "windows"))]
-    if let Some(ref path) = ipc_path {
-        let _ = std::fs::remove_file(path);
+    if let Some(mpv_runner::ExternalPlayerMonitor::MpvIpc { ref ipc_path, .. }) = monitor {
+        let _ = std::fs::remove_file(ipc_path);
     }
 
-    let final_pos =
-        effective_playback_stop_secs(last_pos, last_dur, observed_valid_pos, saw_eof, initial_pos);
-    let completed = saw_eof || (last_dur > 60.0 && final_pos >= last_dur * 0.90);
+    let final_pos = effective_playback_stop_secs(
+        st.last_pos,
+        st.last_dur,
+        st.observed_valid_pos,
+        st.saw_eof,
+        initial_pos,
+    );
+    let completed = st.saw_eof || (st.last_dur > 60.0 && final_pos >= st.last_dur * 0.90);
     reporter.stop_blocking(final_pos, Duration::from_secs(4));
 
     if let Ok(mut g) = ext_record.lock() {
@@ -3981,6 +4272,56 @@ fn run_external_player_monitor(
         pos_secs: final_pos,
         completed,
     });
+}
+
+fn nav_push_entry(
+    back: &mut Vec<NavHistoryEntry>,
+    forward: &mut Vec<NavHistoryEntry>,
+    snap: NavHistoryEntry,
+) {
+    if back
+        .last()
+        .is_some_and(|last| CrustyFinState::same_nav_location(last, &snap))
+    {
+        forward.clear();
+        return;
+    }
+    back.push(snap);
+    if back.len() > 64 {
+        let excess = back.len() - 64;
+        back.drain(0..excess);
+    }
+    forward.clear();
+}
+
+fn nav_pop_back(
+    back: &mut Vec<NavHistoryEntry>,
+    forward: &mut Vec<NavHistoryEntry>,
+    cur: NavHistoryEntry,
+) -> Option<NavHistoryEntry> {
+    let prev = back.pop()?;
+    if forward
+        .last()
+        .is_none_or(|top| !CrustyFinState::same_nav_location(top, &cur))
+    {
+        forward.push(cur);
+    }
+    Some(prev)
+}
+
+fn nav_pop_forward(
+    back: &mut Vec<NavHistoryEntry>,
+    forward: &mut Vec<NavHistoryEntry>,
+    cur: NavHistoryEntry,
+) -> Option<NavHistoryEntry> {
+    let next = forward.pop()?;
+    if back
+        .last()
+        .is_none_or(|top| !CrustyFinState::same_nav_location(top, &cur))
+    {
+        back.push(cur);
+    }
+    Some(next)
 }
 
 pub fn build_hero_spotlight(
@@ -4514,5 +4855,124 @@ mod tests {
             compute_prev_music_index(4, 0, true, &shuf, MusicRepeatMode::Off),
             Some(2)
         );
+    }
+
+    #[test]
+    fn external_monitor_stopped_state_preserves_progress_and_detects_eof() {
+        // Initial Stopped before load preserves resume bookmark (initial_pos = 1800)
+        let mut st = ExternalMonitorState::new(1800.0);
+        st.apply_sample(mpv_runner::ExternalMpvIpcState {
+            stopped: true,
+            ..Default::default()
+        });
+        assert!(!st.observed_valid_pos);
+        assert_eq!(
+            effective_playback_stop_secs(st.last_pos, st.last_dur, st.observed_valid_pos, st.saw_eof, 1800.0),
+            1800.0
+        );
+
+        // Mid-playback Stopped (manual stop) does NOT zero out last_pos
+        let mut mid = ExternalMonitorState::new(0.0);
+        mid.apply_sample(mpv_runner::ExternalMpvIpcState {
+            position_secs: Some(2400.0),
+            duration_secs: Some(5400.0),
+            paused: Some(false),
+            eof_reached: false,
+            stopped: false,
+        });
+        mid.apply_sample(mpv_runner::ExternalMpvIpcState {
+            stopped: true,
+            ..Default::default()
+        });
+        assert!(mid.observed_valid_pos);
+        assert_eq!(mid.last_pos, 2400.0);
+        assert!(!mid.saw_eof);
+
+        // Near-end Stopped triggers EOF completion cleanly
+        let mut eof = ExternalMonitorState::new(0.0);
+        eof.apply_sample(mpv_runner::ExternalMpvIpcState {
+            position_secs: Some(5392.0),
+            duration_secs: Some(5400.0),
+            paused: Some(false),
+            eof_reached: false,
+            stopped: false,
+        });
+        eof.apply_sample(mpv_runner::ExternalMpvIpcState {
+            stopped: true,
+            ..Default::default()
+        });
+        assert!(eof.saw_eof);
+        assert_eq!(
+            effective_playback_stop_secs(eof.last_pos, eof.last_dur, eof.observed_valid_pos, eof.saw_eof, 0.0),
+            5400.0
+        );
+    }
+
+    #[test]
+    fn navigation_history_handles_view_details_series_back_and_forward() {
+        let ep = crate::backend::normalizer::normalize_jellyfin_item(
+            &serde_json::json!({
+                "Id": "ep-1",
+                "SeriesId": "ser-1",
+                "SeasonId": "sea-1",
+                "Type": "Episode",
+                "Name": "Pilot",
+                "SeriesName": "Show"
+            }),
+            "http://localhost",
+        );
+        let ser = crate::backend::normalizer::normalize_jellyfin_item(
+            &serde_json::json!({
+                "Id": "ser-1",
+                "Type": "Series",
+                "Name": "Show"
+            }),
+            "http://localhost",
+        );
+        let entry = |view: &str, details: Option<&MediaItem>| NavHistoryEntry {
+            active_view_id: view.to_string(),
+            details_item: details.cloned(),
+            selected_season_id: None,
+            music_sub_view: MusicSubView::Albums,
+            music_drill: None,
+        };
+
+        let mut back = Vec::new();
+        let mut forward = Vec::new();
+        let mut current = entry("home", None);
+
+        // Home -> Movies -> Episode -> Series
+        nav_push_entry(&mut back, &mut forward, current.clone());
+        current = entry("movies-lib", None);
+        nav_push_entry(&mut back, &mut forward, current.clone());
+        current = entry("movies-lib", Some(&ep));
+        nav_push_entry(&mut back, &mut forward, current.clone());
+        current = entry("movies-lib", Some(&ser));
+        assert_eq!(back.len(), 3);
+
+        // Back 3 times to Home
+        current = nav_pop_back(&mut back, &mut forward, current).unwrap();
+        assert_eq!(current.details_item.as_ref().map(|m| m.id.as_str()), Some("ep-1"));
+        current = nav_pop_back(&mut back, &mut forward, current).unwrap();
+        assert!(current.details_item.is_none());
+        assert_eq!(current.active_view_id, "movies-lib");
+        current = nav_pop_back(&mut back, &mut forward, current).unwrap();
+        assert_eq!(current.active_view_id, "home");
+        assert!(nav_pop_back(&mut back, &mut forward, current.clone()).is_none());
+
+        // Forward 3 times to Series
+        current = nav_pop_forward(&mut back, &mut forward, current).unwrap();
+        assert_eq!(current.active_view_id, "movies-lib");
+        current = nav_pop_forward(&mut back, &mut forward, current).unwrap();
+        assert_eq!(current.details_item.as_ref().map(|m| m.id.as_str()), Some("ep-1"));
+        current = nav_pop_forward(&mut back, &mut forward, current).unwrap();
+        assert_eq!(current.details_item.as_ref().map(|m| m.id.as_str()), Some("ser-1"));
+        assert!(nav_pop_forward(&mut back, &mut forward, current.clone()).is_none());
+
+        // Stepping back once then pushing a new navigation clears forward stack
+        current = nav_pop_back(&mut back, &mut forward, current).unwrap();
+        assert_eq!(forward.len(), 1);
+        nav_push_entry(&mut back, &mut forward, current);
+        assert!(forward.is_empty());
     }
 }

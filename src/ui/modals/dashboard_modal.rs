@@ -307,7 +307,7 @@ impl Render for ServerDashboardModal {
                                                             div()
                                                             .min_w(px(0.))
                                                             .truncate()
-                                                            .text_size(px(17.))
+                                                            .text_size(px(crate::ui::theme::ft(17.)))
                                                             .font_weight(gpui::FontWeight::BLACK)
                                                             .text_color(colors::text_primary())
                                                             .child(ellipsis(server_name)),
@@ -321,7 +321,7 @@ impl Render for ServerDashboardModal {
                                                             .bg(colors::emerald_tint())
                                                             .border_1()
                                                             .border_color(colors::emerald_border())
-                                                            .text_size(px(10.))
+                                                            .text_size(px(crate::ui::theme::ft(10.)))
                                                             .font_weight(gpui::FontWeight::BOLD)
                                                             .text_color(colors::emerald_light())
                                                             .child("Online"),
@@ -330,7 +330,7 @@ impl Render for ServerDashboardModal {
                                                         div()
                                                             .flex_shrink_0()
                                                             .font_family(theme::FONT_MONO)
-                                                            .text_size(px(11.))
+                                                            .text_size(px(crate::ui::theme::ft(11.)))
                                                             .text_color(colors::text_muted())
                                                             .child(format!("v{}", version)),
                                                     ),
@@ -338,7 +338,7 @@ impl Render for ServerDashboardModal {
                                             .child(
                                                 div()
                                                     .font_family(theme::FONT_MONO)
-                                                    .text_size(px(11.))
+                                                    .text_size(px(crate::ui::theme::ft(11.)))
                                                     .text_color(colors::text_subtle())
                                                     .child(format!("Refreshed at {}", self.last_refreshed)),
                                             ),
@@ -362,7 +362,7 @@ impl Render for ServerDashboardModal {
                                             .flex()
                                             .items_center()
                                             .gap(px(6.))
-                                            .text_size(px(12.))
+                                            .text_size(px(crate::ui::theme::ft(12.)))
                                             .font_weight(gpui::FontWeight::EXTRA_BOLD)
                                             .text_color(colors::on_accent())
                                             .on_click(cx.listener(|this, _, _, cx| {
@@ -463,7 +463,7 @@ impl Render for ServerDashboardModal {
                                         .bg(colors::red_tint())
                                         .border_1()
                                         .border_color(colors::red_border())
-                                        .text_size(px(12.))
+                                        .text_size(px(crate::ui::theme::ft(12.)))
                                         .text_color(colors::red_light())
                                         .child(err.clone()),
                                 )
@@ -491,7 +491,7 @@ impl ServerDashboardModal {
             return div()
                 .py(px(48.))
                 .text_center()
-                .text_size(px(13.))
+                .text_size(px(crate::ui::theme::ft(13.)))
                 .text_color(colors::text_muted())
                 .child(if self.loading {
                     "Fetching active sessions..."
@@ -567,7 +567,7 @@ impl ServerDashboardModal {
                                             .flex_col()
                                             .child(
                                                 div()
-                                                    .text_size(px(13.))
+                                                    .text_size(px(crate::ui::theme::ft(13.)))
                                                     .font_weight(gpui::FontWeight::BOLD)
                                                     .text_color(colors::text_primary())
                                                     .truncate()
@@ -576,7 +576,7 @@ impl ServerDashboardModal {
                                             .child(
                                                 div()
                                                     .font_family(theme::FONT_MONO)
-                                                    .text_size(px(10.))
+                                                    .text_size(px(crate::ui::theme::ft(10.)))
                                                     .text_color(colors::text_muted())
                                                     .truncate()
                                                     .child(ellipsis(match activity_hint {
@@ -601,7 +601,7 @@ impl ServerDashboardModal {
                                                 .border_1()
                                                 .border_color(colors::emerald_border())
                                                 .font_family(theme::FONT_MONO)
-                                                .text_size(px(9.))
+                                                .text_size(px(crate::ui::theme::ft(9.)))
                                                 .font_weight(gpui::FontWeight::BOLD)
                                                 .text_color(colors::emerald_light())
                                                 .child("THIS DEVICE"),
@@ -624,7 +624,7 @@ impl ServerDashboardModal {
                                                 } else {
                                                     colors::emerald_border()
                                                 })
-                                                .text_size(px(10.))
+                                                .text_size(px(crate::ui::theme::ft(10.)))
                                                 .font_weight(gpui::FontWeight::BOLD)
                                                 .text_color(if is_transcoding {
                                                     colors::amber_light()
@@ -650,7 +650,7 @@ impl ServerDashboardModal {
                                                     .border_1()
                                                     .border_color(colors::red_border())
                                                     .hover(|s| s.bg(colors::red()))
-                                                    .text_size(px(10.))
+                                                    .text_size(px(crate::ui::theme::ft(10.)))
                                                     .font_weight(gpui::FontWeight::BOLD)
                                                     .text_color(colors::red_light())
                                                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -690,7 +690,7 @@ impl ServerDashboardModal {
                                         .justify_between()
                                         .child(
                                             div()
-                                                .text_size(px(12.))
+                                                .text_size(px(crate::ui::theme::ft(12.)))
                                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                                 .text_color(colors::text_primary())
                                                 .truncate()
@@ -699,7 +699,7 @@ impl ServerDashboardModal {
                                         .child(
                                             div()
                                                 .font_family(theme::FONT_MONO)
-                                                .text_size(px(10.))
+                                                .text_size(px(crate::ui::theme::ft(10.)))
                                                 .text_color(colors::text_muted())
                                                 .child(format!(
                                                     "{} / {}",
@@ -769,7 +769,7 @@ impl ServerDashboardModal {
                                     .gap(px(8.))
                                     .child(
                                         div()
-                                            .text_size(px(13.))
+                                            .text_size(px(crate::ui::theme::ft(13.)))
                                             .font_weight(gpui::FontWeight::BOLD)
                                             .text_color(colors::text_primary())
                                             .child(task.name.clone()),
@@ -784,7 +784,7 @@ impl ServerDashboardModal {
                                             } else {
                                                 colors::pill_surface()
                                             })
-                                            .text_size(px(10.))
+                                            .text_size(px(crate::ui::theme::ft(10.)))
                                             .font_weight(gpui::FontWeight::BOLD)
                                             .text_color(if running {
                                                 colors::emerald_light()
@@ -801,7 +801,7 @@ impl ServerDashboardModal {
                             .when_some(task.description.as_ref(), |c, d| {
                                 c.child(
                                     div()
-                                        .text_size(px(11.))
+                                        .text_size(px(crate::ui::theme::ft(11.)))
                                         .text_color(colors::text_muted())
                                         .truncate()
                                         .child(ellipsis(d.clone())),
@@ -832,7 +832,7 @@ impl ServerDashboardModal {
                             .flex()
                             .items_center()
                             .gap(px(6.))
-                            .text_size(px(11.))
+                            .text_size(px(crate::ui::theme::ft(11.)))
                             .font_weight(gpui::FontWeight::BOLD)
                             .text_color(if running || confirming_task {
                                 colors::red_light()
@@ -892,7 +892,7 @@ impl ServerDashboardModal {
                             .gap(px(2.))
                             .child(
                                 div()
-                                    .text_size(px(13.))
+                                    .text_size(px(crate::ui::theme::ft(13.)))
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(colors::text_primary())
                                     .truncate()
@@ -903,7 +903,7 @@ impl ServerDashboardModal {
                                 |c, ov| {
                                     c.child(
                                         div()
-                                            .text_size(px(11.))
+                                            .text_size(px(crate::ui::theme::ft(11.)))
                                             .text_color(colors::text_muted())
                                             .truncate()
                                             .child(ellipsis(ov.clone())),
@@ -914,7 +914,7 @@ impl ServerDashboardModal {
                     .child(
                         div()
                             .font_family(theme::FONT_MONO)
-                            .text_size(px(11.))
+                            .text_size(px(crate::ui::theme::ft(11.)))
                             .text_color(colors::text_subtle())
                             .child(format_relative_iso(&entry.date)),
                     )
@@ -952,7 +952,7 @@ impl ServerDashboardModal {
                     .gap(px(10.))
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(px(crate::ui::theme::ft(12.)))
                             .font_weight(gpui::FontWeight::BOLD)
                             .text_color(colors::text_muted())
                             .child("LIBRARY VIRTUAL FOLDERS"),
@@ -985,7 +985,7 @@ impl ServerDashboardModal {
                                                     .child(icon(IconName::FolderTree, 14., colors::emerald_light()))
                                                     .child(
                                                         div()
-                                                            .text_size(px(13.))
+                                                            .text_size(px(crate::ui::theme::ft(13.)))
                                                             .font_weight(gpui::FontWeight::BOLD)
                                                             .text_color(colors::text_primary())
                                                             .child(vf.name.clone()),
@@ -995,7 +995,7 @@ impl ServerDashboardModal {
                                                 r.child(
                                                     div()
                                                         .font_family(theme::FONT_MONO)
-                                                        .text_size(px(10.))
+                                                        .text_size(px(crate::ui::theme::ft(10.)))
                                                         .text_color(colors::text_muted())
                                                         .child(ct.clone()),
                                                 )
@@ -1004,7 +1004,7 @@ impl ServerDashboardModal {
                                     .children(vf.locations.iter().map(|loc| {
                                         div()
                                             .font_family(theme::FONT_MONO)
-                                            .text_size(px(11.))
+                                            .text_size(px(crate::ui::theme::ft(11.)))
                                             .text_color(colors::text_secondary())
                                             .truncate()
                                             .child(ellipsis(loc.clone()))
@@ -1033,7 +1033,7 @@ fn dash_tab(
         .flex()
         .items_center()
         .gap(px(7.))
-        .text_size(px(12.))
+        .text_size(px(crate::ui::theme::ft(12.)))
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .text_color(if active { colors::on_accent() } else { colors::text_secondary() })
         .on_click(on_click)
@@ -1054,13 +1054,13 @@ fn stat_card(label: &'static str, value: &str) -> impl IntoElement {
         .child(
             div()
                 .font_family(theme::FONT_MONO)
-                .text_size(px(10.))
+                .text_size(px(crate::ui::theme::ft(10.)))
                 .text_color(colors::text_muted())
                 .child(label),
         )
         .child(
             div()
-                .text_size(px(13.))
+                .text_size(px(crate::ui::theme::ft(13.)))
                 .font_weight(gpui::FontWeight::BOLD)
                 .text_color(colors::text_primary())
                 .truncate()
