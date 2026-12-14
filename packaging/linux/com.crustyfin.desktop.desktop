@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=CrustyFin
+Comment=Native Jellyfin desktop client
+Exec=crustyfin
+Icon=crustyfin
+Terminal=false
+Categories=AudioVideo;Video;Player;
+StartupWMClass=com.crustyfin.desktop

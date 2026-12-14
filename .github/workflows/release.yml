@@ -175,7 +175,7 @@ jobs:
 
   build-linux:
     name: Linux (x86_64)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04 # oldest supported glibc, so the binary runs on older distros
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
@@ -220,11 +220,17 @@ jobs:
           chmod +x dist/linux_pkg/crustyfin
           cp LICENSE dist/linux_pkg/LICENSE
           cp packaging/macos/icon.png dist/linux_pkg/crustyfin.png
+          cp packaging/linux/com.crustyfin.desktop.desktop dist/linux_pkg/
           cat << 'EOF' > dist/linux_pkg/README.txt
           CrustyFin for Linux (x86_64)
 
           Run:
             ./crustyfin
+
+          Install (app menu + dock icon):
+            install -Dm755 crustyfin ~/.local/bin/crustyfin
+            install -Dm644 crustyfin.png ~/.local/share/icons/crustyfin.png
+            install -Dm644 com.crustyfin.desktop.desktop ~/.local/share/applications/com.crustyfin.desktop.desktop
 
           Dependencies:
             Install mpv / libmpv via your system package manager so in-app and external playback work:

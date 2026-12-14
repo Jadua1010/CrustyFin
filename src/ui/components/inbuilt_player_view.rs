@@ -4658,7 +4658,7 @@ fn open_pip_window(
         is_movable: true,
         is_resizable: true,
         is_minimizable: false,
-        app_id: Some("com.crustyfin.pip".into()),
+        app_id: Some("com.crustyfin.desktop".into()),
         ..Default::default()
     };
 
