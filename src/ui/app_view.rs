@@ -17,7 +17,7 @@ use crate::ui::components::{
     catalog_shows::render_shows_catalog,
     catalog_youtube::render_youtube_catalog,
     context_menu::{render_context_menu, render_text_input_context_menu},
-    continue_watching::render_continue_watching,
+    continue_watching::{render_continue_watching, render_next_up},
     details_page::render_details_page,
     hero_banner::{render_hero_backdrop, render_hero_banner, render_hero_foreground_sized},
     inbuilt_player_view::bounds_fraction_x,
@@ -1298,17 +1298,13 @@ impl Render for CrustyFinApp {
                                             )
                                             .into_any_element()
                                         }
-                                        HomeSectionKind::NextUpEpisodes => {
-                                            render_recently_added_feed(
-                                                "Next Up",
-                                                "rec-nextup",
-                                                &state.next_up_shows,
-                                                entity.clone(),
-                                                &self.rec_nextup_scroll,
-                                                &metrics,
-                                            )
-                                            .into_any_element()
-                                        }
+                                        HomeSectionKind::NextUpEpisodes => render_next_up(
+                                            state,
+                                            entity.clone(),
+                                            &self.rec_nextup_scroll,
+                                            &metrics,
+                                        )
+                                        .into_any_element(),
                                     };
                                     let top_pad = if hero_is_top && sec_idx == 0 {
                                         0.0

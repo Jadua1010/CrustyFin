@@ -248,6 +248,8 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: release-assets
@@ -259,21 +261,54 @@ jobs:
           sha256sum CrustyFin* > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
+      - name: Build Release Notes from CHANGELOG.md
+        run: |
+          python3 - << 'EOF'
+          import os, pathlib, re
+
+          tag = os.environ["GITHUB_REF_NAME"]
+          ver = tag.lstrip("v")
+          changelog = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
+
+          def extract_section(text: str, version: str) -> str:
+              pattern = rf"(?ms)^## \[{re.escape(version)}\][^\n]*\n(.*?)(?=^## \[|^\[|\Z)"
+              m = re.search(pattern, text)
+              if not m:
+                  return ""
+              body = m.group(1).strip()
+              return re.sub(r"(?m)^### ", "#### ", body)
+
+          parts = ["Native Jellyfin desktop client built with Rust + GPUI."]
+          versions = [ver]
+          if ver == "1.1.5":
+              versions.extend(["1.1.4", "1.1.3"])
+
+          for v in versions:
+              sec = extract_section(changelog, v)
+              if sec:
+                  parts.append(f"### What's New in v{v}\n\n{sec}")
+
+          parts.append(
+              "\n".join([
+                  "### Downloads",
+                  "- **Windows (x86_64)**: `CrustyFin-windows-x86_64.zip` *(includes bundled MPV)* or standalone `CrustyFin.exe` *(auto-installs MPV via Settings -> MPV Engine & Hardware)*",
+                  "- **macOS (Apple Silicon M-series)**: `CrustyFin-macos-arm64.dmg` or `CrustyFin-macos-arm64.app.zip` *(includes bundled MPV)*",
+                  "- **macOS (Intel)**: `CrustyFin-macos-x64.dmg` or `CrustyFin-macos-x64.app.zip` *(includes bundled MPV)*",
+                  "- **Linux (x86_64)**: `CrustyFin-linux-x86_64.tar.gz` *(requires system `mpv` / `libmpv2`)*",
+                  "",
+                  "### Notes",
+                  "- The macOS `.app` bundle uses ad-hoc signing; on first launch use Right-Click -> Open (or run `xattr -cr /Applications/CrustyFin.app`).",
+              ])
+          )
+
+          pathlib.Path("release-body.md").write_text("\n\n".join(parts) + "\n", encoding="utf-8")
+          EOF
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           generate_release_notes: true
-          body: |
-            Native Jellyfin desktop client built with Rust + GPUI.
-
-            ### Downloads
-            - **Windows (x86_64)**: `CrustyFin-windows-x86_64.zip` *(includes bundled MPV)* or standalone `CrustyFin.exe` *(auto-installs MPV via Settings -> MPV Engine & Hardware)*
-            - **macOS (Apple Silicon M-series)**: `CrustyFin-macos-arm64.dmg` or `CrustyFin-macos-arm64.app.zip` *(includes bundled MPV)*
-            - **macOS (Intel)**: `CrustyFin-macos-x64.dmg` or `CrustyFin-macos-x64.app.zip` *(includes bundled MPV)*
-            - **Linux (x86_64)**: `CrustyFin-linux-x86_64.tar.gz` *(requires system `mpv` / `libmpv2`)*
-
-            ### Notes
-            - The macOS `.app` bundle uses ad-hoc signing; on first launch use Right-Click -> Open (or run `xattr -cr /Applications/CrustyFin.app`).
+          body_path: release-body.md
           files: |
             release-assets/CrustyFin.exe
             release-assets/CrustyFin-windows-x86_64.zip

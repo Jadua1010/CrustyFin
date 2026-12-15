@@ -4,6 +4,7 @@ use gpui::{
 };
 use crate::ui::widgets::ellipsis_text::ellipsis;
 
+use crate::backend::models::MediaItem;
 use crate::ui::app_state::{ContextMenuState, CrustyFinState};
 use crate::ui::icons::{IconName, icon};
 use crate::ui::theme::{DisplayMetrics, colors, hover_glow, hover_pill_layer, lerp_f32, lerp_hsla, radii};
@@ -11,13 +12,73 @@ use crate::ui::transitions;
 use crate::ui::widgets::cover_image::cover_img;
 use crate::ui::widgets::scroll_controls::horizontal_scroll_arrows;
 
+/// Choose a 16:9 landscape thumbnail URI and fallback URI for horizontal card strips.
+///
+/// Episodes without their own `Thumb` or `Primary` still may receive `thumb_url = Some(poster_url)`
+/// (the series vertical poster) from normalization; prefer `backdrop_url` when available so
+/// landscape cards avoid cropping a vertical series poster.
+pub(crate) fn landscape_thumbnail_urls(item: &MediaItem) -> (String, String) {
+    let primary_thumb = item
+        .thumb_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|u| !u.is_empty() && (*u != item.poster_url.trim() || item.backdrop_url.trim().is_empty()));
+    let primary = primary_thumb
+        .or_else(|| {
+            let bd = item.backdrop_url.trim();
+            (!bd.is_empty()).then_some(bd)
+        })
+        .unwrap_or_else(|| item.poster_url.trim())
+        .to_string();
+    let fallback = if !item.poster_url.trim().is_empty() {
+        item.poster_url.clone()
+    } else {
+        item.backdrop_url.clone()
+    };
+    (primary, fallback)
+}
+
 pub fn render_continue_watching(
     state: &CrustyFinState,
     entity: Entity<CrustyFinState>,
     scroll_handle: &ScrollHandle,
     metrics: &DisplayMetrics,
 ) -> impl IntoElement {
-    if state.continue_watching.is_empty() {
+    render_thumbnail_feed(
+        "Continue Watching",
+        "cw",
+        &state.continue_watching,
+        entity,
+        scroll_handle,
+        metrics,
+    )
+}
+
+pub fn render_next_up(
+    state: &CrustyFinState,
+    entity: Entity<CrustyFinState>,
+    scroll_handle: &ScrollHandle,
+    metrics: &DisplayMetrics,
+) -> impl IntoElement {
+    render_thumbnail_feed(
+        "Next Up",
+        "nextup",
+        &state.next_up_shows,
+        entity,
+        scroll_handle,
+        metrics,
+    )
+}
+
+pub fn render_thumbnail_feed(
+    title: &str,
+    id_prefix: &str,
+    items: &[MediaItem],
+    entity: Entity<CrustyFinState>,
+    scroll_handle: &ScrollHandle,
+    metrics: &DisplayMetrics,
+) -> gpui::AnyElement {
+    if items.is_empty() {
         return div().into_any_element();
     }
 
@@ -36,6 +97,10 @@ pub fn render_continue_watching(
     let track_pad = metrics.s(8.0);
     let outer_pad_x = (pad_x - track_pad).max(12.0);
     let header_pad_x = pad_x - outer_pad_x;
+    let scroll_anim_key = SharedString::from(format!("{}-scroll", id_prefix));
+    let scroll_anim_wheel = scroll_anim_key.clone();
+    let prev_id = SharedString::from(format!("{}-scroll-prev", id_prefix));
+    let next_id = SharedString::from(format!("{}-scroll-next", id_prefix));
 
     div()
         .w_full()
@@ -56,12 +121,12 @@ pub fn render_continue_watching(
                         .text_size(px(metrics.section_title_px))
                         .font_weight(gpui::FontWeight::BOLD)
                         .text_color(colors::text_primary())
-                        .child("Continue Watching"),
+                        .child(title.to_string()),
                 )
                 .child(horizontal_scroll_arrows(
-                    "cw-scroll".into(),
-                    "cw-scroll-prev".into(),
-                    "cw-scroll-next".into(),
+                    scroll_anim_key,
+                    prev_id,
+                    next_id,
                     scroll_handle.clone(),
                     step,
                     arrow_sz,
@@ -72,17 +137,17 @@ pub fn render_continue_watching(
         // Horizontal 16:9 card strip (extra pt/pb/px prevents card grow & glow clipping)
         .child(
             div()
-                .id("cw-scroll-row")
+                .id(SharedString::from(format!("{}-scroll-row", id_prefix)))
                 .w_full()
                 .overflow_x_scroll()
                 .map(|mut d| {
                     d.style().restrict_scroll_to_axis = Some(true);
                     d
                 })
-                .on_scroll_wheel(|ev, _, cx| {
+                .on_scroll_wheel(move |ev, _, cx| {
                     let delta = ev.delta.pixel_delta(px(20.));
                     if !delta.x.is_zero() || ev.modifiers.shift {
-                        transitions::cancel_horizontal_scroll("cw-scroll");
+                        transitions::cancel_horizontal_scroll(scroll_anim_wheel.as_ref());
                         cx.stop_propagation();
                     }
                 })
@@ -93,7 +158,7 @@ pub fn render_continue_watching(
                 .flex()
                 .flex_row()
                 .gap(px(gap))
-                .children(state.continue_watching.iter().map(|item| {
+                .children(items.iter().map(|item| {
                     let st_open = entity.clone();
                     let st_play = entity.clone();
                     let st_fav = entity.clone();
@@ -105,18 +170,7 @@ pub fn render_continue_watching(
                     let item_watch = item.clone();
                     let item_ctx = item.clone();
 
-                    let thumb = item
-                        .thumb_url
-                        .clone()
-                        .filter(|u| !u.is_empty())
-                        .unwrap_or_else(|| {
-                            if !item.backdrop_url.is_empty() {
-                                item.backdrop_url.clone()
-                            } else {
-                                item.poster_url.clone()
-                            }
-                        });
-                    let fb_poster = item.poster_url.clone();
+                    let (thumb, fb_poster) = landscape_thumbnail_urls(item);
 
                     let pos = item.playback_position_seconds.unwrap_or(0).max(0);
                     let total_raw = item
@@ -124,12 +178,13 @@ pub fn render_continue_watching(
                         .filter(|&s| s > 0)
                         .unwrap_or_else(|| item.duration_minutes.max(0).saturating_mul(60));
                     let total = total_raw.max(1);
-                    let pct = if total_raw > 0 {
+                    let show_progress = total_raw > 0 && pos > 0;
+                    let pct = if show_progress {
                         ((pos as f32 / total as f32) * 100.0).clamp(1.0, 99.0)
                     } else {
                         0.0
                     };
-                    let rem_mins = if total_raw > 0 {
+                    let rem_mins = if show_progress {
                         ((total_raw - pos).max(0) / 60).max(1)
                     } else {
                         0
@@ -149,10 +204,12 @@ pub fn render_continue_watching(
                         item.resolution.clone()
                     };
 
-                    let card_key = format!("cw-card-{}", item.id);
-                    let fav_key = format!("cw-fav-{}", item.id);
-                    let watch_key = format!("cw-watch-{}", item.id);
-                    let play_key = format!("cw-play-{}", item.id);
+                    let card_key = format!("{}-card-{}", id_prefix, item.id);
+                    let img_id = SharedString::from(format!("{}-img-{}", id_prefix, item.id));
+                    let wrap_id = SharedString::from(format!("{}-wrap-{}", id_prefix, item.id));
+                    let fav_key = format!("{}-fav-{}", id_prefix, item.id);
+                    let watch_key = format!("{}-watch-{}", id_prefix, item.id);
+                    let play_key = format!("{}-play-{}", id_prefix, item.id);
                     let card_t = transitions::is_hover_animated(&card_key);
                     let fav_t = transitions::is_hover_animated(&fav_key);
                     let watch_t = transitions::is_hover_animated(&watch_key);
@@ -161,7 +218,7 @@ pub fn render_continue_watching(
                     let card_grow = lerp_f32(0.0, 4.0 * metrics.scale, card_t);
 
                     div()
-                        .id(SharedString::from(format!("cw-wrap-{}", item.id)))
+                        .id(wrap_id)
                         .w(px(card_w))
                         .flex_shrink_0()
                         .flex()
@@ -217,7 +274,7 @@ pub fn render_continue_watching(
                                                 .overflow_hidden()
                                                 .child(
                                                     cover_img(
-                                                        SharedString::from(format!("cw-img-{}", item.id)),
+                                                        img_id,
                                                         thumb,
                                                     )
                                                     .rounded(radii::media_card())
@@ -417,7 +474,7 @@ pub fn render_continue_watching(
                                                     )
                                                 })
                                                 // Bottom progress track & remaining minutes
-                                                .when(total_raw > 0, |d| {
+                                                .when(show_progress, |d| {
                                                     d.child(
                                                         div()
                                                             .absolute()
@@ -500,4 +557,73 @@ pub fn render_continue_watching(
                 })),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::landscape_thumbnail_urls;
+    use crate::backend::models::MediaItem;
+
+    #[test]
+    fn landscape_thumbnail_prefers_episode_thumb_and_skips_series_poster_duplicate() {
+        let mut ep = MediaItem {
+            id: "ep1".into(),
+            title: "Currahee".into(),
+            series_title: Some("Band of Brothers".into()),
+            series_id: Some("series1".into()),
+            season_id: None,
+            season_number: Some(1),
+            episode_number: Some(1),
+            album_artist: None,
+            year: 2001,
+            rating: "TV-MA".into(),
+            resolution: "1080p".into(),
+            audio_codec: String::new(),
+            duration_minutes: 70,
+            playback_position_seconds: Some(0),
+            total_duration_seconds: Some(4200),
+            overview: String::new(),
+            tagline: None,
+            original_title: None,
+            genres: vec![],
+            backdrop_url: "http://jf/Items/series1/Images/Backdrop/0?maxWidth=1920".into(),
+            poster_url: "http://jf/Items/ep1/Images/Primary?maxWidth=340".into(),
+            thumb_url: Some("http://jf/Items/ep1/Images/Primary?maxWidth=800".into()),
+            logo_url: None,
+            parent_thumb_item_id: None,
+            parent_thumb_image_tag: None,
+            is_played: Some(false),
+            is_favorite: Some(false),
+            direct_play_supported: true,
+            media_type: Some("Episode".into()),
+            stream_url: None,
+            media_sources: None,
+            media_streams: None,
+            people: None,
+            community_rating: Some(8.1),
+            official_rating: None,
+            production_locations: None,
+            date_created: None,
+            premiere_date: None,
+            album: None,
+            album_id: None,
+            artists: None,
+            child_count: None,
+        };
+
+        let (thumb, fb) = landscape_thumbnail_urls(&ep);
+        assert_eq!(thumb, "http://jf/Items/ep1/Images/Primary?maxWidth=800");
+        assert_eq!(fb, "http://jf/Items/ep1/Images/Primary?maxWidth=340");
+
+        // When episode has no still/thumb of its own, normalizer puts series Primary poster
+        // into both `poster_url` and `thumb_url` — prefer 16:9 `backdrop_url` instead.
+        ep.poster_url = "http://jf/Items/series1/Images/Primary?maxWidth=340".into();
+        ep.thumb_url = Some(ep.poster_url.clone());
+        let (thumb2, fb2) = landscape_thumbnail_urls(&ep);
+        assert_eq!(
+            thumb2,
+            "http://jf/Items/series1/Images/Backdrop/0?maxWidth=1920"
+        );
+        assert_eq!(fb2, "http://jf/Items/series1/Images/Primary?maxWidth=340");
+    }
 }

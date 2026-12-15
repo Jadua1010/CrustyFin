@@ -5,6 +5,13 @@ All notable changes to CrustyFin are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.5] - 2026-12-15
+
+### Fixed
+- **Home Next Up Thumbnail Cards**:
+  - Updated the Home **Next Up** carousel to render 16:9 landscape thumbnail cards matching **Continue Watching** (preferring episode/backdrop landscape artwork over series poster crops and displaying `Series • SxxExx` metadata).
+  - Suppressed progress bar and remaining-time overlays on unstarted cards with `0` playback position.
+
 ## [1.1.4] - 2026-12-15
 
 ### Added
@@ -91,6 +98,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - Inbuilt `libmpv` player, redesigned series layout, Picture-in-Picture mode, and UI polish.
 
+[1.1.5]: https://github.com/denindavis01/CrustyFin/compare/v1.1.4...v1.1.5
 [1.1.4]: https://github.com/denindavis01/CrustyFin/compare/v1.1.3...v1.1.4
 [1.1.3]: https://github.com/denindavis01/CrustyFin/compare/v1.1.2...v1.1.3
 [1.1.2]: https://github.com/denindavis01/CrustyFin/compare/v1.1.0...v1.1.2
