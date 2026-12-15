@@ -12,6 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Updated the Home **Next Up** carousel to render 16:9 landscape thumbnail cards matching **Continue Watching** (preferring episode/backdrop landscape artwork over series poster crops and displaying `Series • SxxExx` metadata).
   - Suppressed progress bar and remaining-time overlays on unstarted cards with `0` playback position.
 
+### Included Player Features
+- **Skip Intro & Segment Skip Buttons**: Displays contextual **Skip Intro**, **Skip Credits**, **Skip Recap**, **Skip Preview**, and **Skip Ad** buttons (`S` shortcut) inside the inbuilt player, with optional auto-skip intros and per-show overrides under **Settings → Audio & Subtitles**.
+- **Next Episode & Up Next Controls**: Provides a **Next Episode** skip-forward button (`N` shortcut) in the player controls along with an **Up Next** overlay over end credits (or the last 25 seconds) featuring **Play now**, **Cancel / Hide**, and auto-play next episode across seasons.
+
 ## [1.1.4] - 2026-12-15
 
 ### Added
