@@ -1315,6 +1315,7 @@ dependencies = [
  "cocoa 0.26.0",
  "env_logger",
  "futures",
+ "getrandom 0.3.4",
  "gpui",
  "http",
  "image",

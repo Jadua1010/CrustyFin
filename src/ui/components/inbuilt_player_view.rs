@@ -348,9 +348,6 @@ impl InbuiltPlayerView {
                     if new_seq != this.last_frame_seq
                         || pos_changed
                         || prompt_changed
-                        || !snap.file_loaded
-                        || snap.paused
-                        || snap.buffering
                         || ticks.is_multiple_of(5)
                     {
                         cx.notify();
@@ -4149,11 +4146,7 @@ impl InbuiltPipView {
                         return;
                     }
 
-                    if new_seq != this.last_frame_seq
-                        || pos_changed
-                        || snap.paused
-                        || ticks.is_multiple_of(6)
-                    {
+                    if new_seq != this.last_frame_seq || pos_changed || ticks.is_multiple_of(6) {
                         cx.notify();
                     }
                 });
@@ -4735,12 +4728,9 @@ fn pip_bottom_right_origin(
     let inset_left = ext_rect.0 - win_rect.0;
     let inset_top = ext_rect.1 - win_rect.1;
 
-    let max_ext_x = (wr - ext_w - margin_px).max(wl);
-    let max_ext_y = (wb - ext_h - margin_px).max(wt);
-    let min_ext_x = (wl + margin_px).min(max_ext_x);
-    let min_ext_y = (wt + margin_px).min(max_ext_y);
-    let target_ext_x = max_ext_x.max(min_ext_x);
-    let target_ext_y = max_ext_y.max(min_ext_y);
+    // Bottom-right inside the work area; never past its top-left on tiny screens.
+    let target_ext_x = (wr - ext_w - margin_px).max(wl);
+    let target_ext_y = (wb - ext_h - margin_px).max(wt);
 
     (target_ext_x - inset_left, target_ext_y - inset_top)
 }

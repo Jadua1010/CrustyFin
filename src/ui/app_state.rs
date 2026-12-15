@@ -13,8 +13,8 @@ use crate::backend::{
         JellyfinService, PlaybackReportMeta, PlaybackSessionReporter, effective_playback_stop_secs,
     },
     models::{
-        ColorSchemeMode, CustomThemeSpec, FontScaleMode, HomeSectionKind, InterfaceFontMode,
-        JellyfinPublicUser, JellyfinServer, JellyfinSession, LibraryView, LiveStreamInfo,
+        ColorSchemeMode, CustomThemeSpec, FontScaleMode, HERO_HEIGHT_PCT_MAX, HERO_HEIGHT_PCT_MIN,
+        HomeSectionKind, InterfaceFontMode, JellyfinPublicUser, JellyfinServer, JellyfinSession, LibraryView, LiveStreamInfo,
         LiveTvChannel, MediaItem, MpvEngineSettings, MusicArtist, MusicGenreItem,
         PlaybackEngineMode, SeasonItem, SubtitleStyleSettings, ThemePreferences, UiScaleMode,
         UserHomePreferences, UserMediaPreferences,
@@ -106,17 +106,6 @@ impl CatalogSortBy {
             Self::YearDesc => "Release Year (New)",
             Self::YearAsc => "Release Year (Old)",
             Self::DurationDesc => "Longest Duration",
-        }
-    }
-
-    pub fn next(self) -> Self {
-        match self {
-            Self::TitleAsc => Self::TitleDesc,
-            Self::TitleDesc => Self::RatingDesc,
-            Self::RatingDesc => Self::YearDesc,
-            Self::YearDesc => Self::YearAsc,
-            Self::YearAsc => Self::DurationDesc,
-            Self::DurationDesc => Self::TitleAsc,
         }
     }
 
@@ -1884,33 +1873,25 @@ impl CrustyFinState {
         nav_push_entry(&mut self.nav_back_stack, &mut self.nav_forward_stack, snap);
     }
 
+    /// Starts loading the active view's content if it isn't loaded yet (or, for Live TV, is stale).
     fn ensure_active_view_loaded(&mut self, cx: &mut Context<Self>) {
         let active_view = self.active_library_view().cloned();
         let cat = self.active_view_category();
         match cat {
-            ViewCategory::Movies => {
-                let multi_movies = self
+            ViewCategory::Movies | ViewCategory::TvShows => {
+                let catalog_empty = if cat == ViewCategory::Movies {
+                    self.movies_catalog.is_empty()
+                } else {
+                    self.shows_catalog.is_empty()
+                };
+                let multi_libraries = self
                     .library_views
                     .iter()
-                    .filter(|v| classify_library(v) == ViewCategory::Movies)
+                    .filter(|v| classify_library(v) == cat)
                     .count()
                     > 1;
                 if let Some(view) = active_view
-                    && (multi_movies || self.movies_catalog.is_empty())
-                    && !self.library_items.contains_key(&view.id)
-                {
-                    self.load_library_view_items(view, cx);
-                }
-            }
-            ViewCategory::TvShows => {
-                let multi_shows = self
-                    .library_views
-                    .iter()
-                    .filter(|v| classify_library(v) == ViewCategory::TvShows)
-                    .count()
-                    > 1;
-                if let Some(view) = active_view
-                    && (multi_shows || self.shows_catalog.is_empty())
+                    && (multi_libraries || catalog_empty)
                     && !self.library_items.contains_key(&view.id)
                 {
                     self.load_library_view_items(view, cx);
@@ -1927,6 +1908,15 @@ impl CrustyFinState {
             ViewCategory::Playlists => {
                 if self.playlists_catalog.is_empty() && !self.playlists_loading {
                     self.load_playlists_catalog(cx);
+                }
+            }
+            ViewCategory::LiveTv => {
+                // What's on changes all the time, so refresh the guide when it's a minute old.
+                let stale = self
+                    .live_tv_loaded_at
+                    .is_none_or(|t| t.elapsed() > Duration::from_secs(60));
+                if stale && !self.live_tv_loading {
+                    self.load_live_tv(cx);
                 }
             }
             ViewCategory::Other => {
@@ -2016,76 +2006,25 @@ impl CrustyFinState {
         self.details_more_menu_open = false;
         self.context_menu = None;
         self.open_sort_dropdown = None;
-        let active_view = self.active_library_view().cloned();
-        let cat = self.active_view_category();
-        match cat {
+        // A fresh visit starts each catalog from the top with no genre filter.
+        match self.active_view_category() {
             ViewCategory::Movies => {
                 self.movies_visible_limit = 80;
                 self.movies_genre = None;
-                let multi_movies = self
-                    .library_views
-                    .iter()
-                    .filter(|v| classify_library(v) == ViewCategory::Movies)
-                    .count()
-                    > 1;
-                if let Some(view) = active_view
-                    && (multi_movies || self.movies_catalog.is_empty())
-                    && !self.library_items.contains_key(&view.id)
-                {
-                    self.load_library_view_items(view, cx);
-                }
             }
             ViewCategory::TvShows => {
                 self.shows_visible_limit = 80;
                 self.shows_genre = None;
-                let multi_shows = self
-                    .library_views
-                    .iter()
-                    .filter(|v| classify_library(v) == ViewCategory::TvShows)
-                    .count()
-                    > 1;
-                if let Some(view) = active_view
-                    && (multi_shows || self.shows_catalog.is_empty())
-                    && !self.library_items.contains_key(&view.id)
-                {
-                    self.load_library_view_items(view, cx);
-                }
             }
-            ViewCategory::Music => {
-                self.clear_music_drill();
-                if self.music_albums.is_empty()
-                    && self.music_songs.is_empty()
-                    && !self.music_loading
-                {
-                    self.load_music_catalog(cx);
-                }
-            }
-            ViewCategory::Playlists => {
-                if self.playlists_catalog.is_empty() && !self.playlists_loading {
-                    self.load_playlists_catalog(cx);
-                }
-            }
-            ViewCategory::LiveTv => {
-                // What's on changes all the time, so refresh the guide when it's a minute old.
-                let stale = self
-                    .live_tv_loaded_at
-                    .is_none_or(|t| t.elapsed() > Duration::from_secs(60));
-                if stale && !self.live_tv_loading {
-                    self.load_live_tv(cx);
-                }
-            }
+            ViewCategory::Music => self.clear_music_drill(),
             ViewCategory::Other => {
                 self.custom_visible_limit = 80;
                 self.custom_genre = None;
                 self.custom_filter = CatalogFilterMode::All;
-                if let Some(view) = active_view
-                    && !self.library_items.contains_key(&view.id)
-                {
-                    self.load_library_view_items(view, cx);
-                }
             }
             _ => {}
         }
+        self.ensure_active_view_loaded(cx);
         cx.notify();
     }
 
@@ -2175,13 +2114,13 @@ impl CrustyFinState {
     }
 
     pub fn set_home_hero_height_pct(&mut self, pct: u8, cx: &mut Context<Self>) {
-        self.home_prefs.home_hero_height_pct = pct.clamp(45, 100);
+        self.home_prefs.home_hero_height_pct = pct.clamp(HERO_HEIGHT_PCT_MIN, HERO_HEIGHT_PCT_MAX);
         self.save_home_prefs();
         cx.notify();
     }
 
     pub fn set_details_hero_height_pct(&mut self, pct: u8, cx: &mut Context<Self>) {
-        self.home_prefs.details_hero_height_pct = pct.clamp(45, 100);
+        self.home_prefs.details_hero_height_pct = pct.clamp(HERO_HEIGHT_PCT_MIN, HERO_HEIGHT_PCT_MAX);
         self.save_home_prefs();
         cx.notify();
     }

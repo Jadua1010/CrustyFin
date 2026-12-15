@@ -5,16 +5,28 @@ All notable changes to CrustyFin are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+- **Escape** closes a details page or music drill-down but no longer moves between top-level tabs. Mouse Back/Forward, `Alt+Left` / `Alt+Right` and `Backspace` still walk the full history.
+- Removed the **View Series** pill from episode details pages; the clickable show name and the **Go to Series** context-menu action remain.
+- The inbuilt player's software renderer (always used on macOS and Linux) renders at up to 1080p again and hands each frame over without copying it. The Windows GPU path still renders at up to 4K.
+- Going Back to **Live TV** refreshes the guide when it is more than a minute old.
+- External players: VLC's HTTP password now comes from the OS random number generator, VLC / MPC-HC polling uses `reqwest` (no proxy, short timeouts), and Linux MPRIS polling reuses one D-Bus connection per playback.
+
+### Fixed
+- The inbuilt player and Picture-in-Picture no longer redraw 20 times a second while paused, buffering or opening a stream.
+- The archive, music and episode search boxes follow **Font Size Scaling** immediately instead of after a restart.
+
+### Removed
+- Unused custom-player branches for `.app` bundles and bare command names (Settings only accepts executable files).
+
 ## [1.1.5] - 2026-12-15
 
 ### Fixed
 - **Home Next Up Thumbnail Cards**:
   - Updated the Home **Next Up** carousel to render 16:9 landscape thumbnail cards matching **Continue Watching** (preferring episode/backdrop landscape artwork over series poster crops and displaying `Series • SxxExx` metadata).
   - Suppressed progress bar and remaining-time overlays on unstarted cards with `0` playback position.
-
-### Included Player Features
-- **Skip Intro & Segment Skip Buttons**: Displays contextual **Skip Intro**, **Skip Credits**, **Skip Recap**, **Skip Preview**, and **Skip Ad** buttons (`S` shortcut) inside the inbuilt player, with optional auto-skip intros and per-show overrides under **Settings → Audio & Subtitles**.
-- **Next Episode & Up Next Controls**: Provides a **Next Episode** skip-forward button (`N` shortcut) in the player controls along with an **Up Next** overlay over end credits (or the last 25 seconds) featuring **Play now**, **Cancel / Hide**, and auto-play next episode across seasons.
 
 ## [1.1.4] - 2026-12-15
 
@@ -102,6 +114,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - Inbuilt `libmpv` player, redesigned series layout, Picture-in-Picture mode, and UI polish.
 
+[Unreleased]: https://github.com/denindavis01/CrustyFin/compare/v1.1.5...HEAD
 [1.1.5]: https://github.com/denindavis01/CrustyFin/compare/v1.1.4...v1.1.5
 [1.1.4]: https://github.com/denindavis01/CrustyFin/compare/v1.1.3...v1.1.4
 [1.1.3]: https://github.com/denindavis01/CrustyFin/compare/v1.1.2...v1.1.3

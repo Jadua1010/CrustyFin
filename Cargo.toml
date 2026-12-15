@@ -25,6 +25,9 @@ raw-window-handle = "0.6"
 urlencoding = "2.1"
 url = "2.5"
 sha2 = "0.10"
+base64 = "0.22"
+# Already in the tree through gpui's rand 0.9; OS randomness for per-launch player secrets.
+getrandom = "0.3"
 image = { version = "0.25", default-features = false }
 smallvec = "1"
 libloading = "0.8"
@@ -37,7 +40,6 @@ cocoa = "=0.26.0"
 objc = "0.2"
 
 [target.'cfg(target_os = "windows")'.dependencies]
-base64 = "0.22"
 windows = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Graphics_Direct3D",

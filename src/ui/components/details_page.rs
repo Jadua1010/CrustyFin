@@ -220,7 +220,6 @@ pub fn render_details_page(
     let st_play = entity.clone();
     let st_watch = entity.clone();
     let st_fav = entity.clone();
-    let st_go_series = entity.clone();
     let st_info = entity.clone();
     let st_refresh = entity.clone();
     // Metadata/image editing needs an administrator (the server answers 403 otherwise).
@@ -672,68 +671,6 @@ pub fn render_details_page(
                                         });
                                     },
                                 ))
-                                // Explicit View Series pill on Episode details pages
-                                .when(
-                                    is_episode
-                                        && item.series_id.as_deref().is_some_and(|s| !s.is_empty()),
-                                    |row| {
-                                        let series_btn_t =
-                                            transitions::is_hover_animated("details-series-btn");
-                                        let ep_item = item.clone();
-                                        let st_sbtn = st_go_series.clone();
-                                        row.child(
-                                            div()
-                                                .id("details-series-btn")
-                                                .cursor(CursorStyle::PointingHand)
-                                                .relative()
-                                                .h(px(circle_sz))
-                                                .px(px(metrics.s(15.)))
-                                                .flex()
-                                                .items_center()
-                                                .gap(px(metrics.s(7.)))
-                                                .text_size(px(metrics.t(13.)))
-                                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                                .text_color(colors::white())
-                                                .on_hover(|hovered, window, cx| {
-                                                    transitions::set_target(
-                                                        "details-series-btn",
-                                                        if *hovered { 1.0 } else { 0.0 },
-                                                        165,
-                                                        window,
-                                                        cx,
-                                                    );
-                                                })
-                                                .on_click(move |_, _, cx| {
-                                                    st_sbtn.update(cx, |s, cx| {
-                                                        s.open_series_of(&ep_item, cx);
-                                                    });
-                                                })
-                                                .child(hover_pill_layer(
-                                                    series_btn_t,
-                                                    1.5 * ui_scale,
-                                                    radii::pill(),
-                                                    lerp_hsla(
-                                                        gpui::rgba(0xFFFFFF12).into(),
-                                                        gpui::rgba(0xFFFFFF24).into(),
-                                                        series_btn_t,
-                                                    ),
-                                                    lerp_hsla(
-                                                        colors::border_medium(),
-                                                        colors::accent(),
-                                                        series_btn_t,
-                                                    ),
-                                                    colors::hover_glow(),
-                                                    0.35,
-                                                ))
-                                                .child(icon(
-                                                    IconName::Tv,
-                                                    metrics.s(15.),
-                                                    colors::white(),
-                                                ))
-                                                .child("View Series"),
-                                        )
-                                    },
-                                )
                                 // Media Info circle (only for playable video items like movies/episodes, not shows)
                                 .when(show_media_info, |row| {
                                     row.child(circle_action_btn(

@@ -1,5 +1,6 @@
 use anyhow::{Context, Result, bail};
 use reqwest::header::{ACCEPT, HeaderMap, HeaderValue, USER_AGENT};
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -1158,168 +1159,59 @@ fn reserve_loopback_ephemeral_port() -> std::io::Result<u16> {
     Ok(listener.local_addr()?.port())
 }
 
-fn generate_ephemeral_secret() -> String {
-    use sha2::{Digest, Sha256};
-    static SECRET_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let seq = SECRET_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let mut stack_marker: u64 = seq;
-    let ptr_bits = (&mut stack_marker as *mut u64) as usize as u64;
-    let mut hasher = Sha256::new();
-    hasher.update(nanos.to_le_bytes());
-    hasher.update(std::process::id().to_le_bytes());
-    hasher.update(seq.to_le_bytes());
-    hasher.update(ptr_bits.to_le_bytes());
-    let digest = hasher.finalize();
-    let mut out = String::with_capacity(32);
-    for b in &digest[..16] {
-        use std::fmt::Write as _;
-        let _ = write!(out, "{:02x}", b);
-    }
-    out
+/// 128-bit random hex secret from the OS RNG, used as VLC's per-launch HTTP password.
+fn generate_ephemeral_secret() -> std::io::Result<String> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).map_err(|e| std::io::Error::other(e.to_string()))?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-fn encode_base64(input: &[u8]) -> String {
-    const TABLE: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
-    for chunk in input.chunks(3) {
-        let b0 = chunk[0];
-        let b1 = *chunk.get(1).unwrap_or(&0);
-        let b2 = *chunk.get(2).unwrap_or(&0);
-        out.push(TABLE[(b0 >> 2) as usize] as char);
-        out.push(TABLE[(((b0 & 0x03) << 4) | (b1 >> 4)) as usize] as char);
-        out.push(if chunk.len() > 1 {
-            TABLE[(((b1 & 0x0F) << 2) | (b2 >> 6)) as usize] as char
-        } else {
-            '='
-        });
-        out.push(if chunk.len() > 2 {
-            TABLE[(b2 & 0x3F) as usize] as char
-        } else {
-            '='
-        });
-    }
-    out
+/// Client for media players' local HTTP interfaces: no proxy, short timeouts, no pooled
+/// connections (each player instance gets its own port and may restart at any time).
+fn loopback_http_client() -> &'static reqwest::Client {
+    static CLIENT: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(|| {
+        reqwest::Client::builder()
+            .no_proxy()
+            .connect_timeout(std::time::Duration::from_millis(250))
+            .timeout(std::time::Duration::from_millis(600))
+            .pool_max_idle_per_host(0)
+            .build()
+            .unwrap_or_default()
+    });
+    &CLIENT
 }
 
-fn decode_chunked_body(raw: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(raw.len());
-    let mut pos = 0usize;
-    while pos < raw.len() {
-        let rem = &raw[pos..];
-        let Some(rel_end) = rem.iter().position(|&b| b == b'\n') else {
-            break;
-        };
-        let line = std::str::from_utf8(&rem[..rel_end])
-            .unwrap_or("")
-            .trim_end_matches('\r');
-        let hex_part = line.split(';').next().unwrap_or("").trim();
-        let Ok(chunk_len) = usize::from_str_radix(hex_part, 16) else {
-            return raw.to_vec();
-        };
-        pos += rel_end + 1;
-        if chunk_len == 0 {
-            break;
-        }
-        let end = pos.saturating_add(chunk_len).min(raw.len());
-        out.extend_from_slice(&raw[pos..end]);
-        pos = end;
-        if raw.get(pos..pos + 2) == Some(b"\r\n") {
-            pos += 2;
-        } else if raw.get(pos) == Some(&b'\n') {
-            pos += 1;
-        }
-    }
-    out
-}
-
-fn parse_http_loopback_response(raw: &[u8]) -> std::io::Result<String> {
-    let (hdr_end, sep_len) = if let Some(i) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
-        (i, 4)
-    } else if let Some(i) = raw.windows(2).position(|w| w == b"\n\n") {
-        (i, 2)
-    } else {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "Malformed HTTP loopback response",
-        ));
-    };
-    let hdr_str = String::from_utf8_lossy(&raw[..hdr_end]);
-    let status_code = hdr_str
-        .lines()
-        .next()
-        .and_then(|l| l.split_whitespace().nth(1))
-        .and_then(|s| s.parse::<u16>().ok())
-        .unwrap_or(0);
-    if status_code != 200 {
-        return Err(std::io::Error::other(format!(
-            "Loopback player HTTP status {}",
-            status_code
-        )));
-    }
-    let body = &raw[hdr_end + sep_len..];
-    let is_chunked = hdr_str
-        .to_ascii_lowercase()
-        .contains("transfer-encoding: chunked");
-    let decoded = if is_chunked {
-        decode_chunked_body(body)
-    } else {
-        body.to_vec()
-    };
-    Ok(String::from_utf8_lossy(&decoded).into_owned())
-}
-
+/// GETs `path` from a player's HTTP interface on 127.0.0.1 and returns the body (capped at
+/// 512 KiB). Blocks on the shared Tokio runtime, so call it from a plain thread such as the
+/// external-player monitor, never from async code.
 fn http_get_loopback(
     port: u16,
     path: &str,
     basic_auth_password: Option<&str>,
 ) -> std::io::Result<String> {
-    use std::io::Write;
-    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
-    let mut stream =
-        std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(250))?;
-    let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(350)));
-    let _ = stream.set_write_timeout(Some(std::time::Duration::from_millis(250)));
-
-    let mut req = format!(
-        "GET {} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n",
-        path, port
-    );
-    if let Some(pw) = basic_auth_password {
-        let token = encode_base64(format!(":{}", pw).as_bytes());
-        req.push_str(&format!("Authorization: Basic {}\r\n", token));
-    }
-    req.push_str("\r\n");
-    stream.write_all(req.as_bytes())?;
-
-    let mut raw = Vec::with_capacity(4096);
-    let mut buf = [0u8; 4096];
     const MAX_RESP_BYTES: usize = 512 * 1024;
-    loop {
-        match stream.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => {
-                let take = n.min(MAX_RESP_BYTES.saturating_sub(raw.len()));
-                raw.extend_from_slice(&buf[..take]);
-                if raw.len() >= MAX_RESP_BYTES {
-                    break;
-                }
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock
-                || e.kind() == std::io::ErrorKind::TimedOut =>
-            {
-                if !raw.is_empty() {
-                    break;
-                }
-                return Err(e);
-            }
-            Err(e) => return Err(e),
-        }
+    let mut req = loopback_http_client().get(format!("http://127.0.0.1:{port}{path}"));
+    if let Some(pw) = basic_auth_password {
+        req = req.basic_auth("", Some(pw));
     }
-    parse_http_loopback_response(&raw)
+    crate::tokio_rt::runtime().block_on(async move {
+        let mut resp = req.send().await.map_err(std::io::Error::other)?;
+        if resp.status() != reqwest::StatusCode::OK {
+            return Err(std::io::Error::other(format!(
+                "Loopback player HTTP status {}",
+                resp.status()
+            )));
+        }
+        let mut body = Vec::new();
+        while let Some(chunk) = resp.chunk().await.map_err(std::io::Error::other)? {
+            let take = chunk.len().min(MAX_RESP_BYTES - body.len());
+            body.extend_from_slice(&chunk[..take]);
+            if body.len() >= MAX_RESP_BYTES {
+                break;
+            }
+        }
+        Ok(String::from_utf8_lossy(&body).into_owned())
+    })
 }
 
 pub fn parse_vlc_status_json(body: &str) -> Option<ExternalMpvIpcState> {
@@ -1554,13 +1446,58 @@ pub fn map_mpris_properties(
 
 #[cfg(target_os = "linux")]
 fn query_mpris_state(child_pid: u32, player_hint: &str) -> std::io::Result<ExternalMpvIpcState> {
-    use std::collections::HashMap;
-    use zbus::blocking::{Connection, Proxy};
-    use zbus::zvariant::OwnedValue;
+    use std::cell::RefCell;
+    use zbus::blocking::Connection;
 
-    let conn = Connection::session().map_err(|e| std::io::Error::other(e.to_string()))?;
+    /// Session bus connection plus the bus name matched for a player PID.
+    struct MprisCache {
+        conn: Connection,
+        service: Option<(u32, String)>,
+    }
+    // Each external player gets its own monitor thread, so a thread-local keeps the connection
+    // and bus name for the whole playback instead of reconnecting and re-scanning every bus name
+    // on each poll.
+    thread_local! {
+        static CACHE: RefCell<Option<MprisCache>> = const { RefCell::new(None) };
+    }
+
+    let result = CACHE.with_borrow_mut(|slot| {
+        if slot.is_none() {
+            let conn = Connection::session().map_err(|e| std::io::Error::other(e.to_string()))?;
+            *slot = Some(MprisCache {
+                conn,
+                service: None,
+            });
+        }
+        let cache = slot.as_mut().expect("MPRIS cache was just filled");
+        let service = match &cache.service {
+            Some((pid, name)) if *pid == child_pid => name.clone(),
+            _ => {
+                let name = find_mpris_service(&cache.conn, child_pid, player_hint)?;
+                cache.service = Some((child_pid, name.clone()));
+                name
+            }
+        };
+        read_mpris_player_state(&cache.conn, &service)
+    });
+    if result.is_err() {
+        // The player may have exited or re-registered its name; start over on the next poll.
+        CACHE.with_borrow_mut(|slot| *slot = None);
+    }
+    result
+}
+
+/// Finds the MPRIS2 bus name owned by `child_pid`, falling back to a name containing `player_hint`.
+#[cfg(target_os = "linux")]
+fn find_mpris_service(
+    conn: &zbus::blocking::Connection,
+    child_pid: u32,
+    player_hint: &str,
+) -> std::io::Result<String> {
+    use zbus::blocking::Proxy;
+
     let dbus_proxy = Proxy::new(
-        &conn,
+        conn,
         "org.freedesktop.DBus",
         "/org/freedesktop/DBus",
         "org.freedesktop.DBus",
@@ -1591,15 +1528,28 @@ fn query_mpris_state(child_pid: u32, player_hint: &str) -> std::io::Result<Exter
             .find(|n| n.to_ascii_lowercase().contains(&hint_l));
     }
 
-    let service = chosen.ok_or_else(|| {
+    chosen.ok_or_else(|| {
         std::io::Error::new(
             std::io::ErrorKind::NotFound,
             "No matching MPRIS2 media player bus name",
         )
-    })?;
+    })
+}
+
+/// Reads playback status, position and length from an MPRIS2 player. The proxy is built fresh
+/// each time because MPRIS players don't signal `Position` changes, so a cached value goes stale.
+#[cfg(target_os = "linux")]
+fn read_mpris_player_state(
+    conn: &zbus::blocking::Connection,
+    service: &str,
+) -> std::io::Result<ExternalMpvIpcState> {
+    use std::collections::HashMap;
+    use zbus::blocking::Proxy;
+    use zbus::zvariant::OwnedValue;
+
     let player_proxy = Proxy::new(
-        &conn,
-        service.as_str(),
+        conn,
+        service,
         "/org/mpris/MediaPlayer2",
         "org.mpris.MediaPlayer2.Player",
     )
@@ -1763,20 +1713,16 @@ fn read_mpc_hc_web_config(exe_path: &str) -> MpcHcWebConfig {
     }
     #[cfg(target_os = "windows")]
     {
-        for subkey in [
-            r"Software\MPC-HC\MPC-HC\Settings",
-            r"Software\MPC-BE\Settings",
-        ] {
-            let enabled = read_mpc_hc_registry_dword(subkey, "EnableWebServer");
-            let port = read_mpc_hc_registry_dword(subkey, "WebServerPort")
-                .and_then(|p| u16::try_from(p).ok())
-                .filter(|&p| p > 0);
-            if enabled.is_some() || port.is_some() {
-                return MpcHcWebConfig {
-                    enabled: enabled.map(|v| v != 0),
-                    port: port.unwrap_or(13579),
-                };
-            }
+        const SUBKEY: &str = r"Software\MPC-HC\MPC-HC\Settings";
+        let enabled = read_mpc_hc_registry_dword(SUBKEY, "EnableWebServer");
+        let port = read_mpc_hc_registry_dword(SUBKEY, "WebServerPort")
+            .and_then(|p| u16::try_from(p).ok())
+            .filter(|&p| p > 0);
+        if enabled.is_some() || port.is_some() {
+            return MpcHcWebConfig {
+                enabled: enabled.map(|v| v != 0),
+                port: port.unwrap_or(13579),
+            };
         }
     }
     MpcHcWebConfig {
@@ -1800,23 +1746,17 @@ fn legacy_url_for_player(parsed_stream_url: &url::Url, token: Option<&str>) -> S
     }
 }
 
+/// Picks the launch/monitoring strategy for a custom player from its executable path.
+/// Settings only accepts existing files, so bare names and `.app` bundles never reach here.
 fn infer_player_id_from_path(bin_path: &str) -> Option<&'static str> {
     let lower = bin_path.trim().to_ascii_lowercase();
-    if lower.ends_with("vlc.app")
-        || lower.ends_with("/vlc")
-        || lower.ends_with(r"\vlc.exe")
-        || lower == "vlc"
-    {
+    if lower.ends_with("/vlc") || lower.ends_with(r"\vlc.exe") {
         return Some("vlc");
     }
-    if lower.ends_with("iina.app")
-        || lower.ends_with("iina-cli")
-        || lower.ends_with("/iina")
-        || lower == "iina"
-    {
+    if lower.ends_with("iina-cli") || lower.ends_with("/iina") {
         return Some("iina");
     }
-    if lower.ends_with("/celluloid") || lower == "celluloid" {
+    if lower.ends_with("/celluloid") {
         return Some("celluloid");
     }
     if lower.ends_with(r"\mpc-hc64.exe")
@@ -1826,17 +1766,13 @@ fn infer_player_id_from_path(bin_path: &str) -> Option<&'static str> {
     {
         return Some("mpc-hc");
     }
-    if lower.ends_with("potplayermini64.exe")
-        || lower.ends_with("potplayermini.exe")
-        || lower.ends_with("potplayer.exe")
-        || lower.contains("potplayer")
-    {
+    if lower.contains("potplayer") {
         return Some("potplayer");
     }
-    if lower.ends_with("/smplayer") || lower.ends_with(r"\smplayer.exe") || lower == "smplayer" {
+    if lower.ends_with("/smplayer") || lower.ends_with(r"\smplayer.exe") {
         return Some("smplayer");
     }
-    if lower.ends_with("mpv.exe") || lower.ends_with("/mpv") || lower == "mpv" {
+    if lower.ends_with("mpv.exe") || lower.ends_with("/mpv") {
         return Some("mpv");
     }
     None
@@ -1859,7 +1795,8 @@ fn spawn_vlc_at(
     }
     let port = reserve_loopback_ephemeral_port()
         .map_err(|e| format!("Failed allocating loopback port for VLC HTTP interface: {e}"))?;
-    let password = generate_ephemeral_secret();
+    let password = generate_ephemeral_secret()
+        .map_err(|e| format!("Failed generating VLC HTTP interface password: {e}"))?;
 
     let mut cmd = Command::new(&resolved);
     #[cfg(not(target_os = "macos"))]
@@ -2136,9 +2073,7 @@ pub fn spawn_external_player(
             return Err("Custom external player path is empty. Set it in Settings -> MPV Engine.".to_string());
         }
         let clean = custom.trim().trim_matches('"').trim_matches('\'');
-        let path = std::path::Path::new(clean);
-        let is_mac_app_bundle = cfg!(target_os = "macos") && clean.ends_with(".app") && path.is_dir();
-        if !path.is_file() && !is_mac_app_bundle {
+        if !std::path::Path::new(clean).is_file() {
             return Err(format!(
                 "Configured custom player executable does not exist: {}",
                 clean
@@ -2561,17 +2496,23 @@ mod tests {
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
         let password = "secret-pw".to_string();
-        let expected_auth = format!(
-            "Authorization: Basic {}",
-            encode_base64(format!(":{}", password).as_bytes())
-        );
+        let expected_auth = {
+            use base64::Engine as _;
+            let token = base64::engine::general_purpose::STANDARD.encode(format!(":{password}"));
+            format!("authorization: basic {}", token.to_ascii_lowercase())
+        };
 
         let jh = std::thread::spawn(move || {
             let (mut conn, _) = listener.accept().unwrap();
-            let mut req_buf = [0u8; 2048];
-            let n = conn.read(&mut req_buf).unwrap();
-            let req = String::from_utf8_lossy(&req_buf[..n]);
-            assert!(req.contains("GET /requests/status.json HTTP/1.1"));
+            let mut req = Vec::new();
+            let mut buf = [0u8; 1024];
+            while !req.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = conn.read(&mut buf).unwrap();
+                assert!(n > 0, "client closed before sending headers");
+                req.extend_from_slice(&buf[..n]);
+            }
+            let req = String::from_utf8_lossy(&req).to_ascii_lowercase();
+            assert!(req.contains("get /requests/status.json http/1.1"));
             assert!(req.contains(&expected_auth));
             let payload = r#"{"state":"playing","time":321,"length":1800}"#;
             let chunk = format!("{:x}\r\n{}\r\n0\r\n\r\n", payload.len(), payload);
@@ -2620,7 +2561,10 @@ mod tests {
     #[test]
     fn infers_external_player_ids_for_custom_paths() {
         assert_eq!(infer_player_id_from_path(r"C:\Program Files\VideoLAN\VLC\vlc.exe"), Some("vlc"));
-        assert_eq!(infer_player_id_from_path("/Applications/IINA.app"), Some("iina"));
+        assert_eq!(
+            infer_player_id_from_path("/Applications/IINA.app/Contents/MacOS/iina-cli"),
+            Some("iina")
+        );
         assert_eq!(infer_player_id_from_path("/usr/bin/celluloid"), Some("celluloid"));
         assert_eq!(infer_player_id_from_path(r"C:\Program Files\MPC-HC\mpc-hc64.exe"), Some("mpc-hc"));
         assert_eq!(infer_player_id_from_path(r"C:\Program Files\DAUM\PotPlayer\PotPlayerMini64.exe"), Some("potplayer"));

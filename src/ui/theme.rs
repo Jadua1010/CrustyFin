@@ -1196,7 +1196,6 @@ pub struct DisplayMetrics {
     pub vw: f32,
     pub vh: f32,
     pub scale: f32,
-    pub font_scale: f32,
     pub text_scale: f32,
     pub page_pad_x: f32,
     pub section_gap: f32,
@@ -1231,18 +1230,6 @@ impl DisplayMetrics {
 
     pub fn lh(&self, base_lh: f32) -> f32 {
         (base_lh * self.text_scale).round()
-    }
-
-    pub fn compute(
-        vw: f32,
-        vh: f32,
-        ui_scale: crate::backend::models::UiScaleMode,
-    ) -> Self {
-        let prefs = crate::backend::models::UserHomePreferences {
-            ui_scale,
-            ..Default::default()
-        };
-        Self::compute_for(vw, vh, &prefs)
     }
 
     pub fn compute_for(
@@ -1308,7 +1295,6 @@ impl DisplayMetrics {
             vw,
             vh,
             scale,
-            font_scale,
             text_scale,
             page_pad_x: page_pad_x.round(),
             section_gap,
@@ -1430,15 +1416,23 @@ pub fn format_relative_iso(iso: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn metrics_at_scale(vw: f32, vh: f32, ui_scale: UiScaleMode) -> DisplayMetrics {
+        let prefs = crate::backend::models::UserHomePreferences {
+            ui_scale,
+            ..Default::default()
+        };
+        DisplayMetrics::compute_for(vw, vh, &prefs)
+    }
     use crate::backend::models::{CustomThemeSpec, InterfaceFontMode, UiScaleMode};
 
     #[test]
     fn display_metrics_scales_hero_cards_and_targets_across_presets() {
-        let m_compact = DisplayMetrics::compute(1920.0, 1080.0, UiScaleMode::Compact);
-        let m_std = DisplayMetrics::compute(1920.0, 1080.0, UiScaleMode::Standard);
-        let m_large = DisplayMetrics::compute(1920.0, 1080.0, UiScaleMode::Large);
-        let m_xl = DisplayMetrics::compute(1920.0, 1080.0, UiScaleMode::ExtraLarge);
-        let desktop_900 = DisplayMetrics::compute(1440.0, 900.0, UiScaleMode::Auto);
+        let m_compact = metrics_at_scale(1920.0, 1080.0, UiScaleMode::Compact);
+        let m_std = metrics_at_scale(1920.0, 1080.0, UiScaleMode::Standard);
+        let m_large = metrics_at_scale(1920.0, 1080.0, UiScaleMode::Large);
+        let m_xl = metrics_at_scale(1920.0, 1080.0, UiScaleMode::ExtraLarge);
+        let desktop_900 = metrics_at_scale(1440.0, 900.0, UiScaleMode::Auto);
 
         assert!(desktop_900.hero_height > 660.0 && desktop_900.hero_height < 740.0);
         assert!(m_std.rec_card_w >= 210.0);

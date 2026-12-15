@@ -46,6 +46,10 @@ use crate::ui::transitions;
 use crate::ui::widgets::media_card::render_poster_card_scaled;
 use crate::ui::widgets::text_input::{self, TextInput, TextInputEvent};
 
+/// Base text sizes (before font scaling) of the session-long search inputs.
+const SEARCH_INPUT_TEXT_PX: f32 = 12.0;
+const EPISODE_SEARCH_TEXT_PX: f32 = 11.5;
+
 enum MountedModal {
     StartupWizard(Entity<StartupWizardModal>),
     ProfileSwitcher(Entity<ProfileSwitcherModal>),
@@ -115,17 +119,17 @@ impl CrustyFinApp {
         let youtube_search_input = cx.new(|cx| {
             TextInput::new(cx)
                 .with_placeholder("Search archive...")
-                .text_size(px(crate::ui::theme::ft(12.)))
+                .text_size(px(crate::ui::theme::ft(SEARCH_INPUT_TEXT_PX)))
         });
         let music_search_input = cx.new(|cx| {
             TextInput::new(cx)
                 .with_placeholder("Search music...")
-                .text_size(px(crate::ui::theme::ft(12.)))
+                .text_size(px(crate::ui::theme::ft(SEARCH_INPUT_TEXT_PX)))
         });
         let details_episode_search_input = cx.new(|cx| {
             TextInput::new(cx)
                 .with_placeholder("Find episode...")
-                .text_size(px(crate::ui::theme::ft(11.5)))
+                .text_size(px(crate::ui::theme::ft(EPISODE_SEARCH_TEXT_PX)))
         });
 
         let sub_state = cx.observe(&state, |this, state_entity, cx| {
@@ -156,6 +160,13 @@ impl CrustyFinApp {
             if music_active && !this.music_poll_running {
                 this.start_music_poll_loop(cx);
             }
+            // These inputs live for the whole session, so follow font-scale changes here.
+            let search_px = px(crate::ui::theme::ft(SEARCH_INPUT_TEXT_PX));
+            let episode_px = px(crate::ui::theme::ft(EPISODE_SEARCH_TEXT_PX));
+            this.youtube_search_input.update(cx, |i, cx| i.set_text_size(search_px, cx));
+            this.music_search_input.update(cx, |i, cx| i.set_text_size(search_px, cx));
+            this.details_episode_search_input
+                .update(cx, |i, cx| i.set_text_size(episode_px, cx));
             if cur_gen != this.last_content_generation {
                 this.last_content_generation = cur_gen;
                 this.youtube_search_input.update(cx, |i, cx| i.clear(cx));
@@ -582,7 +593,10 @@ impl CrustyFinApp {
             if s.active_modal.is_some() {
                 return;
             }
-            if s.navigate_back(cx) {
+            // Escape closes a details page or music drill-down; it never hops between top-level
+            // tabs. Mouse Back, Alt+Left and Backspace walk the full history.
+            let in_subpage = s.selected_media_for_details.is_some() || s.music_drill_title.is_some();
+            if in_subpage && s.navigate_back(cx) {
                 closed_something = true;
             }
         });

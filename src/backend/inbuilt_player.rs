@@ -502,13 +502,35 @@ pub fn inbuilt_hwdec_option_for_d3d11(hwdec: &str) -> String {
     }
 }
 
-pub fn clamp_render_dimensions(raw_w: u32, raw_h: u32) -> (u32, u32) {
+/// Output scalers for the inbuilt player (both render paths).
+const SCALER_OPTIONS: &[(&str, &str)] = &[
+    ("scale", "spline36"),
+    ("cscale", "spline36"),
+    ("dscale", "mitchell"),
+    ("correct-downscaling", "yes"),
+    ("linear-downscaling", "yes"),
+    ("sigmoid-upscaling", "yes"),
+    ("dither-depth", "auto"),
+];
+
+/// Extra quality options for the software render path (used when D3D11 isn't available).
+const SW_SCALER_OPTIONS: &[(&str, &str)] = &[
+    ("sws-allow-zimg", "yes"),
+    ("sws-scaler", "lanczos"),
+    ("sws-fast", "no"),
+];
+
+/// Largest frame the GPU (D3D11) path renders: 4K UHD keeps 1440p/4K/HiDPI displays sharp.
+const GPU_RENDER_MAX: (u32, u32) = (3840, 2160);
+
+/// Largest frame the software path renders. Every frame is drawn and copied on the CPU there
+/// (always the case on macOS and Linux), so stay at 1080p and let the GPU scale it up.
+const SW_RENDER_MAX: (u32, u32) = (1920, 1080);
+
+pub fn clamp_render_dimensions(raw_w: u32, raw_h: u32, max: (u32, u32)) -> (u32, u32) {
     let w = raw_w.max(320);
     let h = raw_h.max(180);
-    // Allow native rendering up to 4K UHD (3840x2160) so 1440p/4K/HiDPI displays stay sharp.
-    let max_w: f64 = 3840.0;
-    let max_h: f64 = 2160.0;
-    let scale = (max_w / w as f64).min(max_h / h as f64).min(1.0);
+    let scale = (max.0 as f64 / w as f64).min(max.1 as f64 / h as f64).min(1.0);
     let scaled_w = ((w as f64 * scale).round() as u32).max(320);
     let scaled_h = ((h as f64 * scale).round() as u32).max(180);
     // Keep even dimensions without rounding width to 16px so exact viewport aspect ratio is preserved.
@@ -618,7 +640,7 @@ impl InbuiltMpvPlayer {
     }
 
     pub fn set_target_size(&self, raw_w: u32, raw_h: u32) {
-        let (w, h) = clamp_render_dimensions(raw_w, raw_h);
+        let (w, h) = clamp_render_dimensions(raw_w, raw_h, GPU_RENDER_MAX);
         let prev_w = self.target_w.swap(w, Ordering::Relaxed);
         let prev_h = self.target_h.swap(h, Ordering::Relaxed);
         if prev_w != w || prev_h != h {
@@ -905,7 +927,6 @@ mod d3d11_backend {
             render_ctx: *mut MpvRenderContext,
             w: u32,
             h: u32,
-            block_for_target_time: bool,
         ) -> Option<RawVideoFrame> {
             self.ensure_textures(w, h).ok()?;
             let rt_tex = self.rt_tex.as_ref()?;
@@ -914,7 +935,8 @@ mod d3d11_backend {
             let mut fbo = MpvD3d11Fbo {
                 tex: rt_tex.as_raw(),
             };
-            let mut block_flag: c_int = if block_for_target_time { 1 } else { 0 };
+            // Never block inside libmpv: update_callback + GPUI VSync pace presentation.
+            let mut block_flag: c_int = 0;
             let mut params = [
                 MpvRenderParam {
                     param_type: MPV_RENDER_PARAM_D3D11_FBO,
@@ -1035,17 +1057,13 @@ fn run_mpv_session(
                     let _ = api.set_opt(mpv, "fbo-format", "rgba16f");
                 } else {
                     api.set_opt(mpv, "hwdec", &inbuilt_hwdec_option(resolved_hwdec))?;
-                    let _ = api.set_opt(mpv, "sws-allow-zimg", "yes");
-                    let _ = api.set_opt(mpv, "sws-scaler", "lanczos");
-                    let _ = api.set_opt(mpv, "sws-fast", "no");
+                    for (name, val) in SW_SCALER_OPTIONS {
+                        let _ = api.set_opt(mpv, name, val);
+                    }
                 }
-                let _ = api.set_opt(mpv, "scale", "spline36");
-                let _ = api.set_opt(mpv, "cscale", "spline36");
-                let _ = api.set_opt(mpv, "dscale", "mitchell");
-                let _ = api.set_opt(mpv, "correct-downscaling", "yes");
-                let _ = api.set_opt(mpv, "linear-downscaling", "yes");
-                let _ = api.set_opt(mpv, "sigmoid-upscaling", "yes");
-                let _ = api.set_opt(mpv, "dither-depth", "auto");
+                for (name, val) in SCALER_OPTIONS {
+                    let _ = api.set_opt(mpv, name, val);
+                }
                 // Accurate HDR10 / HLG / Dolby Vision tone-mapping & BT.2020 -> BT.709 gamut compression
                 // matching External MPV's gpu-next / libplacebo color pipeline.
                 let _ = api.set_opt(mpv, "tone-mapping", "auto");
@@ -1324,6 +1342,11 @@ fn run_mpv_session(
                 let needs_frame = (flags & MPV_RENDER_UPDATE_FRAME) != 0;
                 let w = tw_r.load(Ordering::Acquire).max(320);
                 let h = th_r.load(Ordering::Acquire).max(180);
+                let (w, h) = if matches!(backend, RenderBackend::Sw) {
+                    clamp_render_dimensions(w, h, SW_RENDER_MAX)
+                } else {
+                    (w, h)
+                };
                 let size_changed = has_rendered_any_frame && (w, h) != last_rendered_size;
                 if !needs_frame && !size_changed {
                     continue;
@@ -1331,16 +1354,14 @@ fn run_mpv_session(
 
                 let rendered = match &mut backend {
                     #[cfg(target_os = "windows")]
-                    RenderBackend::D3d11(d3d11) => {
-                        // Do not block inside libmpv; update_callback + GPUI VSync pace presentation.
-                        d3d11.render_frame(&api_r, ctx, w, h, false)
-                    }
+                    RenderBackend::D3d11(d3d11) => d3d11.render_frame(&api_r, ctx, w, h),
                     RenderBackend::Sw => {
                         let row_bytes = (w as usize) * 4;
                         let stride = sw_stride_for_width(w);
                         let needed = stride * (h as usize);
                         if sw_scratch.len() != needed {
-                            sw_scratch.resize(needed, 0);
+                            // `vec!` of zeros allocates already-zeroed pages, so this is cheap.
+                            sw_scratch = vec![0u8; needed];
                         }
                         let mut size = [w as c_int, h as c_int];
                         let mut stride_c = stride;
@@ -1375,7 +1396,9 @@ fn run_mpv_session(
                         let rc = unsafe { (api_r.render_context_render)(ctx, params.as_mut_ptr()) };
                         if rc >= 0 {
                             let bgra = if stride == row_bytes {
-                                sw_scratch.clone()
+                                // Hand the buffer over instead of copying it; the next frame
+                                // allocates a fresh one.
+                                std::mem::take(&mut sw_scratch)
                             } else {
                                 let mut packed = Vec::with_capacity(row_bytes * (h as usize));
                                 for y in 0..(h as usize) {
@@ -1993,7 +2016,7 @@ mod tests {
             );
 
             let frame = d3d11
-                .render_frame(&api, render_ctx, 320, 180, false)
+                .render_frame(&api, render_ctx, 320, 180)
                 .expect("d3d11 render_frame should produce BGRA pixels");
             assert_eq!(frame.bgra.len(), 320 * 180 * 4);
             let center = ((90 * 320) + 160) * 4;
@@ -2014,15 +2037,19 @@ mod tests {
 
     #[test]
     fn aligns_render_dimensions_to_64_byte_stride() {
-        let (w, h) = clamp_render_dimensions(3840, 2160);
+        let (w, h) = clamp_render_dimensions(3840, 2160, GPU_RENDER_MAX);
         assert_eq!((w, h), (3840, 2160));
         assert_eq!(sw_stride_for_width(w) % 64, 0);
 
-        let (cw, ch) = clamp_render_dimensions(7680, 4320);
+        let (cw, ch) = clamp_render_dimensions(7680, 4320, GPU_RENDER_MAX);
         assert_eq!((cw, ch), (3840, 2160));
         assert_eq!(sw_stride_for_width(cw) % 64, 0);
 
-        let (lw, lh) = clamp_render_dimensions(1366, 768);
+        // The software path re-clamps the GPU-sized target down to 1080p.
+        assert_eq!(clamp_render_dimensions(w, h, SW_RENDER_MAX), (1920, 1080));
+        assert_eq!(clamp_render_dimensions(2880, 1800, SW_RENDER_MAX), (1728, 1080));
+
+        let (lw, lh) = clamp_render_dimensions(1366, 768, SW_RENDER_MAX);
         assert_eq!((lw, lh), (1366, 768));
         assert_eq!(sw_stride_for_width(lw) % 64, 0);
     }
@@ -2040,17 +2067,16 @@ mod tests {
         unsafe {
             api.set_opt(mpv, "vo", "null").unwrap();
             api.set_opt(mpv, "ao", "null").unwrap();
-            let _ = api.set_opt(mpv, "fbo-format", "rgba16f");
-            let _ = api.set_opt(mpv, "sws-allow-zimg", "yes");
-            let _ = api.set_opt(mpv, "sws-scaler", "lanczos");
-            let _ = api.set_opt(mpv, "sws-fast", "no");
-            let _ = api.set_opt(mpv, "scale", "spline36");
-            let _ = api.set_opt(mpv, "cscale", "spline36");
-            let _ = api.set_opt(mpv, "dscale", "mitchell");
-            let _ = api.set_opt(mpv, "correct-downscaling", "yes");
-            let _ = api.set_opt(mpv, "linear-downscaling", "yes");
-            let _ = api.set_opt(mpv, "sigmoid-upscaling", "yes");
-            let _ = api.set_opt(mpv, "dither-depth", "auto");
+            // Production ignores failures here, so check every option is accepted.
+            let all_opts = SCALER_OPTIONS
+                .iter()
+                .chain(SW_SCALER_OPTIONS)
+                .chain(&[("fbo-format", "rgba16f")]);
+            for (name, val) in all_opts {
+                if let Err(e) = api.set_opt(mpv, name, val) {
+                    panic!("libmpv rejected {name}={val}: {e:#}");
+                }
+            }
             assert!(
                 (api.initialize)(mpv) >= 0,
                 "mpv_initialize failed with high-quality scaler options"

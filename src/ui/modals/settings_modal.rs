@@ -13,7 +13,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use crate::backend::{
     app_updater::{self, AppUpdateApplyResult, AppUpdateInfo, GITHUB_RELEASES_URL},
     models::{
-        ColorSchemeMode, CustomThemeSpec, FontScaleMode, HomeSectionKind, InterfaceFontMode,
+        ColorSchemeMode, CustomThemeSpec, FontScaleMode, HERO_HEIGHT_PCT_DEFAULT,
+        HERO_HEIGHT_PCT_MAX, HERO_HEIGHT_PCT_MIN, HomeSectionKind, InterfaceFontMode,
         JellyfinServer, JellyfinSession, PlaybackEngineMode, UiScaleMode, built_in_theme_presets,
         format_hex_rgb, parse_hex_rgb,
     },
@@ -773,10 +774,16 @@ impl SettingsModal {
         let (bounds, min_pct, max_pct) = match slider {
             ThemeSlider::Contrast => (self.contrast_slider_bounds.get(), 50.0_f32, 125.0_f32),
             ThemeSlider::GlassOpacity => (self.glass_slider_bounds.get(), 35.0_f32, 100.0_f32),
-            ThemeSlider::HomeHeroHeight => (self.home_hero_slider_bounds.get(), 45.0_f32, 100.0_f32),
-            ThemeSlider::DetailsHeroHeight => {
-                (self.details_hero_slider_bounds.get(), 45.0_f32, 100.0_f32)
-            }
+            ThemeSlider::HomeHeroHeight => (
+                self.home_hero_slider_bounds.get(),
+                HERO_HEIGHT_PCT_MIN as f32,
+                HERO_HEIGHT_PCT_MAX as f32,
+            ),
+            ThemeSlider::DetailsHeroHeight => (
+                self.details_hero_slider_bounds.get(),
+                HERO_HEIGHT_PCT_MIN as f32,
+                HERO_HEIGHT_PCT_MAX as f32,
+            ),
         };
         let w: f32 = bounds.size.width.into();
         if w <= 4.0 {
@@ -877,7 +884,8 @@ impl SettingsModal {
         metrics: &DisplayMetrics,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let frac = ((pct.clamp(45, 100) as f32 - 45.0) / 55.0).clamp(0.0, 1.0);
+        let (lo, hi) = (HERO_HEIGHT_PCT_MIN, HERO_HEIGHT_PCT_MAX);
+        let frac = (pct.clamp(lo, hi) - lo) as f32 / (hi - lo) as f32;
         let reset_id = SharedString::from(format!("{id_prefix}-reset"));
         let slider_id = SharedString::from(format!("{id_prefix}-slider"));
         div()
@@ -905,7 +913,7 @@ impl SettingsModal {
                                     .text_color(colors::text_primary())
                                     .child(title),
                             )
-                            .when(pct != 100, |r| {
+                            .when(pct != HERO_HEIGHT_PCT_DEFAULT, |r| {
                                 r.child(
                                     div()
                                         .id(reset_id)
@@ -919,10 +927,10 @@ impl SettingsModal {
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.app_state.update(cx, |s, cx| match slider_kind {
                                                 ThemeSlider::HomeHeroHeight => {
-                                                    s.set_home_hero_height_pct(100, cx)
+                                                    s.set_home_hero_height_pct(HERO_HEIGHT_PCT_DEFAULT, cx)
                                                 }
                                                 ThemeSlider::DetailsHeroHeight => {
-                                                    s.set_details_hero_height_pct(100, cx)
+                                                    s.set_details_hero_height_pct(HERO_HEIGHT_PCT_DEFAULT, cx)
                                                 }
                                                 _ => {}
                                             });

@@ -206,6 +206,14 @@ impl TextInput {
         self
     }
 
+    /// Updates the text size of a live input, e.g. after the font-scale preference changes.
+    pub fn set_text_size(&mut self, size: Pixels, cx: &mut Context<Self>) {
+        if self.text_size != size {
+            self.text_size = size;
+            cx.notify();
+        }
+    }
+
     pub fn text_color(mut self, color: Hsla) -> Self {
         self.text_color = color;
         self
