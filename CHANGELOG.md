@@ -45,14 +45,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Removed
 - Unused custom-player branches for `.app` bundles and bare command names (Settings only accepts executable files).
 
-## [1.1.5] - 2026-12-15
+## [0.9.0] - 2026-12-15
 
 ### Fixed
 - **Home Next Up Thumbnail Cards**:
   - Updated the Home **Next Up** carousel to render 16:9 landscape thumbnail cards matching **Continue Watching** (preferring episode/backdrop landscape artwork over series poster crops and displaying `Series • SxxExx` metadata).
   - Suppressed progress bar and remaining-time overlays on unstarted cards with `0` playback position.
 
-## [1.1.4] - 2026-12-15
+## [0.8.0] - 2026-12-15
 
 ### Added
 - **External Player Progress & Completion Sync**:
@@ -75,7 +75,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Picture-in-Picture Bottom-Right Placement**:
   - Captures the main window's active display and places PiP cleanly at the bottom-right work area across monitors, DPI scales, Windows DWM invisible borders (`rcWork` + `DWMWA_EXTENDED_FRAME_BOUNDS`), macOS `visibleFrame` + floating level, and Linux (`WindowKind::Normal` to avoid WM dialog centering).
 
-## [1.1.3] - 2026-12-13
+## [0.7.0] - 2026-12-13
 
 ### Added
 - **Live TV Support**:
@@ -110,7 +110,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Embedded Track Numbering with External Subtitles**: Excluded external tracks when calculating embedded `mpv` audio and subtitle track IDs so external subtitles listed first by Jellyfin no longer shift embedded track selection.
 - **Untagged Subtitle Selection in "Always On" Mode**: When subtitle mode is set to **Always On** and no track matches the preferred language, falls back to selecting a non-forced subtitle without a language tag.
 
-## [1.1.2] - 2026-12-09
+## [0.6.0] - 2026-12-09
 
 ### Security
 - Self-updater fails closed without a `SHA256SUMS.txt` entry, restricts downloads to trusted HTTPS GitHub release hosts, and caps download size.
@@ -122,27 +122,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Paginated library queries instead of hard-capping results, added a panic hook, poison-tolerant SQLite access with in-memory cache fallback, connectivity monitoring with an offline badge, and automatic reload of failed images/pages once reconnected.
 - Added ellipsis truncation, plain-text rendering of HTML/BBCode overviews, readable error messages, hidden admin-only actions for non-admin users, two-click sign-out, opaque music queue, stable Settings height, and caret placement fixes.
 
-## [1.1.0] - 2026-12-06
+## [0.5.0] - 2026-12-06
 
 ### Added
 - Theming engine with **System**, **Light**, and **Dark** modes, six built-in presets, custom hex theme editor, contrast/glass sliders, selectable interface fonts, and ambient backdrop color inheritance.
 - Inbuilt music mini-player and updated brand logo assets.
 
-## [1.0.0] - 2026-12-04
+## [0.4.0] - 2026-12-04
 
 ### Added
 - Security hardening, dynamic hardware decoding (`hwdec`), public GitHub release updater, and cross-platform CI builds (Windows, macOS arm64/x64, Linux).
 
-## [0.9.0] - 2026-12-01
+## [0.3.0] - 2026-12-01
 
 ### Added
 - Inbuilt `libmpv` player, redesigned series layout, Picture-in-Picture mode, and UI polish.
 
-[Unreleased]: https://github.com/denindavis01/CrustyFin/compare/v1.1.5...HEAD
-[1.1.5]: https://github.com/denindavis01/CrustyFin/compare/v1.1.4...v1.1.5
-[1.1.4]: https://github.com/denindavis01/CrustyFin/compare/v1.1.3...v1.1.4
-[1.1.3]: https://github.com/denindavis01/CrustyFin/compare/v1.1.2...v1.1.3
-[1.1.2]: https://github.com/denindavis01/CrustyFin/compare/v1.1.0...v1.1.2
-[1.1.0]: https://github.com/denindavis01/CrustyFin/compare/v1.0.0...v1.1.0
-[1.0.0]: https://github.com/denindavis01/CrustyFin/compare/v0.9.0...v1.0.0
-[0.9.0]: https://github.com/denindavis01/CrustyFin/compare/v0.2.1...v0.9.0
+[Unreleased]: https://github.com/denindavis01/CrustyFin/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/denindavis01/CrustyFin/compare/v0.8.0...v0.9.0
+[0.8.0]: https://github.com/denindavis01/CrustyFin/compare/v0.7.0...v0.8.0
+[0.7.0]: https://github.com/denindavis01/CrustyFin/compare/v0.6.0...v0.7.0
+[0.6.0]: https://github.com/denindavis01/CrustyFin/compare/v0.5.0...v0.6.0
+[0.5.0]: https://github.com/denindavis01/CrustyFin/compare/v0.4.0...v0.5.0
+[0.4.0]: https://github.com/denindavis01/CrustyFin/compare/v0.3.0...v0.4.0
+[0.3.0]: https://github.com/denindavis01/CrustyFin/compare/v0.2.1...v0.3.0

@@ -209,7 +209,7 @@ The native release binary is written to `target/release/crustyfin`.
 - **macOS (`arm64` & `x86_64`)**: `CrustyFin-macos-arm64.dmg` / `.app.zip` and `CrustyFin-macos-x64.dmg` / `.app.zip` *(each with bundled `mpv.app` and `libmpv`)*
 - **Linux (`x86_64`)**: `CrustyFin-linux-x86_64.tar.gz` *(uses system `mpv` / `libmpv2`)*
 
-Pushing a version tag (e.g. `git tag v1.0.0 && git push origin v1.0.0`) automatically publishes a GitHub Release with all Windows, macOS, and Linux downloads attached.
+Pushing a version tag (e.g. `git tag v0.10.0 && git push origin v0.10.0`) automatically publishes a GitHub Release with all Windows, macOS, and Linux downloads attached.
 
 ## App Data Location
 

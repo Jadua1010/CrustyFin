@@ -385,9 +385,9 @@ jobs:
           parts.append(
               "\n".join([
                   "### Downloads",
-                  "- **Windows (x86_64)**: `CrustyFin-windows-x86_64.zip` *(includes bundled MPV)* or standalone `CrustyFin.exe` *(auto-installs MPV via Settings -> MPV Engine & Hardware)*",
-                  "- **macOS (Apple Silicon M-series)**: `CrustyFin-macos-arm64.dmg` or `CrustyFin-macos-arm64.app.zip` *(includes bundled MPV)*",
-                  "- **macOS (Intel)**: `CrustyFin-macos-x64.dmg` or `CrustyFin-macos-x64.app.zip` *(includes bundled MPV)*",
+                  "- **Windows (x86_64)**: `CrustyFin-windows-x86_64.zip` *(includes MPV and libmpv)* or standalone `CrustyFin.exe` *(install the inbuilt engine from Settings -> MPV Engine & Hardware)*",
+                  "- **macOS (Apple Silicon M-series)**: `CrustyFin-macos-arm64.dmg` or `CrustyFin-macos-arm64.app.zip` *(includes MPV and libmpv)*",
+                  "- **macOS (Intel)**: `CrustyFin-macos-x64.dmg` or `CrustyFin-macos-x64.app.zip` *(includes MPV and libmpv)*",
                   "- **Linux (x86_64)**: `CrustyFin-linux-x86_64.tar.gz` *(requires system `mpv` / `libmpv2`)*",
                   "",
                   "### Notes",
