@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-17
+
 ### Added
 - **Unified Library** in **Profiles & Servers** combines libraries for the current primary profile.
   - Choose one saved profile per server, or sign in with a password or Quick Connect. The linked account and connection status appear beside each server. Switching primary profiles loads a separate set of links.
@@ -145,7 +147,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - Inbuilt `libmpv` player, redesigned series layout, Picture-in-Picture mode, and UI polish.
 
-[Unreleased]: https://github.com/denindavis01/CrustyFin/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/denindavis01/CrustyFin/compare/v0.9.1...HEAD
+[0.9.1]: https://github.com/denindavis01/CrustyFin/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/denindavis01/CrustyFin/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/denindavis01/CrustyFin/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/denindavis01/CrustyFin/compare/v0.6.0...v0.7.0
