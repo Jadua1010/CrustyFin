@@ -1222,11 +1222,18 @@ impl CrustyFinState {
         self.commit_links(settings, self.federation_settings.enabled, cx)
     }
 
-    /// Invalidate old tasks and credentials immediately after editing or forgetting a server/account.
-    pub fn saved_accounts_changed(&mut self, cx: &mut Context<Self>) {
+    /// Saved servers or profiles changed. The library reloads, dropping tasks that may still hold
+    /// old credentials, only when that can change what it shows: the Unified Library is in use,
+    /// or `signed_in_server_changed`. Adding or removing an unused server leaves Home alone.
+    pub fn saved_accounts_changed(&mut self, signed_in_server_changed: bool, cx: &mut Context<Self>) {
+        let unified = self.federation_active();
         self.persist_from_cache();
         self.read_profile_links();
-        self.reload_for_federation_change(cx);
+        if unified || signed_in_server_changed {
+            self.reload_for_federation_change(cx);
+        } else {
+            cx.notify();
+        }
     }
 
     /// Save a profile just signed in to on another server and add that server to the Unified

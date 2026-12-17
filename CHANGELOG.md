@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- **Unified Library** in **Profiles → Manage Servers** combines libraries for the current primary profile.
+- **Unified Library** in **Profiles & Servers** combines libraries for the current primary profile.
   - Choose one saved profile per server, or sign in with a password or Quick Connect. The linked account and connection status appear beside each server. Switching primary profiles loads a separate set of links.
   - If you tried an earlier build with a shared list of servers, choose the linked profiles again. Your saved accounts remain available.
   - Matching titles share a card with selectable **Video Versions**, including separate items on the same server. Conflicting provider IDs stay separate. Playback, subtitles, progress and editing use the selected copy and account.
@@ -16,13 +16,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Each server loads independently. An offline primary server no longer blocks the others. A rejected primary sign-in requires reauthentication. Removing a profile removes its links.
   - CrustyFin checks the Jellyfin instance before reusing a sign-in at a local or remote address. Admin actions require confirmed rights on the target server.
 - **Watched and favorite sync** in **Settings → Audio & Subtitles** have separate per-profile switches, both on by default. Turning a switch off limits those changes to the selected server. Copies on the same server still sync. Each version keeps its own resume position. CrustyFin reports partial failures.
-- **Quick Connect sign-in**: **Sign in with Quick Connect** shows a code to approve from a device already signed in, so no password is typed.
+- **Quick Connect sign-in**: **Use Quick Connect** on a sign-in page shows a code to approve from a device already signed in, so no password is typed.
 - **Seek-bar previews** in the inbuilt player: hovering over or dragging the seek bar shows the frame at that point, above the time, when the server has generated trickplay images for the version playing (Jellyfin 10.9 or later). Times past the frames the server generated show the time only.
 - **Remove from Continue Watching / Next Up**: hover a card on either row and press **×**, or right-click a title and choose the matching option. Each removal shows an **Undo** button for a few seconds.
   - Removing a title from **Continue Watching** clears its resume point on the server, so other Jellyfin apps also stop listing it. Playing it again starts from the beginning. Requires Jellyfin 10.9 or later.
   - Removing a show from **Next Up** hides it on this device for the current profile, because Jellyfin can't hide shows from Next Up. The show returns when you watch another episode in any app.
 
 ### Changed
+- **Profiles & Servers** replaces the profile switcher, its **Manage Servers** mode and the **Settings → Servers** tab. Open it from the server or profile name in the top bar, or from the button at the top of Settings.
+  - One page lists the profiles saved on this device (the signed-in one first), your servers and the Unified Library. Switching to a saved profile takes one click. Signing in, adding a server and editing one open as pages with a Back button.
+  - Adding a server goes straight to its sign-in page, which says whether signing in switches CrustyFin to that server or adds it to your Unified Library, with a button for the other choice.
+  - The server form asks for one address plus an optional other address, in either order; CrustyFin works out which one is the home address.
+  - **Sign out** and **Forget** ask for a second click. Adding, editing or removing a server you aren't using no longer reloads Home.
+  - Admins open the server dashboard from **Dashboard** on the server's row. The server name in the top bar now opens Profiles & Servers for everyone.
 - Episode details and Home banners now separate the show, season and episode with chevrons. Choose the show to open its overview or the season to see its episodes. Music pages link back to their lists and identifiable album artists.
 - Use the **×** button to dismiss a dialog. Clicking outside, releasing a text selection outside, pressing Escape or using mouse Back keeps the dialog open. Quick Search now has its own **×** button.
 - **Escape** closes a details page or music drill-down but no longer moves between top-level tabs. Mouse Back/Forward, `Alt+Left` / `Alt+Right` and `Backspace` still walk the full history.
@@ -32,6 +38,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - External players: VLC's HTTP password now comes from the OS random number generator, VLC / MPC-HC polling uses `reqwest` (no proxy, short timeouts), and Linux MPRIS polling reuses one D-Bus connection per playback.
 
 ### Fixed
+- The top bar no longer flashes **Offline** while switching profiles, and the first-run setup's address field takes typing without a click first.
 - **macOS:** music and the inbuilt player work without Homebrew, and no longer fail with "Failed loading libmpv from /Applications/IINA.app/…" when IINA is installed.
   - The Mac app now includes libmpv (mpv 0.36 from [media-kit/libmpv-darwin-build](https://github.com/media-kit/libmpv-darwin-build), macOS 11 or later). When Homebrew's `mpv` is installed, CrustyFin uses that newer libmpv instead. **Settings → MPV Engine & Hardware** can install it.
   - CrustyFin no longer uses IINA's libmpv, which can only load inside IINA.

@@ -27,7 +27,7 @@ Most desktop media clients either wrap a heavy browser engine that wastes memory
 - **Customizable Home & Hero Spotlight**: Full-bleed hero spotlight blending into Continue Watching and Next Up, customizable Home section ordering and visibility per profile, and flexible display scaling (`Auto`, `90%`–`130%`).
 - **Movies, TV Shows, YouTube & Playlists**: Responsive catalog grids with instant search, sorting, genre filtering, hover actions, Season/Episode drilldowns, and a dedicated 16:9 YouTube Archive view.
 - **Dedicated Music Library**: Multi-tab Music browser supporting Albums, Suggestions, Album Artists, Artists, Playlists, Songs, Genres, and Collections.
-- **Multi-Server Failover & Profile Switching**: Dual LAN (`HTTP`) and remote (`HTTPS`) server pairing with latency probing and automatic failover, Startup Wizard, quick Profile Switcher, and global Quick Search (`Ctrl+K` / `Cmd+K`).
+- **Multi-Server Failover & Profile Switching**: Dual LAN (`HTTP`) and remote (`HTTPS`) server pairing with latency probing and automatic failover, Startup Wizard, a Profiles & Servers dialog for one-click profile switching, and global Quick Search (`Ctrl+K` / `Cmd+K`).
 - **Metadata & Artwork Management**: Edit media metadata, run Jellyfin remote **Identify** lookups, and manage artwork directly inside the app.
 - **Built-in Engine & App Updates**: Check for, install, or update both the managed MPV playback engine and CrustyFin releases straight from **Settings → MPV Engine & Hardware**.
 

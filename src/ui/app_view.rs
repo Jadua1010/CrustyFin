@@ -397,12 +397,9 @@ impl CrustyFinApp {
                 ActiveModal::StartupWizard => {
                     MountedModal::StartupWizard(cx.new(|cx| StartupWizardModal::new(st, cx)))
                 }
-                ActiveModal::ProfileSwitcher {
-                    initial_tab_servers,
-                    initial_server_url,
-                } => MountedModal::ProfileSwitcher(cx.new(|cx| {
-                    ProfileSwitcherModal::new(st, initial_tab_servers, initial_server_url, cx)
-                })),
+                ActiveModal::ProfileSwitcher { sign_in_to } => MountedModal::ProfileSwitcher(
+                    cx.new(|cx| ProfileSwitcherModal::new(st, sign_in_to, cx)),
+                ),
                 ActiveModal::Settings(tab) => {
                     MountedModal::Settings(cx.new(|cx| SettingsModal::new(st, tab, cx)))
                 }
@@ -797,8 +794,13 @@ impl Render for CrustyFinApp {
 
         if self.pending_modal_focus {
             self.pending_modal_focus = false;
+            // A dialog that takes focus outranks an older request to focus the page behind it;
+            // left set, that request would pull focus back out of the dialog on the next frame
+            // (the first-run wizard's address field lost its caret this way).
+            self.needs_root_focus = false;
             match &self.mounted_modal {
                 Some(MountedModal::StartupWizard(w)) => w.read(cx).focus_initial(window, cx),
+                Some(MountedModal::ProfileSwitcher(p)) => p.read(cx).focus_initial(window, cx),
                 Some(MountedModal::QuickSearch(q)) => q.read(cx).focus_input(window, cx),
                 _ => {}
             }
@@ -833,8 +835,10 @@ impl Render for CrustyFinApp {
             self.main_scroll.set_offset(point(px(0.), px(0.)));
             self.cast_scroll.set_offset(point(px(0.), px(0.)));
             transitions::cancel_horizontal_scroll("det-cast-scroll");
-            self.needs_root_focus = true;
-            self.focus_handle.focus(window);
+            if self.mounted_modal.is_none() {
+                self.needs_root_focus = true;
+                self.focus_handle.focus(window);
+            }
         }
 
         let details_ambient_source = {
@@ -1173,7 +1177,7 @@ impl Render for CrustyFinApp {
                                             })
                                             .on_click(move |_, _, cx| {
                                                 st_reauth.update(cx, |s, cx| {
-                                                    s.open_profile_switcher(false, None, cx);
+                                                    s.open_profile_switcher(None, cx);
                                                 });
                                             })
                                             .child(hover_pill_layer(
@@ -1189,7 +1193,7 @@ impl Render for CrustyFinApp {
                                                 colors::hover_glow(),
                                                 0.36,
                                             ))
-                                            .child("Switch Profile / Sign In")
+                                            .child("Sign In Again")
                                     }),
                             );
                         }

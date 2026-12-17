@@ -545,7 +545,7 @@ impl StartupWizardModal {
                             .text_size(px(crate::ui::theme::ft(13.)))
                             .line_height(px(crate::ui::theme::flh(19.)))
                             .text_color(colors::text_muted())
-                            .child("Enter your local network URL (prioritized) and optional Remote HTTPS URL for automatic failover away from home."),
+                            .child("Enter the address you use to reach Jellyfin. If you reach it differently at home and away, add the other address too; CrustyFin uses the home one when it can."),
                     ),
             )
             .child(
@@ -563,7 +563,7 @@ impl StartupWizardModal {
                             .font_weight(gpui::FontWeight::BOLD)
                             .text_color(colors::text_muted())
                             .child(icon(IconName::Wifi, 12., colors::emerald_light()))
-                            .child("LOCAL URL (LAN — PRIORITIZED)"),
+                            .child("SERVER ADDRESS"),
                     )
                     .child(
                         div()
@@ -626,7 +626,7 @@ impl StartupWizardModal {
                             .font_weight(gpui::FontWeight::BOLD)
                             .text_color(colors::text_muted())
                             .child(icon(IconName::ShieldCheck, 12., colors::emerald_light()))
-                            .child("REMOTE HTTPS URL (OPTIONAL FALLBACK)"),
+                            .child("OTHER ADDRESS (OPTIONAL)"),
                     )
                     .child(
                         div()
@@ -666,7 +666,7 @@ impl StartupWizardModal {
                                     .border_color(colors::amber_border())
                                     .text_size(px(crate::ui::theme::ft(11.)))
                                     .text_color(colors::amber_light())
-                                    .child("Remote URL uses unencrypted HTTP — HTTPS (e.g. Cloudflare Tunnel) is recommended."),
+                                    .child("An address outside your home network starts with http://, so passwords would travel unencrypted. Use https:// if your server has it."),
                             )
                         },
                     ),
@@ -740,7 +740,7 @@ impl StartupWizardModal {
                             .text_size(px(crate::ui::theme::ft(11.)))
                             .font_weight(gpui::FontWeight::BOLD)
                             .text_color(colors::text_muted())
-                            .child("FRIENDLY SERVER NAME (OPTIONAL)"),
+                            .child("NAME (OPTIONAL)"),
                     )
                     .child(
                         div()
@@ -906,7 +906,7 @@ impl StartupWizardModal {
                                     this.auth_error = None;
                                     cx.notify();
                                 }))
-                                .child(if is_man { "Select Profile" } else { "Manual Login" }),
+                                .child(if is_man { "Choose a profile" } else { "Use username & password" }),
                         )
                     }),
             )

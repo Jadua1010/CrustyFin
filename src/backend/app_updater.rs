@@ -891,7 +891,7 @@ mod tests {
     #[test]
     fn validate_external_http_url_rejects_dangerous_schemes_and_injections() {
         assert!(validate_external_http_url("https://github.com/denindavis01/CrustyFin/releases").is_ok());
-        assert!(validate_external_http_url("http://192.168.2.104:8096").is_ok());
+        assert!(validate_external_http_url("http://192.168.1.20:8096").is_ok());
         assert!(validate_external_http_url("file:///C:/Windows/System32/cmd.exe").is_err());
         assert!(validate_external_http_url("javascript:alert(1)").is_err());
         assert!(validate_external_http_url("ms-msdt:/id PCWDiagnostic").is_err());

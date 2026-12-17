@@ -9,6 +9,10 @@
 //!
 //! Use it as the text child of a `.truncate()` div:
 //! `div().min_w_0().truncate().child(ellipsis(title))`.
+//!
+//! When that div is sized by its text inside a flex row (no `flex_1`, say a name followed by a
+//! tag), make it `.flex()` too. Taffy's sizing pass on a block div lays its child out again at
+//! min-content width, and a cached final layout of the div then keeps the label at "…".
 
 use gpui::{
     App, AvailableSpace, Bounds, Element, ElementId, GlobalElementId, InspectorElementId,

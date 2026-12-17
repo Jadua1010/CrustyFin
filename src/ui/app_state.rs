@@ -184,10 +184,8 @@ pub enum ViewCategory {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ActiveModal {
     StartupWizard,
-    ProfileSwitcher {
-        initial_tab_servers: bool,
-        initial_server_url: Option<String>,
-    },
+    /// `sign_in_to`: open on signing in to that saved server rather than the overview.
+    ProfileSwitcher { sign_in_to: Option<String> },
     Settings(SettingsTab),
     QuickSearch,
     ServerDashboard,
@@ -211,7 +209,6 @@ pub enum ActiveModal {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsTab {
-    Servers,
     HomeLayout,
     Preferences,
     Engine,
@@ -486,10 +483,7 @@ impl CrustyFinState {
         let initial_modal = if saved_servers.is_empty() {
             Some(ActiveModal::StartupWizard)
         } else if active_session.is_none() {
-            Some(ActiveModal::ProfileSwitcher {
-                initial_tab_servers: true,
-                initial_server_url: None,
-            })
+            Some(ActiveModal::ProfileSwitcher { sign_in_to: None })
         } else {
             None
         };
@@ -784,37 +778,21 @@ impl CrustyFinState {
         temp.normalized_endpoints()
     }
 
-    pub fn open_profile_switcher(
-        &mut self,
-        initial_tab_servers: bool,
-        initial_server_url: Option<String>,
-        cx: &mut Context<Self>,
-    ) {
-        self.active_modal = Some(ActiveModal::ProfileSwitcher {
-            initial_tab_servers,
-            initial_server_url,
-        });
+    /// Open Profiles & Servers, on signing in to `sign_in_to` (a saved server's address) if
+    /// given.
+    pub fn open_profile_switcher(&mut self, sign_in_to: Option<String>, cx: &mut Context<Self>) {
+        self.active_modal = Some(ActiveModal::ProfileSwitcher { sign_in_to });
         cx.notify();
     }
 
-    pub fn preferred_profile_for_server(&self, server: &JellyfinServer) -> Option<JellyfinSession> {
-        if self.session_auth_failed
-            && self
-                .active_session
-                .as_ref()
-                .is_some_and(|s| server.matches_url(&s.server_url))
-        {
-            return None;
-        }
-        let candidates: Vec<&JellyfinSession> = self
-            .saved_profiles
-            .iter()
-            .filter(|p| server.matches_url(&p.server_url))
-            .collect();
-        match candidates.as_slice() {
-            [profile] if !profile.token.is_empty() => Some((*profile).clone()),
-            _ => None,
-        }
+    /// Whether the top bar says Offline: set by the connectivity monitor after failed probes
+    /// (with several servers, only when none can be reached), and not while the first answer
+    /// after signing in or switching is still on its way.
+    pub fn shows_offline(&self) -> bool {
+        self.active_session.is_some()
+            && !self.any_server_online()
+            && !self.is_initializing
+            && !(self.is_loading_content && !self.content_load_failed)
     }
 
     pub fn server_display_label(&self, server: &JellyfinServer) -> String {
@@ -1131,7 +1109,7 @@ impl CrustyFinState {
             self.active_modal = Some(ActiveModal::StartupWizard);
             cx.notify();
         } else {
-            self.open_profile_switcher(false, None, cx);
+            self.open_profile_switcher(None, cx);
         }
     }
 
@@ -2246,7 +2224,7 @@ impl CrustyFinState {
             self.active_modal = None;
             cx.notify();
         } else if !self.saved_servers.is_empty() {
-            self.open_profile_switcher(false, None, cx);
+            self.open_profile_switcher(None, cx);
         } else {
             self.active_modal = Some(ActiveModal::StartupWizard);
             cx.notify();
