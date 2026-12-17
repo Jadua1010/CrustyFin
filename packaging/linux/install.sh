@@ -1,0 +1,36 @@
+#!/bin/sh
+# Installs CrustyFin for the current user: the `crustyfin` command, an app menu entry and the
+# dock icon. Run it from the extracted release folder. `./install.sh --uninstall` removes them.
+set -eu
+
+here=$(cd "$(dirname "$0")" && pwd)
+bin="${XDG_BIN_HOME:-$HOME/.local/bin}/crustyfin"
+data="${XDG_DATA_HOME:-$HOME/.local/share}"
+icon="$data/icons/hicolor/1024x1024/apps/crustyfin.png"
+launcher="$data/applications/com.crustyfin.desktop.desktop"
+
+refresh_menus() {
+	update-desktop-database "$data/applications" >/dev/null 2>&1 || true
+	gtk-update-icon-cache -q -t "$data/icons/hicolor" >/dev/null 2>&1 || true
+}
+
+if [ "${1:-}" = "--uninstall" ]; then
+	rm -f "$bin" "$icon" "$launcher"
+	refresh_menus
+	echo "CrustyFin removed. Your settings and sign-ins were kept."
+	exit 0
+fi
+
+install -Dm755 "$here/crustyfin" "$bin"
+install -Dm644 "$here/crustyfin.png" "$icon"
+
+# Desktop sessions often don't search ~/.local/bin, so the launcher names the exact files.
+escape() { printf '%s' "$1" | sed 's/[\\&|]/\\&/g'; }
+mkdir -p "$(dirname "$launcher")"
+sed -e "s|^Exec=.*|Exec=\"$(escape "$bin")\"|" \
+	-e "s|^Icon=.*|Icon=$(escape "$icon")|" \
+	"$here/com.crustyfin.desktop.desktop" >"$launcher"
+chmod 644 "$launcher"
+refresh_menus
+
+echo "CrustyFin installed. Open it from your app menu, or run: $bin"

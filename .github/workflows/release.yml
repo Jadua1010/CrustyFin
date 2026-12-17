@@ -259,7 +259,9 @@ jobs:
 
   build-linux:
     name: Linux (x86_64)
-    runs-on: ubuntu-22.04 # oldest supported glibc, so the binary runs on older distros
+    # The binary needs the glibc it was built against or newer. 24.04 (glibc 2.39) is the oldest
+    # runner that ships libmpv2, which the playback test below installs.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -310,6 +312,14 @@ jobs:
       - name: Build Linux release binary
         run: cargo build --release --locked --target x86_64-unknown-linux-gnu
 
+      # A runner upgrade once raised this to 2.43 and the binary stopped starting on most distros.
+      - name: Check the binary still runs on glibc 2.39
+        run: |
+          need=$(objdump -T target/x86_64-unknown-linux-gnu/release/crustyfin |
+            grep -o 'GLIBC_[0-9][0-9.]*' | sed 's/GLIBC_//' | sort -uV | tail -1)
+          echo "Newest glibc the binary needs: $need"
+          test "$(printf '%s\n' "$need" 2.39 | sort -V | tail -1)" = 2.39
+
       - name: Package Linux artifacts
         run: |
           mkdir -p dist/linux_pkg
@@ -318,16 +328,20 @@ jobs:
           cp LICENSE dist/linux_pkg/LICENSE
           cp packaging/macos/icon.png dist/linux_pkg/crustyfin.png
           cp packaging/linux/com.crustyfin.desktop.desktop dist/linux_pkg/
+          install -m755 packaging/linux/install.sh dist/linux_pkg/install.sh
           cat << 'EOF' > dist/linux_pkg/README.txt
           CrustyFin for Linux (x86_64)
 
-          Run:
+          Run without installing:
             ./crustyfin
 
-          Install (app menu + dock icon):
-            install -Dm755 crustyfin ~/.local/bin/crustyfin
-            install -Dm644 crustyfin.png ~/.local/share/icons/crustyfin.png
-            install -Dm644 com.crustyfin.desktop.desktop ~/.local/share/applications/com.crustyfin.desktop.desktop
+          Install for your user (app menu entry and dock icon):
+            ./install.sh
+
+          Uninstall:
+            ./install.sh --uninstall
+
+          Needs glibc 2.39 or newer (Ubuntu 24.04, Debian 13, Fedora 40 and later).
 
           Dependencies:
             Install mpv / libmpv via your system package manager so in-app and external playback work:
