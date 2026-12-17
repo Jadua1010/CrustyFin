@@ -1,3 +1,4 @@
 # Linux reads these as-is; a Windows checkout must not add carriage returns.
 *.sh text eol=lf
 *.desktop text eol=lf
+packaging/linux/AppRun text eol=lf

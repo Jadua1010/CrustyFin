@@ -361,9 +361,14 @@ fn select_platform_app_asset(assets: &[GhReleaseAsset]) -> Option<&GhReleaseAsse
     }
     #[cfg(all(not(any(target_os = "windows", target_os = "macos")), target_arch = "x86_64"))]
     {
-        assets
-            .iter()
-            .find(|a| a.name.eq_ignore_ascii_case("CrustyFin-linux-x86_64.tar.gz"))
+        // Running from an AppImage (its runtime sets $APPIMAGE): offer the AppImage again.
+        let appimage = std::env::var_os("APPIMAGE")
+            .and_then(|_| assets.iter().find(|a| a.name.eq_ignore_ascii_case("CrustyFin-x86_64.AppImage")));
+        appimage.or_else(|| {
+            assets
+                .iter()
+                .find(|a| a.name.eq_ignore_ascii_case("CrustyFin-linux-x86_64.tar.gz"))
+        })
     }
     #[cfg(all(not(any(target_os = "windows", target_os = "macos")), target_arch = "aarch64"))]
     {
@@ -557,6 +562,11 @@ pub async fn download_and_install_app_update(info: &AppUpdateInfo) -> Result<App
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
+        // A new AppImage is ready to run from the folder shown.
+        if asset_name.ends_with(".AppImage") {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&archive_path, std::fs::Permissions::from_mode(0o755));
+        }
         let _ = open_directory(&updates_dir);
         Ok(AppUpdateApplyResult::Revealed(archive_path))
     }
