@@ -9,7 +9,7 @@ use gpui::{
 };
 
 use crate::backend::models::HomeSectionKind;
-use crate::ui::app_state::{ActiveModal, CrustyFinState, SettingsTab, ViewCategory};
+use crate::ui::app_state::{ActiveModal, CrustyFinState, SettingsTab, ToastAction, ViewCategory};
 use crate::ui::components::{
     catalog_live_tv::render_live_tv_catalog,
     catalog_movies::{render_custom_collection_catalog, render_movies_catalog},
@@ -415,20 +415,22 @@ impl CrustyFinApp {
                 ActiveModal::EditImages {
                     item_id,
                     item_name,
+                    origin,
                     ..
                 } => MountedModal::EditImages(
-                    cx.new(|cx| EditImagesModal::new(st, item_id, item_name, cx)),
+                    cx.new(|cx| EditImagesModal::new(st, item_id, item_name, origin, cx)),
                 ),
                 ActiveModal::EditMetadata {
                     item_id,
                     item_name,
                     item_type,
                     initial_identify,
+                    origin,
                 } => MountedModal::EditMetadata(cx.new(|cx| {
-                    EditMetadataModal::new(st, item_id, item_name, item_type, initial_identify, cx)
+                    EditMetadataModal::new(st, item_id, item_name, item_type, initial_identify, origin, cx)
                 })),
-                ActiveModal::MediaInfo(item_id) => {
-                    MountedModal::MediaInfo(cx.new(|cx| MediaInfoModal::new(st, item_id, cx)))
+                ActiveModal::MediaInfo(item_id, origin) => {
+                    MountedModal::MediaInfo(cx.new(|cx| MediaInfoModal::new(st, item_id, origin, cx)))
                 }
             }
         });
@@ -447,7 +449,7 @@ impl CrustyFinApp {
         cx: &mut Context<Self>,
     ) {
         self.state.update(cx, |s, cx| {
-            if s.active_session.is_some() {
+            if s.active_session.is_some() && s.active_modal.is_none() {
                 s.active_modal = Some(ActiveModal::QuickSearch);
                 cx.notify();
             }
@@ -471,7 +473,7 @@ impl CrustyFinApp {
         cx: &mut Context<Self>,
     ) {
         self.state.update(cx, |s, cx| {
-            if s.active_session.is_some() {
+            if s.active_session.is_some() && s.active_modal.is_none() {
                 s.active_modal = Some(ActiveModal::Settings(SettingsTab::HomeLayout));
                 cx.notify();
             }
@@ -517,12 +519,16 @@ impl CrustyFinApp {
         });
     }
 
-    /// Dismisses the topmost popover, modal, or music overlay before falling back to page history.
+    /// Escape and mouse Back can dismiss a text menu above a dialog, but only
+    /// the dialog's X can dismiss the dialog itself.
     fn dismiss_active_overlay(s: &mut CrustyFinState, cx: &mut Context<CrustyFinState>) -> bool {
         if s.text_input_menu.is_some() {
             s.text_input_menu = None;
             cx.notify();
             return true;
+        }
+        if s.active_modal.is_some() {
+            return false;
         }
         if s.context_menu.is_some() {
             s.context_menu = None;
@@ -543,22 +549,6 @@ impl CrustyFinApp {
             cx.notify();
             return true;
         }
-        if let Some(m) = &s.active_modal {
-            let can_dismiss = match m {
-                ActiveModal::StartupWizard => false,
-                ActiveModal::ProfileSwitcher { .. } => s.active_session.is_some(),
-                _ => true,
-            };
-            if can_dismiss {
-                if matches!(m, ActiveModal::Settings(_)) {
-                    s.dismiss_settings_modal(cx);
-                } else {
-                    s.active_modal = None;
-                    cx.notify();
-                }
-                return true;
-            }
-        }
         if let Some(mp) = s.music_player.as_mut()
             && (mp.art_expanded || mp.queue_open)
         {
@@ -576,7 +566,9 @@ impl CrustyFinApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(player) = self.state.read(cx).active_inbuilt_player.clone() {
+        if self.state.read(cx).active_modal.is_none()
+            && let Some(player) = self.state.read(cx).active_inbuilt_player.clone()
+        {
             player.update(cx, |v, cx| v.handle_escape(window, cx));
             return;
         }
@@ -707,7 +699,8 @@ impl CrustyFinApp {
                         it.media_type.as_deref(),
                     ) {
                         self.state.update(cx, |s, cx| {
-                            s.active_modal = Some(ActiveModal::MediaInfo(it.id));
+                            let (origin, id) = s.admin_target(&it);
+                            s.active_modal = Some(ActiveModal::MediaInfo(id, origin));
                             cx.notify();
                         });
                         cx.stop_propagation();
@@ -989,7 +982,9 @@ impl Render for CrustyFinApp {
                     .on_mouse_down(
                         MouseButton::Navigate(gpui::NavigationDirection::Back),
                         cx.listener(|this, _, window, cx| {
-                            if let Some(player) = this.state.read(cx).active_inbuilt_player.clone() {
+                            if this.state.read(cx).active_modal.is_none()
+                                && let Some(player) = this.state.read(cx).active_inbuilt_player.clone()
+                            {
                                 player.update(cx, |v, cx| v.handle_escape(window, cx));
                                 cx.stop_propagation();
                                 return;
@@ -1495,8 +1490,12 @@ impl Render for CrustyFinApp {
             })
             // Bottom-right Toast Banner
             .when_some(toast, |root, t| {
+                let action_t = transitions::is_hover_animated("toast-action");
+                let st_action = entity.clone();
                 root.child(
                     div()
+                        .id("app-toast")
+                        .occlude()
                         .absolute()
                         .bottom(px(if has_music_bar { bar_h + 18.0 } else { 24.0 }))
                         .right(px(24.))
@@ -1535,6 +1534,46 @@ impl Render for CrustyFinApp {
                             },
                         ))
                         .child(t.message)
+                        .when_some(t.action, |el, action| {
+                            el.child(
+                                div()
+                                    .id("toast-action")
+                                    .cursor(CursorStyle::PointingHand)
+                                    .ml(px(4.))
+                                    .px(px(10.))
+                                    .py(px(3.))
+                                    .rounded(radii::pill())
+                                    .border_1()
+                                    .border_color(lerp_hsla(
+                                        colors::border_medium(),
+                                        colors::accent(),
+                                        action_t,
+                                    ))
+                                    .bg(lerp_hsla(
+                                        gpui::rgba(0x00000000).into(),
+                                        colors::pill_hover(),
+                                        action_t,
+                                    ))
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_color(colors::text_primary())
+                                    .on_hover(|hovered, window, cx| {
+                                        transitions::set_target(
+                                            "toast-action",
+                                            if *hovered { 1.0 } else { 0.0 },
+                                            150,
+                                            window,
+                                            cx,
+                                        );
+                                    })
+                                    .on_click(move |_, _, cx| {
+                                        cx.stop_propagation();
+                                        st_action.update(cx, |s, cx| match action {
+                                            ToastAction::UndoRemoval(id) => s.undo_row_removal(id, cx),
+                                        });
+                                    })
+                                    .child(action.label()),
+                            )
+                        })
                         .with_animation(
                             "toast-slide-in",
                             Animation::new(Duration::from_millis(160)).with_easing(gpui::ease_out_quint()),

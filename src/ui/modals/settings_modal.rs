@@ -306,14 +306,22 @@ impl SettingsModal {
         let servers = self.app_state.read(cx).saved_servers.clone();
         let jf = self.app_state.read(cx).jellyfin.clone();
         for srv in servers {
+            let Ok(expected) = self.app_state.read(cx).cache.jellyfin_id(&srv) else {
+                continue;
+            };
             let sid = srv.id.clone();
             let (local_ep, remote_ep) = srv.normalized_endpoints();
-            self.ping_states.insert(sid.clone(), SettingsPingState::Checking);
+            self.ping_states
+                .insert(sid.clone(), SettingsPingState::Checking);
             let jf_c = jf.clone();
             cx.spawn(async move |this, cx| {
                 let res = crate::tokio_rt::run_tokio(async move {
-                    jf_c.resolve_best_endpoint(local_ep.as_deref(), remote_ep.as_deref())
-                        .await
+                    jf_c.resolve_verified_endpoint(
+                        local_ep.as_deref(),
+                        remote_ep.as_deref(),
+                        expected.as_deref(),
+                    )
+                    .await
                 })
                 .await;
                 let _ = this.update(cx, |this, cx| {
@@ -327,7 +335,11 @@ impl SettingsModal {
                                 },
                             );
                             this.app_state.update(cx, |st, _| {
-                                let _ = st.cache.update_server_ping(&ep.url, ep.ping_ms, &ep.info.version);
+                                let _ = st.cache.update_server_ping(
+                                    &ep.url,
+                                    ep.ping_ms,
+                                    &ep.info.version,
+                                );
                                 st.persist_from_cache();
                             });
                         }
@@ -348,35 +360,9 @@ impl SettingsModal {
         }
         let saved_profile = self.app_state.read(cx).preferred_profile_for_server(&srv);
         if let Some(mut sess) = saved_profile {
-            let jf = self.app_state.read(cx).jellyfin.clone();
-            let (local_ep, remote_ep) = srv.normalized_endpoints();
-            self.is_connecting = true;
-            self.connect_error = None;
-            cx.notify();
-            cx.spawn(async move |this, cx| {
-                let l = local_ep.clone();
-                let r = remote_ep.clone();
-                let res = crate::tokio_rt::run_tokio(async move {
-                    jf.resolve_best_endpoint(l.as_deref(), r.as_deref()).await
-                })
-                .await;
-                let _ = this.update(cx, |this, cx| {
-                    this.is_connecting = false;
-                    match res {
-                        Ok(ep) => {
-                            sess.server_url = ep.url;
-                            sess.local_url = local_ep;
-                            sess.remote_url = remote_ep;
-                            this.app_state.update(cx, |s, cx| s.activate_session(sess, cx));
-                        }
-                        Err(e) => {
-                            this.connect_error = Some(crate::backend::jellyfin::user_facing_error(&e));
-                        }
-                    }
-                    cx.notify();
-                });
-            })
-            .detach();
+            (sess.local_url, sess.remote_url) = srv.normalized_endpoints();
+            self.app_state
+                .update(cx, |s, cx| s.activate_session(sess, cx));
         } else {
             self.app_state.update(cx, |s, cx| {
                 s.open_profile_switcher(false, Some(srv.url.clone()), cx);
@@ -422,6 +408,8 @@ impl SettingsModal {
             };
 
         let jf = self.app_state.read(cx).jellyfin.clone();
+        let cache = self.app_state.read(cx).cache.clone();
+        let generation = self.app_state.read(cx).content_generation;
         self.is_connecting = true;
         self.connect_error = None;
         cx.notify();
@@ -430,10 +418,16 @@ impl SettingsModal {
             let l_req = local_ep.clone();
             let r_req = remote_ep.clone();
             let res = crate::tokio_rt::run_tokio(async move {
+                let expected = cache.expected_identity(l_req.as_deref(), r_req.as_deref())?;
                 let ep = jf
-                    .resolve_best_endpoint(l_req.as_deref(), r_req.as_deref())
+                    .resolve_verified_endpoint(
+                        l_req.as_deref(),
+                        r_req.as_deref(),
+                        expected.as_deref(),
+                    )
                     .await?;
-                let auth = jf.authenticate(&ep.url, &user, &pass).await?;
+                let mut auth = jf.authenticate(&ep.url, &user, &pass).await?;
+                auth.bind_server(&ep.info.id)?;
                 anyhow::Ok(JellyfinSession {
                     server_url: ep.url,
                     user_id: auth.user.id,
@@ -450,9 +444,13 @@ impl SettingsModal {
 
             let _ = this.update(cx, |this, cx| {
                 this.is_connecting = false;
+                if this.app_state.read(cx).content_generation != generation {
+                    return;
+                }
                 match res {
                     Ok(sess) => {
-                        this.app_state.update(cx, |s, cx| s.activate_session(sess, cx));
+                        this.app_state
+                            .update(cx, |s, cx| s.activate_session(sess, cx));
                     }
                     Err(e) => {
                         this.connect_error = Some(crate::backend::jellyfin::user_facing_error(&e));
@@ -516,8 +514,27 @@ impl SettingsModal {
         self.flash_saved(cx);
     }
 
+    /// Where libmpv comes from the system's packages (Linux), say so instead of checking for or
+    /// downloading a release, which doesn't exist there. Returns whether it did.
+    fn show_libmpv_package_hint(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(hint) = mpv_runner::libmpv_package_hint() else {
+            return false;
+        };
+        self.libmpv_status = mpv_runner::detect_libmpv_status();
+        self.libmpv_msg = Some(if self.libmpv_status.available {
+            (
+                "Uses your system's libmpv. Your package manager keeps it up to date.".into(),
+                false,
+            )
+        } else {
+            (hint.into(), true)
+        });
+        cx.notify();
+        true
+    }
+
     fn check_libmpv_update(&mut self, cx: &mut Context<Self>) {
-        if self.libmpv_checking {
+        if self.libmpv_checking || self.show_libmpv_package_hint(cx) {
             return;
         }
         self.libmpv_status = mpv_runner::detect_libmpv_status();
@@ -563,7 +580,7 @@ impl SettingsModal {
     }
 
     fn install_or_update_libmpv(&mut self, cx: &mut Context<Self>) {
-        if self.libmpv_installing {
+        if self.libmpv_installing || self.show_libmpv_package_hint(cx) {
             return;
         }
         self.libmpv_installing = true;
@@ -2790,6 +2807,8 @@ impl Render for SettingsModal {
             .collect();
         let prefs = st.media_prefs.clone();
         let home_prefs = st.home_prefs.normalized();
+        let fed_sync_watched = st.federation_settings.sync_watched;
+        let fed_sync_favorites = st.federation_settings.sync_favorites;
         let vp = window.viewport_size();
         let metrics = DisplayMetrics::compute_for(vp.width.into(), vp.height.into(), &home_prefs);
         let ui_scale = metrics.scale;
@@ -2809,16 +2828,8 @@ impl Render for SettingsModal {
                 && local_norm.to_ascii_lowercase().starts_with("http://")
                 && !is_probable_local_url(&local_norm));
 
-        div()
-            .id("settings-backdrop")
-            .occlude()
-            .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
-            .absolute()
-            .inset_0()
-            .bg(colors::overlay_backdrop())
-            .flex()
+        super::modal_backdrop("settings-backdrop")
             .items_center()
-            .justify_center()
             .p(px(metrics.s(24.)))
             .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, _, cx| {
                 if let Some(slider) = this.dragging_slider {
@@ -2834,14 +2845,6 @@ impl Render for SettingsModal {
                     }
                 }),
             )
-            .on_click(cx.listener(|this, _, _, cx| {
-                if this.dragging_slider.take().is_some() {
-                    return;
-                }
-                this.app_state.update(cx, |s, cx| {
-                    s.dismiss_settings_modal(cx);
-                });
-            }))
             .child(
                 div()
                     .id("settings-panel")
@@ -2857,7 +2860,6 @@ impl Render for SettingsModal {
                     .border_color(colors::border_subtle())
                     .shadow_2xl()
                     .overflow_hidden()
-                    .on_click(|_, _, cx| cx.stop_propagation())
                     .flex()
                     .flex_col()
                     // Header
@@ -3782,7 +3784,42 @@ impl Render for SettingsModal {
                                                     .text_color(colors::text_muted())
                                                     .child("Applies to the built-in player. Up next appears when the credits start (if your server has their timestamps) or near the end. Press N or the next button to skip ahead any time."),
                                             ),
-                                    ),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(10.))
+                                            .child(
+                                                div()
+                                                    .text_size(px(crate::ui::theme::ft(12.)))
+                                                    .font_weight(gpui::FontWeight::BOLD)
+                                                    .text_color(colors::text_muted())
+                                                    .child("UNIFIED LIBRARY: WATCHED STATE"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .grid()
+                                                    .grid_cols(2)
+                                                    .gap(px(10.))
+                                                    .child(sync_card(SyncChoice::Watched, true, "Sync Across Servers", "Marking a title watched marks it on every server that has it", fed_sync_watched, cx))
+                                                    .child(sync_card(SyncChoice::Watched, false, "Each Server Separately", "Only the server you watched on is updated", fed_sync_watched, cx)),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(crate::ui::theme::ft(11.)))
+                                                    .text_color(colors::text_muted())
+                                                    .child("Resume positions always stay with the copy you played. Separate copies on the same server share watched and favorite changes."),
+                                            )
+                                            .child(div()
+                                                .text_size(px(crate::ui::theme::ft(12.)))
+                                                .font_weight(gpui::FontWeight::BOLD)
+                                                .text_color(colors::text_muted())
+                                                .child("UNIFIED LIBRARY · FAVORITES"))
+                                            .child(div().grid().grid_cols(2).gap(px(10.))
+                                                .child(sync_card(SyncChoice::Favorites, true, "Sync Across Servers", "Change favorites on every linked server that has this title", fed_sync_favorites, cx))
+                                                .child(sync_card(SyncChoice::Favorites, false, "Each Server Separately", "Change favorites on the selected version’s server", fed_sync_favorites, cx))),
+                                        ),
                                 SettingsTab::HomeLayout => {
                                     let sec_count = home_prefs.sections.len();
                                     let cur_scale = home_prefs.ui_scale;
@@ -4860,6 +4897,9 @@ impl Render for SettingsModal {
                                                     .child(ellipsis(ellipsize_middle(
                                                         &match &libmpv_status.path {
                                                             Some(p) => format!("Library: {}", p),
+                                                            None if mpv_runner::libmpv_package_hint().is_some() => {
+                                                                "Not installed".to_string()
+                                                            }
                                                             None => format!(
                                                                 "Not installed — installs to {}",
                                                                 libmpv_status.managed_dir.display()
@@ -5982,6 +6022,41 @@ fn next_episode_card(
                 cx.notify();
             });
             this.flash_saved(cx);
+        }),
+    )
+}
+
+#[derive(Clone, Copy, Debug)]
+enum SyncChoice {
+    Watched,
+    Favorites,
+}
+
+fn sync_card(
+    choice: SyncChoice,
+    sync: bool,
+    title: &'static str,
+    desc: &'static str,
+    cur_sync: bool,
+    cx: &mut Context<SettingsModal>,
+) -> impl IntoElement {
+    choice_card(
+        format!("st-fed-sync-{choice:?}-{}", if sync { "on" } else { "off" }),
+        title,
+        desc,
+        cur_sync == sync,
+        cx.listener(move |this, _, _, cx| {
+            let saved = this.app_state.update(cx, |s, cx| match choice {
+                SyncChoice::Watched => {
+                    s.set_federation_sync(sync, s.federation_settings.sync_favorites, cx)
+                }
+                SyncChoice::Favorites => {
+                    s.set_federation_sync(s.federation_settings.sync_watched, sync, cx)
+                }
+            });
+            if saved {
+                this.flash_saved(cx);
+            }
         }),
     )
 }

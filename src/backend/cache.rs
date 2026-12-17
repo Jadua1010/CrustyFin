@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 const SECRET_DPAPI_PREFIX: &str = "dpapi:v1:";
+/// Shows taken off Next Up (`HiddenNextUp`), for every account.
+const HIDDEN_NEXT_UP_KEY: &str = "next_up_hidden.v1";
 
 fn is_sensitive_setting_key(key: &str) -> bool {
     key == "active_session"
@@ -395,18 +397,39 @@ impl CacheManager {
         primary_image_tag: Option<&str>,
     ) -> Result<()> {
         let clean_url = normalize_server_url(server_url);
-        let conn = self.db_lock();
-        let servers = Self::load_servers_with_conn(&conn).unwrap_or_default();
-        let matched_server = servers.iter().find(|s| s.matches_url(&clean_url)).or_else(|| {
-            server_id.and_then(|sid| {
-                let tid = sid.trim();
-                if tid.is_empty() {
-                    None
-                } else {
-                    servers.iter().find(|s| s.id == format!("srv::{}", tid.to_lowercase()) || s.id == tid)
-                }
-            })
-        });
+        anyhow::ensure!(
+            !user_id.trim().is_empty() && !auth_token.trim().is_empty(),
+            "Sign in again to save this profile"
+        );
+        let protected_token = protect_secret(auth_token);
+        anyhow::ensure!(
+            !protected_token.is_empty(),
+            "Could not protect the sign-in token"
+        );
+        let mut db = self.db_lock();
+        let conn = db.transaction()?;
+        let servers = Self::load_servers_with_conn(&conn)?;
+        let matched_server = servers
+            .iter()
+            .find(|s| s.matches_url(&clean_url))
+            .or_else(|| {
+                server_id.and_then(|sid| {
+                    let tid = sid.trim();
+                    if tid.is_empty() {
+                        None
+                    } else {
+                        servers
+                            .iter()
+                            .find(|s| s.id == format!("srv::{}", tid.to_lowercase()) || s.id == tid)
+                    }
+                })
+            });
+        if let Some(server) = matched_server
+            && let Some(expected) = Self::saved_identity(&conn, &server.id)?
+            && server_id.is_some_and(|id| !id.eq_ignore_ascii_case(&expected))
+        {
+            anyhow::bail!("Server identity changed");
+        }
         let (local_url, remote_url) = matched_server
             .map(|s| s.normalized_endpoints())
             .unwrap_or_else(|| {
@@ -425,7 +448,9 @@ impl CacheManager {
         // Deduplicate existing profile rows for the same user on any endpoint of the same server
         let mut to_remove = Vec::new();
         {
-            let mut stmt = conn.prepare("SELECT id, server_url, server_id FROM server_profiles WHERE user_id = ?1")?;
+            let mut stmt = conn.prepare(
+                "SELECT id, server_url, server_id FROM server_profiles WHERE user_id = ?1",
+            )?;
             let rows = stmt.query_map(params![user_id], |row| {
                 Ok((
                     row.get::<_, String>(0)?,
@@ -439,7 +464,9 @@ impl CacheManager {
                     continue;
                 }
                 let same_url = server_urls_equal(&purl, &clean_url)
-                    || matched_server.map(|s| s.matches_url(&purl)).unwrap_or(false);
+                    || matched_server
+                        .map(|s| s.matches_url(&purl))
+                        .unwrap_or(false);
                 let same_sid = match (server_id, psid.as_deref()) {
                     (Some(a), Some(b)) => !a.trim().is_empty() && a.eq_ignore_ascii_case(b.trim()),
                     _ => false,
@@ -450,10 +477,9 @@ impl CacheManager {
             }
         }
         for pid in to_remove {
-            let _ = conn.execute("DELETE FROM server_profiles WHERE id = ?1", params![pid]);
+            conn.execute("DELETE FROM server_profiles WHERE id = ?1", params![pid])?;
         }
 
-        let protected_token = protect_secret(auth_token);
         conn.execute(
             "INSERT INTO server_profiles (id, server_url, user_id, username, auth_token, server_name, server_id, primary_image_tag, is_active, local_url, remote_url)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1, ?9, ?10)
@@ -480,6 +506,7 @@ impl CacheManager {
                 remote_url
             ],
         )?;
+        conn.commit()?;
         Ok(())
     }
 
@@ -509,7 +536,13 @@ impl CacheManager {
     }
 
     pub fn delete_profile(&self, server_url: Option<&str>, user_id: &str) -> Result<()> {
-        let conn = self.db_lock();
+        let mut db = self.db_lock();
+        let conn = db.transaction()?;
+        for server in Self::load_servers_with_conn(&conn)? {
+            if server_url.is_none_or(|url| server.matches_url(url)) {
+                Self::forget_links(&conn, &server.id, Some(user_id))?;
+            }
+        }
         if let Some(url) = server_url {
             let candidate_urls = self.server_candidate_urls_with_conn(&conn, url);
             let mut stmt = conn.prepare("SELECT id, server_url, local_url, remote_url FROM server_profiles WHERE user_id = ?1")?;
@@ -522,8 +555,14 @@ impl CacheManager {
             for (pid, purl, ploc, prem) in rows {
                 let matches = candidate_urls.iter().any(|cand| {
                     server_urls_equal(&purl, cand)
-                        || ploc.as_deref().map(|l| server_urls_equal(l, cand)).unwrap_or(false)
-                        || prem.as_deref().map(|r| server_urls_equal(r, cand)).unwrap_or(false)
+                        || ploc
+                            .as_deref()
+                            .map(|l| server_urls_equal(l, cand))
+                            .unwrap_or(false)
+                        || prem
+                            .as_deref()
+                            .map(|r| server_urls_equal(r, cand))
+                            .unwrap_or(false)
                 });
                 if matches {
                     conn.execute("DELETE FROM server_profiles WHERE id = ?1", params![pid])?;
@@ -535,12 +574,19 @@ impl CacheManager {
                 params![user_id],
             )?;
         }
+        conn.commit()?;
         Ok(())
     }
 
     pub fn clear_profiles(&self) -> Result<()> {
-        let conn = self.db_lock();
+        let mut db = self.db_lock();
+        let conn = db.transaction()?;
+        conn.execute(
+            "DELETE FROM app_settings WHERE key GLOB 'federation.v2::*'",
+            [],
+        )?;
         conn.execute("DELETE FROM server_profiles", [])?;
+        conn.commit()?;
         Ok(())
     }
 
@@ -687,19 +733,46 @@ impl CacheManager {
                 }
             });
 
-        let matched_by_sid = sid_hint.and_then(|sid| Self::find_server_id_for_jellyfin_id(&conn, sid));
+        let matched_by_sid =
+            sid_hint.and_then(|sid| Self::find_server_id_for_jellyfin_id(&conn, sid));
 
         let existing = all
             .iter()
             .find(|s| {
                 (!clean_active.is_empty() && s.matches_url(&clean_active))
-                    || req_local.as_deref().map(|l| s.matches_url(l)).unwrap_or(false)
-                    || req_remote.as_deref().map(|r| s.matches_url(r)).unwrap_or(false)
+                    || req_local
+                        .as_deref()
+                        .map(|l| s.matches_url(l))
+                        .unwrap_or(false)
+                    || req_remote
+                        .as_deref()
+                        .map(|r| s.matches_url(r))
+                        .unwrap_or(false)
                     || matched_by_sid.as_deref() == Some(s.id.as_str())
                     || s.id == server.id
             })
             .cloned();
 
+        // An address already assigned to a different Jellyfin instance must not inherit its profiles.
+        if let Some(sid) = sid_hint {
+            for old in &all {
+                if (old.matches_url(&clean_active)
+                    || req_local.as_deref().is_some_and(|u| old.matches_url(u))
+                    || req_remote.as_deref().is_some_and(|u| old.matches_url(u))
+                    || old.id == server.id)
+                    && Self::saved_identity(&conn, &old.id)?
+                        .is_some_and(|s| !s.eq_ignore_ascii_case(sid))
+                {
+                    anyhow::bail!("This address belongs to a different saved Jellyfin server.");
+                }
+            }
+        }
+        if let (Some(existing), Some(known_id)) = (&existing, matched_by_sid.as_ref()) {
+            anyhow::ensure!(
+                &existing.id == known_id,
+                "These addresses belong to different saved servers"
+            );
+        }
         let resolved = if let Some(prev) = existing {
             let name = if preserve_existing_name && !prev.name.trim().is_empty() {
                 prev.name.clone()
@@ -712,9 +785,10 @@ impl CacheManager {
             let merged_local = req_local.or(prev_local);
             let mut merged_remote = req_remote.or(prev_remote);
             if let (Some(l), Some(r)) = (&merged_local, &merged_remote)
-                && server_urls_equal(l, r) {
-                    merged_remote = None;
-                }
+                && server_urls_equal(l, r)
+            {
+                merged_remote = None;
+            }
             let active_url = if !clean_active.is_empty() {
                 clean_active
             } else if let Some(ref l) = merged_local {
@@ -744,7 +818,11 @@ impl CacheManager {
             };
             let primary_for_id = req_local
                 .as_deref()
-                .or(if clean_active.is_empty() { None } else { Some(clean_active.as_str()) })
+                .or(if clean_active.is_empty() {
+                    None
+                } else {
+                    Some(clean_active.as_str())
+                })
                 .or(req_remote.as_deref())
                 .unwrap_or("");
             JellyfinServer {
@@ -780,6 +858,7 @@ impl CacheManager {
         &self,
         existing_id: &str,
         server: &JellyfinServer,
+        verified_id: &str,
     ) -> Result<JellyfinServer> {
         let clean_local = server
             .local_url
@@ -792,43 +871,78 @@ impl CacheManager {
             .map(normalize_server_url)
             .filter(|u| !u.is_empty());
         if let (Some(l), Some(r)) = (&clean_local, &clean_remote)
-            && server_urls_equal(l, r) {
-                clean_remote = None;
-            }
+            && server_urls_equal(l, r)
+        {
+            clean_remote = None;
+        }
         let fallback_url = normalize_server_url(&server.url);
-        let (final_local, final_remote, clean_url) = if clean_local.is_some() || clean_remote.is_some() {
-            let active = if !fallback_url.is_empty()
-                && (clean_local.as_deref().map(|l| server_urls_equal(l, &fallback_url)).unwrap_or(false)
-                    || clean_remote.as_deref().map(|r| server_urls_equal(r, &fallback_url)).unwrap_or(false))
-            {
-                fallback_url
+        let (final_local, final_remote, clean_url) =
+            if clean_local.is_some() || clean_remote.is_some() {
+                let active = if !fallback_url.is_empty()
+                    && (clean_local
+                        .as_deref()
+                        .map(|l| server_urls_equal(l, &fallback_url))
+                        .unwrap_or(false)
+                        || clean_remote
+                            .as_deref()
+                            .map(|r| server_urls_equal(r, &fallback_url))
+                            .unwrap_or(false))
+                {
+                    fallback_url
+                } else {
+                    clean_local
+                        .clone()
+                        .or_else(|| clean_remote.clone())
+                        .unwrap_or_default()
+                };
+                (clean_local, clean_remote, active)
             } else {
-                clean_local
-                    .clone()
-                    .or_else(|| clean_remote.clone())
-                    .unwrap_or_default()
+                let is_loc = is_probable_local_url(&fallback_url);
+                (
+                    if is_loc && !fallback_url.is_empty() {
+                        Some(fallback_url.clone())
+                    } else {
+                        None
+                    },
+                    if !is_loc && !fallback_url.is_empty() {
+                        Some(fallback_url.clone())
+                    } else {
+                        None
+                    },
+                    fallback_url,
+                )
             };
-            (clean_local, clean_remote, active)
-        } else {
-            let is_loc = is_probable_local_url(&fallback_url);
-            (
-                if is_loc && !fallback_url.is_empty() { Some(fallback_url.clone()) } else { None },
-                if !is_loc && !fallback_url.is_empty() { Some(fallback_url.clone()) } else { None },
-                fallback_url,
-            )
-        };
 
-        let conn = self.db_lock();
+        let mut db = self.db_lock();
+        let conn = db.transaction()?;
         let all = Self::load_servers_with_conn(&conn)?;
         let prev = all.iter().find(|s| s.id == existing_id).cloned();
+        anyhow::ensure!(prev.is_some(), "The saved server no longer exists");
+        anyhow::ensure!(
+            Self::find_server_id_for_jellyfin_id(&conn, verified_id)
+                .is_none_or(|id| id == existing_id),
+            "This instance is already saved separately"
+        );
+        anyhow::ensure!(
+            !verified_id.is_empty()
+                && Self::saved_identity(&conn, existing_id)?
+                    .is_none_or(|id| id.eq_ignore_ascii_case(verified_id)),
+            "Server identity changed"
+        );
 
         for other in &all {
             if other.id != existing_id
                 && ((!clean_url.is_empty() && other.matches_url(&clean_url))
-                    || final_local.as_deref().map(|l| other.matches_url(l)).unwrap_or(false)
-                    || final_remote.as_deref().map(|r| other.matches_url(r)).unwrap_or(false))
+                    || final_local
+                        .as_deref()
+                        .map(|l| other.matches_url(l))
+                        .unwrap_or(false)
+                    || final_remote
+                        .as_deref()
+                        .map(|r| other.matches_url(r))
+                        .unwrap_or(false))
             {
-                conn.execute("DELETE FROM saved_servers WHERE id = ?1", params![other.id])?;
+                anyhow::bail!("This address is already assigned to another saved server.");
             }
         }
 
@@ -892,10 +1006,17 @@ impl CacheManager {
             };
             for (old_pid, old_purl, uid, uname, tok, _sname, sid, tag) in profiles {
                 if prev_srv.matches_url(&old_purl) {
-                    let target_url = if clean_url.is_empty() { &old_purl } else { &clean_url };
+                    let target_url = if clean_url.is_empty() {
+                        &old_purl
+                    } else {
+                        &clean_url
+                    };
                     let new_pid = profile_scoped_key(target_url, &uid);
                     if new_pid != old_pid {
-                        conn.execute("DELETE FROM server_profiles WHERE id = ?1", params![old_pid])?;
+                        conn.execute(
+                            "DELETE FROM server_profiles WHERE id = ?1",
+                            params![old_pid],
+                        )?;
                     }
                     conn.execute(
                         "INSERT INTO server_profiles (id, server_url, user_id, username, auth_token, server_name, server_id, primary_image_tag, is_active, local_url, remote_url)
@@ -927,7 +1048,8 @@ impl CacheManager {
             }
         }
 
-        Self::save_server_with_conn(&conn, &resolved, &clean_url, None)?;
+        Self::save_server_with_conn(&conn, &resolved, &clean_url, Some(verified_id))?;
+        conn.commit()?;
         Ok(resolved)
     }
 
@@ -946,12 +1068,14 @@ impl CacheManager {
     }
 
     pub fn remove_server(&self, server_id_or_url: &str) -> Result<()> {
-        let conn = self.db_lock();
+        let mut db = self.db_lock();
+        let conn = db.transaction()?;
         let all = Self::load_servers_with_conn(&conn)?;
         let mut matching_urls: Vec<String> = Vec::new();
 
         for srv in &all {
             if srv.id == server_id_or_url || srv.matches_url(server_id_or_url) {
+                Self::forget_links(&conn, &srv.id, None)?;
                 matching_urls.push(srv.url.clone());
                 if let Some(ref l) = srv.local_url {
                     matching_urls.push(l.clone());
@@ -972,7 +1096,9 @@ impl CacheManager {
         // Remove orphaned saved profiles scoped to deleted server URL(s)
         let mut stmt = conn.prepare("SELECT id, server_url FROM server_profiles")?;
         let profs: Vec<(String, String)> = stmt
-            .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
             .filter_map(|r| r.ok())
             .collect();
         for (pid, purl) in profs {
@@ -982,6 +1108,8 @@ impl CacheManager {
                 conn.execute("DELETE FROM server_profiles WHERE id = ?1", params![pid])?;
             }
         }
+        drop(stmt);
+        conn.commit()?;
         Ok(())
     }
 
@@ -1009,6 +1137,10 @@ impl CacheManager {
         } else {
             val.to_string()
         };
+        anyhow::ensure!(
+            val.is_empty() || !stored.is_empty(),
+            "Could not protect saved setting"
+        );
         conn.execute(
             "INSERT INTO app_settings (key, value) VALUES (?1, ?2)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value;",
@@ -1175,6 +1307,149 @@ impl CacheManager {
         self.set_setting("mpv_settings", &json)
     }
 
+    /// Shows taken off Next Up, for every account on this device.
+    pub fn get_hidden_next_up(&self) -> Vec<super::models::HiddenNextUp> {
+        self.get_setting(HIDDEN_NEXT_UP_KEY)
+            .ok()
+            .flatten()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn set_hidden_next_up(&self, hidden: &[super::models::HiddenNextUp]) -> Result<()> {
+        let keep = hidden
+            .len()
+            .saturating_sub(super::models::HiddenNextUp::MAX_KEPT);
+        self.set_setting(HIDDEN_NEXT_UP_KEY, &serde_json::to_string(&hidden[keep..])?)
+    }
+
+    // The old global "federation" value has no owner. Never assign it to whoever signs in next.
+    fn federation_key(server_id: &str, user_id: &str) -> String {
+        format!("federation.v2::{}", serde_json::json!([server_id, user_id]))
+    }
+
+    pub fn get_federation_settings(
+        &self,
+        server_id: &str,
+        user_id: &str,
+    ) -> super::models::FederationSettings {
+        self.get_setting(&Self::federation_key(server_id, user_id))
+            .ok()
+            .flatten()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn set_federation_settings(
+        &self,
+        server_id: &str,
+        user_id: &str,
+        settings: &super::models::FederationSettings,
+    ) -> Result<()> {
+        self.set_setting(
+            &Self::federation_key(server_id, user_id),
+            &serde_json::to_string(settings)?,
+        )
+    }
+
+    // Forget both this profile's library and links to it from other profiles.
+    fn forget_links(conn: &Connection, server_id: &str, user_id: Option<&str>) -> Result<()> {
+        Self::forget_hidden_next_up(conn, server_id, user_id)?;
+        let mut stmt =
+            conn.prepare("SELECT key, value FROM app_settings WHERE key GLOB 'federation.v2::*'")?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for (key, raw) in rows {
+            let matches =
+                |sid: &str, uid: &str| sid == server_id && user_id.is_none_or(|id| id == uid);
+            let owner =
+                serde_json::from_str::<(String, String)>(key.trim_start_matches("federation.v2::"));
+            if owner.is_ok_and(|(s, u)| matches(&s, &u)) {
+                conn.execute("DELETE FROM app_settings WHERE key=?1", [&key])?;
+            } else if let Ok(mut settings) =
+                serde_json::from_str::<super::models::FederationSettings>(&raw)
+            {
+                let before = settings.members.len();
+                settings
+                    .members
+                    .retain(|m| !matches(&m.server_id, &m.user_id));
+                if before != settings.members.len() {
+                    conn.execute(
+                        "UPDATE app_settings SET value=?1 WHERE key=?2",
+                        params![serde_json::to_string(&settings)?, key],
+                    )?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    // The shows this profile took off Next Up go with it.
+    fn forget_hidden_next_up(
+        conn: &Connection,
+        server_id: &str,
+        user_id: Option<&str>,
+    ) -> Result<()> {
+        let raw: Option<String> = conn
+            .prepare("SELECT value FROM app_settings WHERE key=?1")?
+            .query_map([HIDDEN_NEXT_UP_KEY], |row| row.get(0))?
+            .next()
+            .transpose()?;
+        let Some(mut hidden) =
+            raw.and_then(|s| serde_json::from_str::<Vec<super::models::HiddenNextUp>>(&s).ok())
+        else {
+            return Ok(());
+        };
+        let before = hidden.len();
+        hidden.retain(|h| h.server_id != server_id || user_id.is_some_and(|u| u != h.user_id));
+        if hidden.len() != before {
+            conn.execute(
+                "UPDATE app_settings SET value=?1 WHERE key=?2",
+                params![serde_json::to_string(&hidden)?, HIDDEN_NEXT_UP_KEY],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Check both aliases before sending a password, including a login from Settings.
+    pub fn expected_identity(
+        &self,
+        local: Option<&str>,
+        remote: Option<&str>,
+    ) -> Result<Option<String>> {
+        let conn = self.db_lock();
+        let mut matching = Self::load_servers_with_conn(&conn)?
+            .into_iter()
+            .filter(|srv| {
+                local.is_some_and(|url| srv.matches_url(url))
+                    || remote.is_some_and(|url| srv.matches_url(url))
+            });
+        let Some(saved) = matching.next() else {
+            return Ok(None);
+        };
+        anyhow::ensure!(
+            matching.next().is_none(),
+            "These addresses belong to different saved servers"
+        );
+        Self::saved_identity(&conn, &saved.id)
+    }
+
+    pub fn jellyfin_id(&self, server: &JellyfinServer) -> Result<Option<String>> {
+        Self::saved_identity(&self.db_lock(), &server.id)
+    }
+
+    fn saved_identity(conn: &Connection, id: &str) -> Result<Option<String>> {
+        let sid: Option<String> = conn.query_row(
+            "SELECT jellyfin_server_id FROM saved_servers WHERE id=?1",
+            [id],
+            |row| row.get(0),
+        )?;
+        Ok(sid.filter(|s| !s.is_empty()))
+    }
+
     pub fn get_subtitle_settings(&self) -> super::models::SubtitleStyleSettings {
         self.get_setting("subtitle_appearance")
             .ok()
@@ -1207,6 +1482,164 @@ impl CacheManager {
 mod tests {
     use super::*;
     use crate::backend::models::{HomeSectionConfig, HomeSectionKind, UiScaleMode};
+
+    fn saved_server(cache: &CacheManager, key: &str) -> JellyfinServer {
+        let url = format!("https://{key}.example.test");
+        cache
+            .upsert_server_endpoints(
+                &JellyfinServer {
+                    id: key.into(),
+                    name: "Same name".into(),
+                    url: url.clone(),
+                    local_url: None,
+                    remote_url: Some(url),
+                    last_connected: None,
+                    last_username: None,
+                    last_user_id: None,
+                    ping_ms: None,
+                    version: None,
+                },
+                Some(key),
+                false,
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn links_belong_to_one_primary_account_and_forgetting_is_bidirectional() {
+        use crate::backend::models::{FederationMember, FederationSettings};
+        let cache = CacheManager::new_in_memory(std::env::temp_dir()).unwrap();
+        let a = saved_server(&cache, "a");
+        let b = saved_server(&cache, "b");
+        let link = |server: &JellyfinServer, user: &str| FederationSettings {
+            enabled: true,
+            sync_watched: false,
+            sync_favorites: false,
+            members: vec![FederationMember {
+                server_id: server.id.clone(),
+                server_url: server.url.clone(),
+                user_id: user.into(),
+            }],
+        };
+        let settings = link(&b, "kids");
+        cache
+            .set_setting("federation", &serde_json::to_string(&settings).unwrap())
+            .unwrap();
+        assert!(!cache.get_federation_settings(&a.id, "guest").enabled);
+        cache
+            .set_federation_settings(&a.id, "owner", &settings)
+            .unwrap();
+        assert_eq!(cache.get_federation_settings(&a.id, "owner"), settings);
+        assert!(!cache.get_federation_settings(&a.id, "guest").enabled);
+        assert!(!cache.get_federation_settings(&b.id, "owner").enabled);
+        cache
+            .set_federation_settings(&b.id, "kids", &link(&a, "owner"))
+            .unwrap();
+        cache
+            .set_federation_settings(&a.id, "guest", &link(&b, "other"))
+            .unwrap();
+        for uid in ["kids", "other"] {
+            cache
+                .save_profile(
+                    &b.url,
+                    uid,
+                    "Same name",
+                    "sample-token",
+                    None,
+                    Some("b"),
+                    None,
+                )
+                .unwrap();
+        }
+        cache.delete_profile(Some(&b.url), "kids").unwrap();
+        assert!(!cache.get_federation_settings(&b.id, "kids").enabled);
+        assert!(
+            cache
+                .get_federation_settings(&a.id, "owner")
+                .members
+                .is_empty()
+        );
+        assert_eq!(cache.get_saved_profiles().unwrap()[0].user_id, "other");
+        assert_eq!(
+            cache.get_federation_settings(&a.id, "guest"),
+            link(&b, "other")
+        );
+    }
+
+    #[test]
+    fn shows_taken_off_next_up_go_with_their_profile_or_server() {
+        use crate::backend::models::HiddenNextUp;
+        let cache = CacheManager::new_in_memory(std::env::temp_dir()).unwrap();
+        let a = saved_server(&cache, "a");
+        let b = saved_server(&cache, "b");
+        for uid in ["kids", "other"] {
+            cache
+                .save_profile(&b.url, uid, uid, "sample-token", None, Some("b"), None)
+                .unwrap();
+        }
+        let off = |server: &JellyfinServer, user: &str| HiddenNextUp {
+            server_id: server.id.clone(),
+            user_id: user.into(),
+            series_id: "show".into(),
+            episode_id: "e1".into(),
+        };
+        let all = [off(&a, "owner"), off(&b, "kids"), off(&b, "other")];
+        cache.set_hidden_next_up(&all).unwrap();
+        assert_eq!(cache.get_hidden_next_up(), all);
+
+        cache.delete_profile(Some(&b.url), "kids").unwrap();
+        assert_eq!(
+            cache.get_hidden_next_up(),
+            [off(&a, "owner"), off(&b, "other")]
+        );
+        cache.remove_server(&a.id).unwrap();
+        assert_eq!(cache.get_hidden_next_up(), [off(&b, "other")]);
+
+        let many: Vec<_> = (0..HiddenNextUp::MAX_KEPT + 3)
+            .map(|i| HiddenNextUp {
+                episode_id: i.to_string(),
+                ..off(&b, "other")
+            })
+            .collect();
+        cache.set_hidden_next_up(&many).unwrap();
+        let kept = cache.get_hidden_next_up();
+        assert_eq!(kept.len(), HiddenNextUp::MAX_KEPT);
+        assert_eq!(kept[0].episode_id, "3", "the oldest go first");
+        cache.remove_server(&b.id).unwrap();
+        assert!(
+            cache
+                .get_federation_settings(&a.id, "guest")
+                .members
+                .is_empty()
+        );
+        assert!(cache.get_saved_profiles().unwrap().is_empty());
+    }
+
+    #[test]
+    fn server_edits_reject_identity_and_address_collisions_without_changing_accounts() {
+        let cache = CacheManager::new_in_memory(std::env::temp_dir()).unwrap();
+        let a = saved_server(&cache, "a");
+        let b = saved_server(&cache, "b");
+        assert!(cache.expected_identity(Some(&a.url), Some(&b.url)).is_err());
+        assert_eq!(
+            cache
+                .expected_identity(None, Some(&a.url))
+                .unwrap()
+                .as_deref(),
+            Some("a")
+        );
+        assert!(cache.update_server_by_id(&a.id, &b, "a").is_err());
+        assert!(cache.update_server_by_id(&a.id, &a, "b").is_err());
+        assert!(cache.upsert_server_endpoints(&a, Some("b"), false).is_err());
+        assert!(
+            cache
+                .save_profile(&a.url, "viewer", "viewer", "token", None, Some("b"), None)
+                .is_err()
+        );
+        assert_eq!(cache.get_saved_servers().unwrap().len(), 2);
+        assert_eq!(cache.jellyfin_id(&a).unwrap().as_deref(), Some("a"));
+        assert_eq!(cache.jellyfin_id(&b).unwrap().as_deref(), Some("b"));
+    }
 
     #[test]
     fn in_memory_fallback_cache_has_full_schema() {
@@ -1373,7 +1806,7 @@ mod tests {
                 "Denin",
                 "tok-secret-xyz",
                 Some("Home"),
-                Some("srv-id"),
+                Some(&lan.id),
                 None,
             )
             .unwrap();

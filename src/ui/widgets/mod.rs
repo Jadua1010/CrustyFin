@@ -1,3 +1,4 @@
+pub mod breadcrumbs;
 pub mod cover_image;
 pub mod ellipsis_text;
 pub mod media_card;

@@ -1,6 +1,7 @@
 pub mod app_updater;
 pub mod audio_ranker;
 pub mod cache;
+pub mod federation;
 pub mod inbuilt_player;
 pub mod jellyfin;
 pub mod metadata;

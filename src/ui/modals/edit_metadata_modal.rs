@@ -27,6 +27,8 @@ pub struct EditMetadataModal {
     item_id: String,
     item_name: String,
     item_type: String,
+    /// The server the item is on; `None` for the signed-in server.
+    origin: Option<String>,
     tab: EditMetadataTab,
 
     loading: bool,
@@ -83,6 +85,7 @@ impl EditMetadataModal {
         item_name: String,
         item_type: Option<String>,
         initial_identify: bool,
+        origin: Option<String>,
         cx: &mut Context<Self>,
     ) -> Self {
         let resolved_type = item_type.unwrap_or_else(|| "Movie".to_string());
@@ -198,6 +201,7 @@ impl EditMetadataModal {
             item_id,
             item_name,
             item_type: resolved_type,
+            origin,
             tab: if initial_identify {
                 EditMetadataTab::Identify
             } else {
@@ -250,7 +254,7 @@ impl EditMetadataModal {
     }
 
     fn load_editable_metadata(&mut self, auto_search_identify: bool, cx: &mut Context<Self>) {
-        let Some(sess) = self.app_state.read(cx).active_session.clone() else {
+        let Some(sess) = self.app_state.read(cx).admin_session(self.origin.as_deref()) else {
             self.loading = false;
             self.error_message = Some("No active Jellyfin session".to_string());
             return;
@@ -404,7 +408,7 @@ impl EditMetadataModal {
             cx.notify();
             return;
         }
-        let Some(sess) = self.app_state.read(cx).active_session.clone() else {
+        let Some(sess) = self.app_state.read(cx).admin_session(self.origin.as_deref()) else {
             self.error_message = Some("No active Jellyfin session".to_string());
             cx.notify();
             return;
@@ -461,7 +465,7 @@ impl EditMetadataModal {
             return;
         }
         self.confirm_refresh = false;
-        let Some(sess) = self.app_state.read(cx).active_session.clone() else {
+        let Some(sess) = self.app_state.read(cx).admin_session(self.origin.as_deref()) else {
             return;
         };
         self.error_message = None;
@@ -503,7 +507,7 @@ impl EditMetadataModal {
             return;
         }
         self.confirm_apply_idx = None;
-        let Some(sess) = self.app_state.read(cx).active_session.clone() else {
+        let Some(sess) = self.app_state.read(cx).admin_session(self.origin.as_deref()) else {
             return;
         };
         let name = self.identify_name_input.read(cx).text().trim().to_string();
@@ -597,7 +601,7 @@ impl EditMetadataModal {
         let Some(result) = self.search_results.get(idx).cloned() else {
             return;
         };
-        let Some(sess) = self.app_state.read(cx).active_session.clone() else {
+        let Some(sess) = self.app_state.read(cx).admin_session(self.origin.as_deref()) else {
             return;
         };
         let target_id = self
@@ -677,23 +681,9 @@ impl Render for EditMetadataModal {
             self.item_type.clone()
         };
 
-        div()
-            .id("edit-meta-backdrop")
-            .occlude()
-            .absolute()
-            .inset_0()
-            .bg(colors::overlay_backdrop())
-            .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
-            .flex()
+        super::modal_backdrop("edit-meta-backdrop")
             .items_center()
-            .justify_center()
             .p(px(24.))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.app_state.update(cx, |s, cx| {
-                    s.active_modal = None;
-                    cx.notify();
-                });
-            }))
             .child(
                 div()
                     .id("edit-meta-panel")
@@ -707,7 +697,6 @@ impl Render for EditMetadataModal {
                     .border_color(colors::border_subtle())
                     .shadow_2xl()
                     .overflow_hidden()
-                    .on_click(|_, _, cx| cx.stop_propagation())
                     .flex()
                     .flex_col()
                     // Header
@@ -843,6 +832,7 @@ impl Render for EditMetadataModal {
                                                         item_id: iid,
                                                         item_name: iname,
                                                         item_type: itype,
+                                                        origin: this.origin.clone(),
                                                     });
                                                     cx.notify();
                                                 });
@@ -1138,68 +1128,43 @@ impl EditMetadataModal {
             )
             .child(
                 div()
+                    .id("em-save")
+                    .cursor(CursorStyle::PointingHand)
+                    .px(px(18.))
+                    .py(px(8.))
+                    .rounded(radii::pill())
+                    .bg(if busy {
+                        colors::pill_surface()
+                    } else {
+                        colors::accent()
+                    })
                     .flex()
                     .items_center()
-                    .gap(px(10.))
-                    .child(
-                        div()
-                            .id("em-cancel")
-                            .cursor(CursorStyle::PointingHand)
-                            .px(px(14.))
-                            .py(px(8.))
-                            .rounded(radii::pill())
-                            .text_size(px(crate::ui::theme::ft(12.)))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(colors::text_muted())
-                            .hover(|s| s.text_color(colors::text_primary()))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.app_state.update(cx, |s, cx| {
-                                    s.active_modal = None;
-                                    cx.notify();
-                                });
-                            }))
-                            .child("Cancel"),
-                    )
-                    .child(
-                        div()
-                            .id("em-save")
-                            .cursor(CursorStyle::PointingHand)
-                            .px(px(18.))
-                            .py(px(8.))
-                            .rounded(radii::pill())
-                            .bg(if busy {
-                                colors::pill_surface()
-                            } else {
-                                colors::accent()
-                            })
-                            .flex()
-                            .items_center()
-                            .gap(px(7.))
-                            .text_size(px(crate::ui::theme::ft(12.)))
-                            .font_weight(gpui::FontWeight::EXTRA_BOLD)
-                            .text_color(if busy {
-                                colors::text_muted()
-                            } else {
-                                colors::on_accent()
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.save_metadata(cx);
-                            }))
-                            .child(icon(
-                                IconName::Check,
-                                13.,
-                                if busy {
-                                    colors::text_muted()
-                                } else {
-                                    colors::on_accent()
-                                },
-                            ))
-                            .child(if self.saving {
-                                "Saving..."
-                            } else {
-                                "Save Metadata"
-                            }),
-                    ),
+                    .gap(px(7.))
+                    .text_size(px(crate::ui::theme::ft(12.)))
+                    .font_weight(gpui::FontWeight::EXTRA_BOLD)
+                    .text_color(if busy {
+                        colors::text_muted()
+                    } else {
+                        colors::on_accent()
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.save_metadata(cx);
+                    }))
+                    .child(icon(
+                        IconName::Check,
+                        13.,
+                        if busy {
+                            colors::text_muted()
+                        } else {
+                            colors::on_accent()
+                        },
+                    ))
+                    .child(if self.saving {
+                        "Saving..."
+                    } else {
+                        "Save Metadata"
+                    }),
             )
     }
 

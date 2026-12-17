@@ -6,6 +6,7 @@ use crate::ui::widgets::ellipsis_text::ellipsis;
 use std::collections::HashMap;
 
 use crate::backend::{
+    jellyfin::JellyfinAuthResponse,
     models::{JellyfinPublicUser, JellyfinServer, JellyfinSession},
     normalizer::{build_user_avatar_url, normalize_server_url},
 };
@@ -20,6 +21,7 @@ pub enum ProfileViewMode {
     Profiles,
     Password,
     ManualLogin,
+    QuickConnect,
     Servers,
     AddServer,
     EditServer,
@@ -45,6 +47,13 @@ pub struct ProfileSwitcherModal {
     delete_confirm_server_id: Option<String>,
     /// First click on "Sign Out" arms this; a second click within a few seconds signs out.
     sign_out_armed: bool,
+    /// Signing in to `target_server` adds it to the Unified Library instead of switching to it.
+    adding_to_unified: bool,
+    /// The Quick Connect code on show, and what is happening with it.
+    qc_code: Option<String>,
+    qc_status: Option<String>,
+    /// Bumped to stop a Quick Connect wait that was cancelled or replaced.
+    qc_epoch: u64,
 
     pass_input: Entity<TextInput>,
     manual_user_input: Entity<TextInput>,
@@ -183,6 +192,10 @@ impl ProfileSwitcherModal {
             ping_states: HashMap::new(),
             delete_confirm_server_id: None,
             sign_out_armed: false,
+            adding_to_unified: false,
+            qc_code: None,
+            qc_status: None,
+            qc_epoch: 0,
             pass_input,
             manual_user_input,
             manual_pass_input,
@@ -202,21 +215,30 @@ impl ProfileSwitcherModal {
         let cache = self.app_state.read(cx).cache.clone();
 
         for srv in servers {
+            let Ok(expected) = self.app_state.read(cx).cache.jellyfin_id(&srv) else {
+                continue;
+            };
             let sid = srv.id.clone();
             let (local_ep, remote_ep) = srv.normalized_endpoints();
-            self.ping_states.insert(sid.clone(), ServerPingState::Checking);
+            self.ping_states
+                .insert(sid.clone(), ServerPingState::Checking);
             let jf_c = jf.clone();
             let cache_c = cache.clone();
             cx.spawn(async move |this, cx| {
                 let res = crate::tokio_rt::run_tokio(async move {
-                    jf_c.resolve_best_endpoint(local_ep.as_deref(), remote_ep.as_deref())
-                        .await
+                    jf_c.resolve_verified_endpoint(
+                        local_ep.as_deref(),
+                        remote_ep.as_deref(),
+                        expected.as_deref(),
+                    )
+                    .await
                 })
                 .await;
                 let _ = this.update(cx, |this, cx| {
                     match res {
                         Ok(ep) => {
-                            let _ = cache_c.update_server_ping(&ep.url, ep.ping_ms, &ep.info.version);
+                            let _ =
+                                cache_c.update_server_ping(&ep.url, ep.ping_ms, &ep.info.version);
                             this.app_state.update(cx, |s, _| s.persist_from_cache());
                             this.ping_states.insert(
                                 sid,
@@ -245,6 +267,11 @@ impl ProfileSwitcherModal {
         };
         let jf = self.app_state.read(cx).jellyfin.clone();
         let (local_ep, remote_ep) = srv.normalized_endpoints();
+        let Ok(expected) = self.app_state.read(cx).cache.jellyfin_id(&srv) else {
+            self.error_msg = Some("Could not read the saved server identity".into());
+            cx.notify();
+            return;
+        };
         let expected_id = srv.id.clone();
         self.public_users.clear();
         self.loading_users = true;
@@ -253,7 +280,11 @@ impl ProfileSwitcherModal {
         cx.spawn(async move |this, cx| {
             let res = crate::tokio_rt::run_tokio(async move {
                 let ep = jf
-                    .resolve_best_endpoint(local_ep.as_deref(), remote_ep.as_deref())
+                    .resolve_verified_endpoint(
+                        local_ep.as_deref(),
+                        remote_ep.as_deref(),
+                        expected.as_deref(),
+                    )
                     .await?;
                 let users = jf.get_public_users(&ep.url).await?;
                 anyhow::Ok((ep.url, users))
@@ -275,7 +306,10 @@ impl ProfileSwitcherModal {
                     }
                     Err(e) => {
                         this.public_users.clear();
-                        this.error_msg = Some(format!("Could not load profiles: {}", crate::backend::jellyfin::user_facing_error(&e)));
+                        this.error_msg = Some(format!(
+                            "Could not load profiles: {}",
+                            crate::backend::jellyfin::user_facing_error(&e)
+                        ));
                     }
                 }
                 cx.notify();
@@ -284,8 +318,18 @@ impl ProfileSwitcherModal {
         .detach();
     }
 
-    fn select_target_server(&mut self, srv: JellyfinServer, open_profiles: bool, cx: &mut Context<Self>) {
+    fn select_target_server(
+        &mut self,
+        srv: JellyfinServer,
+        open_profiles: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_logging_in {
+            return;
+        }
         self.target_server = Some(srv);
+        self.adding_to_unified = false;
+        self.qc_epoch = self.qc_epoch.wrapping_add(1);
         self.selected_user = None;
         self.public_users.clear();
         self.error_msg = None;
@@ -303,41 +347,20 @@ impl ProfileSwitcherModal {
             return;
         }
         if let Some(mut sess) = self.app_state.read(cx).preferred_profile_for_server(&srv) {
-            let jf = self.app_state.read(cx).jellyfin.clone();
-            let (local_ep, remote_ep) = srv.normalized_endpoints();
-            self.is_logging_in = true;
-            self.error_msg = None;
-            cx.notify();
-            cx.spawn(async move |this, cx| {
-                let l = local_ep.clone();
-                let r = remote_ep.clone();
-                let res = crate::tokio_rt::run_tokio(async move {
-                    jf.resolve_best_endpoint(l.as_deref(), r.as_deref()).await
-                })
-                .await;
-                let _ = this.update(cx, |this, cx| {
-                    this.is_logging_in = false;
-                    match res {
-                        Ok(ep) => {
-                            sess.server_url = ep.url;
-                            sess.local_url = local_ep;
-                            sess.remote_url = remote_ep;
-                            this.app_state.update(cx, |s, cx| s.activate_session(sess, cx));
-                        }
-                        Err(e) => {
-                            this.error_msg = Some(crate::backend::jellyfin::user_facing_error(&e));
-                        }
-                    }
-                    cx.notify();
-                });
-            })
-            .detach();
+            (sess.local_url, sess.remote_url) = srv.normalized_endpoints();
+            self.app_state
+                .update(cx, |s, cx| s.activate_session(sess, cx));
         } else {
             self.select_target_server(srv, true, cx);
         }
     }
 
-    fn login_with_credentials(&mut self, username: String, password: String, cx: &mut Context<Self>) {
+    fn login_with_credentials(
+        &mut self,
+        username: String,
+        password: String,
+        cx: &mut Context<Self>,
+    ) {
         if self.is_logging_in {
             return;
         }
@@ -346,6 +369,13 @@ impl ProfileSwitcherModal {
         };
         let jf = self.app_state.read(cx).jellyfin.clone();
         let (local_ep, remote_ep) = srv.normalized_endpoints();
+        let Ok(expected) = self.app_state.read(cx).cache.jellyfin_id(&srv) else {
+            self.error_msg = Some("Could not read the saved server identity".into());
+            cx.notify();
+            return;
+        };
+        let generation = self.app_state.read(cx).content_generation;
+        let linking = self.adding_to_unified;
         self.is_logging_in = true;
         self.error_msg = None;
         cx.notify();
@@ -353,39 +383,214 @@ impl ProfileSwitcherModal {
         cx.spawn(async move |this, cx| {
             let l = local_ep.clone();
             let r = remote_ep.clone();
-            let uname = username.clone();
-            let pass = password.clone();
+            let uname = username;
+            let pass = password;
             let res = crate::tokio_rt::run_tokio(async move {
                 let ep = jf
-                    .resolve_best_endpoint(l.as_deref(), r.as_deref())
+                    .resolve_verified_endpoint(l.as_deref(), r.as_deref(), expected.as_deref())
                     .await?;
-                let auth = jf.authenticate(&ep.url, &uname, &pass).await?;
+                let mut auth = jf.authenticate(&ep.url, &uname, &pass).await?;
+                auth.bind_server(&ep.info.id)?;
                 anyhow::Ok((ep.url, auth))
             })
             .await;
 
             let _ = this.update(cx, |this, cx| {
                 this.is_logging_in = false;
+                if generation != this.app_state.read(cx).content_generation
+                    || linking != this.adding_to_unified
+                    || this.target_server.as_ref().is_none_or(|s| s.id != srv.id)
+                {
+                    cx.notify();
+                    return;
+                }
                 match res {
                     Ok((resolved_url, auth)) => {
-                        let sess = JellyfinSession {
-                            server_url: resolved_url,
-                            user_id: auth.user.id,
-                            username: auth.user.name,
-                            token: auth.access_token,
-                            server_name: Some(srv.name.clone()),
-                            server_id: auth.server_id,
-                            primary_image_tag: auth.user.primary_image_tag,
-                            local_url: local_ep,
-                            remote_url: remote_ep,
-                        };
-                        this.app_state.update(cx, |s, cx| s.activate_session(sess, cx));
+                        this.finish_sign_in(&srv, resolved_url, auth, local_ep, remote_ep, cx);
                     }
                     Err(e) => {
                         this.error_msg = Some(crate::backend::jellyfin::user_facing_error(&e));
                     }
                 }
                 cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// A sign-in succeeded: switch to that profile, or, when adding a server to the Unified
+    /// Library, save it and stay where the user is.
+    fn finish_sign_in(
+        &mut self,
+        srv: &JellyfinServer,
+        resolved_url: String,
+        auth: JellyfinAuthResponse,
+        local_url: Option<String>,
+        remote_url: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let sess = JellyfinSession {
+            server_url: resolved_url,
+            user_id: auth.user.id,
+            username: auth.user.name,
+            token: auth.access_token,
+            server_name: Some(srv.name.clone()),
+            server_id: auth.server_id,
+            primary_image_tag: auth.user.primary_image_tag,
+            local_url,
+            remote_url,
+        };
+        let stay = self.adding_to_unified
+            && self
+                .app_state
+                .read(cx)
+                .active_session
+                .as_ref()
+                .is_some_and(|a| !srv.matches_url(&a.server_url));
+        if stay {
+            self.adding_to_unified = false;
+            self.mode = ProfileViewMode::Servers;
+            self.app_state
+                .update(cx, |s, cx| s.add_unified_member_session(sess, cx));
+        } else {
+            self.app_state
+                .update(cx, |s, cx| s.activate_session(sess, cx));
+        }
+    }
+
+    /// Show a Quick Connect code for the target server and wait for it to be approved from a
+    /// device that is already signed in.
+    fn start_quick_connect(&mut self, cx: &mut Context<Self>) {
+        let Some(srv) = self.target_server.clone() else {
+            return;
+        };
+        let jf = self.app_state.read(cx).jellyfin.clone();
+        let (local_ep, remote_ep) = srv.normalized_endpoints();
+        let Ok(expected) = self.app_state.read(cx).cache.jellyfin_id(&srv) else {
+            self.error_msg = Some("Could not read the saved server identity".into());
+            cx.notify();
+            return;
+        };
+        self.qc_epoch = self.qc_epoch.wrapping_add(1);
+        let epoch = self.qc_epoch;
+        let generation = self.app_state.read(cx).content_generation;
+        self.mode = ProfileViewMode::QuickConnect;
+        self.qc_code = None;
+        self.qc_status = Some("Getting a code…".into());
+        self.error_msg = None;
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let still_waiting =
+                |this: &Self| this.qc_epoch == epoch && this.mode == ProfileViewMode::QuickConnect;
+            let (l, r) = (local_ep.clone(), remote_ep.clone());
+            let jf_start = jf.clone();
+            let started = crate::tokio_rt::run_tokio(async move {
+                let ep = jf_start
+                    .resolve_verified_endpoint(l.as_deref(), r.as_deref(), expected.as_deref())
+                    .await?;
+                let qc = jf_start.quick_connect_initiate(&ep.url).await?;
+                anyhow::Ok((ep.url, ep.info.id, qc))
+            })
+            .await;
+            let (url, instance, qc) = match started {
+                Ok(v) => v,
+                Err(e) => {
+                    let _ = this.update(cx, |this, cx| {
+                        if still_waiting(this) {
+                            this.qc_status = None;
+                            this.error_msg = Some(crate::backend::jellyfin::user_facing_error(&e));
+                            cx.notify();
+                        }
+                    });
+                    return;
+                }
+            };
+            let ok = this
+                .update(cx, |this, cx| {
+                    if !still_waiting(this) {
+                        return false;
+                    }
+                    this.qc_code = Some(qc.code.clone());
+                    this.qc_status = Some("Waiting for approval…".into());
+                    cx.notify();
+                    true
+                })
+                .unwrap_or(false);
+            if !ok {
+                return;
+            }
+            // Codes last about ten minutes on the server.
+            for _ in 0..200 {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(3))
+                    .await;
+                if !this
+                    .update(cx, |this, _| still_waiting(this))
+                    .unwrap_or(false)
+                {
+                    return;
+                }
+                let (jf_poll, u, sec) = (jf.clone(), url.clone(), qc.secret.clone());
+                let status = crate::tokio_rt::run_tokio(async move {
+                    jf_poll.quick_connect_status(&u, &sec).await
+                })
+                .await;
+                match status {
+                    Ok(st) if st.authenticated => {
+                        let (jf_auth, u, sec) = (jf.clone(), url.clone(), qc.secret.clone());
+                        let auth = crate::tokio_rt::run_tokio(async move {
+                            jf_auth.authenticate_with_quick_connect(&u, &sec).await
+                        })
+                        .await;
+                        let _ = this.update(cx, |this, cx| {
+                            if !still_waiting(this) {
+                                return;
+                            }
+                            this.qc_code = None;
+                            this.qc_status = None;
+                            if this.app_state.read(cx).content_generation != generation {
+                                return;
+                            }
+                            match auth.and_then(|mut auth| {
+                                auth.bind_server(&instance)?;
+                                Ok(auth)
+                            }) {
+                                Ok(auth) => {
+                                    this.finish_sign_in(&srv, url, auth, local_ep, remote_ep, cx);
+                                }
+                                Err(e) => {
+                                    this.error_msg =
+                                        Some(crate::backend::jellyfin::user_facing_error(&e));
+                                }
+                            }
+                            cx.notify();
+                        });
+                        return;
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        let _ = this.update(cx, |this, cx| {
+                            if still_waiting(this) {
+                                this.qc_code = None;
+                                this.qc_status = None;
+                                this.error_msg =
+                                    Some(crate::backend::jellyfin::user_facing_error(&e));
+                                cx.notify();
+                            }
+                        });
+                        return;
+                    }
+                }
+            }
+            let _ = this.update(cx, |this, cx| {
+                if still_waiting(this) {
+                    this.qc_code = None;
+                    this.qc_status = None;
+                    this.error_msg =
+                        Some("The Quick Connect code expired. Start again for a new one.".into());
+                    cx.notify();
+                }
             });
         })
         .detach();
@@ -436,6 +641,18 @@ impl ProfileSwitcherModal {
             None
         };
 
+        let expected = match existing_srv
+            .as_ref()
+            .map(|s| cache.jellyfin_id(s))
+            .unwrap_or_else(|| cache.expected_identity(local_ep.as_deref(), remote_ep.as_deref()))
+        {
+            Ok(v) => v,
+            Err(_) => {
+                self.error_msg = Some("Could not read the saved server identity".into());
+                cx.notify();
+                return;
+            }
+        };
         self.is_logging_in = true;
         self.error_msg = None;
         cx.notify();
@@ -444,7 +661,7 @@ impl ProfileSwitcherModal {
             let l_req = local_ep.clone();
             let r_req = remote_ep.clone();
             let res = crate::tokio_rt::run_tokio(async move {
-                jf.resolve_best_endpoint(l_req.as_deref(), r_req.as_deref())
+                jf.resolve_verified_endpoint(l_req.as_deref(), r_req.as_deref(), expected.as_deref())
                     .await
             })
             .await;
@@ -473,7 +690,7 @@ impl ProfileSwitcherModal {
                             version: Some(ep.info.version.clone()),
                         };
                         let saved_res = if let Some(prev) = existing_srv.as_ref() {
-                            cache.update_server_by_id(&prev.id, &candidate)
+                            cache.update_server_by_id(&prev.id, &candidate, &ep.info.id)
                         } else {
                             cache.upsert_server_endpoints(&candidate, Some(&ep.info.id), false)
                         };
@@ -504,8 +721,9 @@ impl ProfileSwitcherModal {
                                 this.app_state.update(cx, |s, _| s.persist_from_cache());
                             }
                             this.target_server = Some(saved_srv);
+                            this.app_state.update(cx, |s,cx| s.saved_accounts_changed(cx));
                         } else {
-                            this.app_state.update(cx, |s, _| s.persist_from_cache());
+                            this.error_msg = Some("Could not save this server. Check for duplicate addresses or a different server identity.".into());
                         }
                         this.mode = ProfileViewMode::Servers;
                         this.ping_all_servers(cx);
@@ -538,6 +756,7 @@ impl Render for ProfileSwitcherModal {
             ProfileViewMode::Servers => "Saved Jellyfin Servers",
             ProfileViewMode::AddServer => "Add Jellyfin Server",
             ProfileViewMode::EditServer => "Edit Server",
+            _ if self.adding_to_unified => "Choose a linked profile",
             _ => "Switch Profile",
         };
         let subtitle = match self.mode {
@@ -549,26 +768,10 @@ impl Render for ProfileSwitcherModal {
             _ => "Select a saved profile or sign in to continue watching",
         };
 
-        div()
-            .id("profile-modal-backdrop")
-            .occlude()
-            .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
-            .absolute()
-            .inset_0()
-            .bg(colors::overlay_backdrop())
+        super::modal_backdrop("profile-modal-backdrop")
             .font_family(theme::interface_font())
-            .flex()
             .items_center()
-            .justify_center()
             .p(px(24.))
-            .on_click(cx.listener(|this, _, _, cx| {
-                if this.app_state.read(cx).active_session.is_some() {
-                    this.app_state.update(cx, |s, cx| {
-                        s.active_modal = None;
-                        cx.notify();
-                    });
-                }
-            }))
             .child(
                 div()
                     .id("profile-modal-card")
@@ -581,7 +784,6 @@ impl Render for ProfileSwitcherModal {
                     .border_color(colors::border_subtle())
                     .shadow_2xl()
                     .overflow_hidden()
-                    .on_click(|_, _, cx| cx.stop_propagation())
                     .flex()
                     .flex_col()
                     // UNIFIED HEADER (matches screenshots 1 & 3)
@@ -694,7 +896,9 @@ impl Render for ProfileSwitcherModal {
                                             .text_color(colors::text_primary())
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.error_msg = None;
-                                                this.mode = if is_servers_view {
+                                                if this.is_logging_in { return; }
+                                    this.adding_to_unified = false;
+                                    this.mode = if is_servers_view {
                                                     ProfileViewMode::Profiles
                                                 } else {
                                                     ProfileViewMode::Servers
@@ -760,6 +964,9 @@ impl Render for ProfileSwitcherModal {
                                 }
                                 ProfileViewMode::ManualLogin => {
                                     self.render_manual_login_view(cx).into_any_element()
+                                }
+                                ProfileViewMode::QuickConnect => {
+                                    self.render_quick_connect_view(cx).into_any_element()
                                 }
                                 ProfileViewMode::Profiles => self
                                     .render_profiles_view(
@@ -878,12 +1085,14 @@ impl ProfileSwitcherModal {
         active_session: Option<&JellyfinSession>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let unified = self.render_unified_card(servers, active_session, cx);
         let state_ref = self.app_state.read(cx);
         div()
             .p(px(24.))
             .flex()
             .flex_col()
             .gap(px(14.))
+            .child(unified)
             .when_some(self.error_msg.as_ref(), |col, err| {
                 col.child(
                     div()
@@ -1100,17 +1309,20 @@ impl ProfileSwitcherModal {
                                                                             .as_ref()
                                                                             .map(|a| {
                                                                                 a.user_id == p_del_uid
-                                                                                    && crate::backend::normalizer::server_urls_equal(&a.server_url, &p_del_url)
+                                                                                    && s.saved_servers.iter().any(|srv| srv.matches_url(&a.server_url) && srv.matches_url(&p_del_url))
                                                                             })
                                                                             .unwrap_or(false);
                                                                         if is_cur {
                                                                             s.sign_out(cx);
                                                                         } else {
-                                                                            let _ = s.cache.delete_profile(
+                                                                            if s.cache.delete_profile(
                                                                                 Some(&p_del_url),
                                                                                 &p_del_uid,
-                                                                            );
-                                                                            s.persist_from_cache();
+                                                                            ).is_err() {
+                                                                                s.show_toast("Could not remove profile",true,cx);
+                                                                                return;
+                                                                            }
+                                                                            s.saved_accounts_changed(cx);
                                                                             cx.notify();
                                                                         }
                                                                     });
@@ -1214,6 +1426,297 @@ impl ProfileSwitcherModal {
             }))
     }
 
+    /// The Unified Library card: one switch to show every ticked server's libraries together,
+    /// and the servers to include with how each is doing.
+    fn render_unified_card(
+        &self,
+        servers: &[JellyfinServer],
+        active_session: Option<&JellyfinSession>,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let Some(active) = active_session else {
+            return div().into_any_element();
+        };
+        let st = self.app_state.read(cx);
+        let enabled = st.federation_settings.enabled;
+        let status = st.federation_label();
+        let primary_name = st.active_server_display_label();
+        let can_combine = servers.len() > 1;
+        struct Row {
+            srv: JellyfinServer,
+            is_primary: bool,
+            included: bool,
+            label: String,
+            user: Option<String>,
+            expired: bool,
+            health: Option<(bool, Option<u64>, Option<String>)>,
+        }
+        let rows: Vec<Row> = servers
+            .iter()
+            .map(|srv| {
+                let is_primary = srv.matches_url(&active.server_url);
+                Row {
+                    srv: srv.clone(),
+                    is_primary,
+                    included: is_primary || st.is_federation_member(srv),
+                    label: st.server_display_label(srv),
+                    user: if is_primary {
+                        Some(active.username.clone())
+                    } else {
+                        st.linked_user(srv)
+                            .and_then(|uid| {
+                                st.saved_profiles
+                                    .iter()
+                                    .find(|p| p.user_id == uid && srv.matches_url(&p.server_url))
+                            })
+                            .map(|p| p.username.clone())
+                    },
+                    expired: st
+                        .federated_sessions
+                        .iter()
+                        .any(|m| m.tag.server_id == srv.id && m.auth_failed),
+                    health: st
+                        .federated_sessions
+                        .iter()
+                        .find(|m| m.tag.server_id == srv.id)
+                        .filter(|_| enabled)
+                        .map(|m| {
+                            let (online, ms) = st.member_health(m);
+                            (online, ms, m.last_error.clone())
+                        }),
+                }
+            })
+            .collect();
+
+        let pill = |text: String, fg: gpui::Hsla, bg: gpui::Hsla| {
+            div()
+                .flex_shrink_0()
+                .px(px(8.))
+                .py(px(2.))
+                .rounded(radii::pill())
+                .bg(bg)
+                .font_family(theme::FONT_MONO)
+                .text_size(px(crate::ui::theme::ft(10.)))
+                .font_weight(gpui::FontWeight::BOLD)
+                .text_color(fg)
+                .child(text)
+        };
+
+        div()
+            .id("pm-unified-card")
+            .p(px(18.))
+            .rounded(radii::modal())
+            .bg(colors::modal_wizard())
+            .border_1()
+            .border_color(if enabled { colors::accent_border() } else { colors::border_subtle() })
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(16.))
+                    .child(
+                        div()
+                            .size(px(46.))
+                            .flex_shrink_0()
+                            .rounded(radii::control())
+                            .bg(if enabled { colors::accent_tint() } else { colors::pill_surface() })
+                            .border_1()
+                            .border_color(if enabled { colors::accent_border() } else { colors::border_subtle() })
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(icon(
+                                IconName::Layers,
+                                20.,
+                                if enabled { colors::accent() } else { colors::text_secondary() },
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .child(
+                                        div()
+                                            .text_size(px(crate::ui::theme::ft(16.)))
+                                            .font_weight(gpui::FontWeight::BLACK)
+                                            .text_color(colors::text_primary())
+                                            .child("Unified Library (All Servers)"),
+                                    )
+                                    .when_some(status, |r, label| {
+                                        r.child(pill(label, colors::emerald_light(), colors::emerald_tint()))
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(crate::ui::theme::ft(12.)))
+                                    .text_color(colors::text_muted())
+                                    .child("Choose one account per server for this profile. Clear a checkmark to unlink it. Switching profiles loads a separate library."),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("pm-unified-toggle")
+                            .flex_shrink_0()
+                            .cursor(CursorStyle::PointingHand)
+                            .h(px(36.))
+                            .px(px(16.))
+                            .rounded(radii::pill())
+                            .bg(if enabled { colors::accent() } else { colors::pill_surface() })
+                            .border_1()
+                            .border_color(if enabled { colors::accent() } else { colors::border_medium() })
+                            .hover(move |s| {
+                                s.bg(if enabled { colors::accent_hover() } else { colors::pill_hover() })
+                            })
+                            .flex()
+                            .items_center()
+                            .text_size(px(crate::ui::theme::ft(12.)))
+                            .font_weight(gpui::FontWeight::EXTRA_BOLD)
+                            .text_color(if enabled { colors::on_accent() } else { colors::text_primary() })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.app_state
+                                    .update(cx, |s, cx| s.set_federation_enabled(!enabled, cx));
+                                cx.notify();
+                            }))
+                            .child(if enabled { "On" } else { "Off" }),
+                    ),
+            )
+            .when(!can_combine, |col| {
+                col.child(
+                    div()
+                        .text_size(px(crate::ui::theme::ft(12.)))
+                        .text_color(colors::text_muted())
+                        .child("Add a second server with ADD SERVER to combine libraries."),
+                )
+            })
+            .when(can_combine, |col| {
+                col.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.))
+                        .children(rows.into_iter().map(|row| {
+                            let Row { srv, is_primary, included, label, user, expired, health } = row;
+                            let change = srv.clone();
+                            let srv_click = srv.clone();
+                            let clickable = !is_primary;
+                            div()
+                                .id(SharedString::from(format!("pm-unified-srv-{}", srv.id)))
+                                .px(px(12.))
+                                .py(px(9.))
+                                .rounded(radii::control())
+                                .bg(colors::pill_surface())
+                                .border_1()
+                                .border_color(colors::border_faint())
+                                .flex()
+                                .items_center()
+                                .gap(px(10.))
+                                .when(clickable, |r| {
+                                    r.cursor(CursorStyle::PointingHand)
+                                        .hover(|s| s.bg(colors::pill_hover()))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if this.is_logging_in {return;}
+                                            if included {
+                                                this.app_state.update(cx, |s, cx| {s.set_member_profile(&srv_click,None,cx);});
+                                                cx.notify();
+                                            } else {
+                                                this.select_target_server(srv_click.clone(), true, cx);
+                                                this.adding_to_unified = true;
+                                            }
+                                        }))
+                                })
+                                .child(
+                                    div()
+                                        .size(px(18.))
+                                        .flex_shrink_0()
+                                        .rounded(px(5.))
+                                        .border_1()
+                                        .border_color(if included { colors::accent() } else { colors::border_medium() })
+                                        .bg(if included { colors::accent() } else { gpui::transparent_black() })
+                                        .opacity(if is_primary { 0.6 } else { 1.0 })
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .when(included, |b| b.child(icon(IconName::Check, 12., colors::on_accent()))),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_size(px(crate::ui::theme::ft(13.)))
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_color(colors::text_primary())
+                                        .child(ellipsis(match user {
+                                            Some(name) => format!("{label} · {name}"),
+                                            None => label,
+                                        })),
+                                )
+                                .when(is_primary, |r| r.child(pill("PRIMARY".into(), colors::emerald_light(), colors::emerald_tint())))
+                                .when(!is_primary, |r| r.child(
+                                    div().id(SharedString::from(format!("pm-choose-{}",srv.id)))
+                                        .cursor(CursorStyle::PointingHand)
+                                        .px(px(10.)).py(px(5.)).rounded(radii::pill())
+                                        .bg(colors::pill_surface()).hover(|s|s.bg(colors::pill_hover()))
+                                        .text_size(px(crate::ui::theme::ft(12.))).text_color(colors::text_primary())
+                                        .on_click(cx.listener(move |this,_,_,cx|{
+                                            cx.stop_propagation();
+                                            if this.is_logging_in {return;}
+                                            this.select_target_server(change.clone(),true,cx);
+                                            this.adding_to_unified=true;
+                                        }))
+                                        .child(if expired {"Sign in again"} else if included {"Change profile"} else {"Choose profile"})
+                                ))
+                                .when_some(health.filter(|_| included && !expired), |r, (online, ms, err)| {
+                                    r.child(if online {
+                                        pill(
+                                            ms.map(|m| format!("• {m}ms")).unwrap_or_else(|| "• ONLINE".into()),
+                                            colors::emerald_light(),
+                                            colors::emerald_tint(),
+                                        )
+                                        .into_any_element()
+                                    } else {
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(6.))
+                                            .min_w_0()
+                                            .when_some(err, |d, e| {
+                                                d.child(
+                                                    div()
+                                                        .max_w(px(220.))
+                                                        .text_size(px(crate::ui::theme::ft(11.)))
+                                                        .text_color(colors::text_muted())
+                                                        .child(ellipsis(e)),
+                                                )
+                                            })
+                                            .child(pill("• OFFLINE".into(), colors::red_light(), colors::red_tint()))
+                                            .into_any_element()
+                                    })
+                                })
+                        })),
+                )
+                .child(
+                    div()
+                        .text_size(px(crate::ui::theme::ft(11.)))
+                        .text_color(colors::text_subtle())
+                        .child(format!(
+                            "Home layout, preferences and the admin dashboard follow the signed-in server ({primary_name}). Pick which server's copy plays under Video Versions on a title's page."
+                        )),
+                )
+            })
+            .into_any_element()
+    }
+
     fn render_profiles_view(
         &self,
         servers: &[JellyfinServer],
@@ -1233,13 +1736,104 @@ impl ProfileSwitcherModal {
             .map(|s| state_ref.server_display_label(s))
             .unwrap_or_else(|| "Server".to_string());
 
+        let unified_note = self.adding_to_unified.then(|| {
+            format!(
+                "Choose a saved profile or sign in to {srv_label}. You stay signed in to {}.",
+                state_ref.active_server_display_label()
+            )
+        });
+
         div()
             .p(px(24.))
             .flex()
             .flex_col()
             .gap(px(16.))
+            .when_some(unified_note, |col, note| {
+                col.child(
+                    div()
+                        .px(px(12.))
+                        .py(px(8.))
+                        .rounded(radii::control())
+                        .bg(colors::accent_tint())
+                        .border_1()
+                        .border_color(colors::accent_border())
+                        .text_size(px(crate::ui::theme::ft(12.)))
+                        .text_color(colors::text_primary())
+                        .child(note),
+                )
+            })
+            .when(self.adding_to_unified, |column| {
+                let target = self.target_server.as_ref();
+                column.child(
+                    div().flex().flex_wrap().gap(px(8.)).children(
+                        saved_profiles
+                            .iter()
+                            .filter(|p| {
+                                target.is_some_and(|s| s.matches_url(&p.server_url))
+                                    && !p.token.is_empty()
+                            })
+                            .map(|profile| {
+                                let uid = profile.user_id.clone();
+                                let expired = state_ref.federated_sessions.iter().any(|m| {
+                                    m.auth_failed
+                                        && m.session.user_id == uid
+                                        && target.is_some_and(|s| s.id == m.tag.server_id)
+                                });
+                                div()
+                                    .id(SharedString::from(format!("pm-link-{uid}")))
+                                    .px(px(14.))
+                                    .py(px(8.))
+                                    .rounded(radii::pill())
+                                    .bg(colors::pill_surface())
+                                    .cursor(CursorStyle::PointingHand)
+                                    .hover(|s| s.bg(colors::pill_hover()))
+                                    .text_color(colors::text_primary())
+                                    .text_size(px(crate::ui::theme::ft(13.)))
+                                    .child(if expired {
+                                        format!("Sign in again · {}", profile.username)
+                                    } else {
+                                        format!("Use {}", profile.username)
+                                    })
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        if this.is_logging_in {
+                                            return;
+                                        }
+                                        let Some(server) = this.target_server.clone() else {
+                                            return;
+                                        };
+                                        if expired {
+                                            let name = this
+                                                .app_state
+                                                .read(cx)
+                                                .saved_profiles
+                                                .iter()
+                                                .find(|p| {
+                                                    p.user_id == uid
+                                                        && server.matches_url(&p.server_url)
+                                                })
+                                                .map(|p| p.username.clone())
+                                                .unwrap_or_default();
+                                            this.manual_user_input
+                                                .update(cx, |i, cx| i.set_text(name, cx));
+                                            this.manual_pass_input.update(cx, |i, cx| {
+                                                i.clear(cx);
+                                                i.focus(window);
+                                            });
+                                            this.mode = ProfileViewMode::ManualLogin;
+                                        } else if this.app_state.update(cx, |s, cx| {
+                                            s.set_member_profile(&server, Some(&uid), cx)
+                                        }) {
+                                            this.adding_to_unified = false;
+                                            this.mode = ProfileViewMode::Servers;
+                                        }
+                                        cx.notify();
+                                    }))
+                            }),
+                    ),
+                )
+            })
             // Quick Server switcher strip
-            .when(servers.len() > 1, |col| {
+            .when(!self.adding_to_unified && servers.len() > 1, |col| {
                 col.child(
                     div()
                         .flex()
@@ -1247,7 +1841,8 @@ impl ProfileSwitcherModal {
                         .items_center()
                         .gap(px(8.))
                         .children(servers.iter().enumerate().map(|(idx, s)| {
-                            let active = crate::backend::normalizer::server_urls_equal(&s.url, &srv_url);
+                            let active =
+                                crate::backend::normalizer::server_urls_equal(&s.url, &srv_url);
                             let sc = s.clone();
                             let label = state_ref.server_display_label(s);
                             div()
@@ -1256,12 +1851,24 @@ impl ProfileSwitcherModal {
                                 .px(px(12.))
                                 .py(px(5.))
                                 .rounded(radii::pill())
-                                .bg(if active { colors::accent() } else { colors::pill_surface() })
+                                .bg(if active {
+                                    colors::accent()
+                                } else {
+                                    colors::pill_surface()
+                                })
                                 .border_1()
-                                .border_color(if active { colors::accent() } else { colors::border_subtle() })
+                                .border_color(if active {
+                                    colors::accent()
+                                } else {
+                                    colors::border_subtle()
+                                })
                                 .text_size(px(crate::ui::theme::ft(12.)))
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(if active { colors::on_accent() } else { colors::text_secondary() })
+                                .text_color(if active {
+                                    colors::on_accent()
+                                } else {
+                                    colors::text_secondary()
+                                })
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.select_target_server(sc.clone(), false, cx);
                                 }))
@@ -1334,17 +1941,33 @@ impl ProfileSwitcherModal {
                     .py(px(10.))
                     .children(self.public_users.iter().map(|u| {
                         let saved_match = saved_profiles.iter().find(|p| {
-                            crate::backend::normalizer::server_urls_equal(&p.server_url, &srv_url)
-                                && (p.user_id == u.id || p.username.eq_ignore_ascii_case(&u.name))
+                            !self.adding_to_unified
+                                && self
+                                    .target_server
+                                    .as_ref()
+                                    .is_some_and(|s| s.matches_url(&p.server_url))
+                                && p.user_id == u.id
+                                && !p.token.is_empty()
+                                && !(state_ref.session_auth_failed
+                                    && active_session.is_some_and(|a| {
+                                        a.user_id == p.user_id
+                                            && self
+                                                .target_server
+                                                .as_ref()
+                                                .is_some_and(|s| s.matches_url(&a.server_url))
+                                    }))
                         });
                         let is_cur = active_session
                             .map(|a| {
-                                crate::backend::normalizer::server_urls_equal(&a.server_url, &srv_url)
+                                self.target_server
+                                    .as_ref()
+                                    .is_some_and(|s| s.matches_url(&a.server_url))
                                     && a.user_id == u.id
                             })
                             .unwrap_or(false);
-                        let av = build_user_avatar_url(&srv_url, &u.id, u.primary_image_tag.as_deref())
-                            .unwrap_or_default();
+                        let av =
+                            build_user_avatar_url(&srv_url, &u.id, u.primary_image_tag.as_deref())
+                                .unwrap_or_default();
                         let init = u
                             .name
                             .chars()
@@ -1364,7 +1987,8 @@ impl ProfileSwitcherModal {
                             .gap(px(8.))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 if let Some(sess) = saved_opt.clone() {
-                                    this.app_state.update(cx, |s, cx| s.activate_session(sess, cx));
+                                    this.app_state
+                                        .update(cx, |s, cx| s.activate_session(sess, cx));
                                 } else if u_clone.has_password.unwrap_or(true) {
                                     this.selected_user = Some(u_clone.clone());
                                     this.error_msg = None;
@@ -1383,7 +2007,8 @@ impl ProfileSwitcherModal {
                                 }
                             }))
                             .child({
-                                let prof_img_id: SharedString = format!("pm-av-{}-{}", srv_url, u.id).into();
+                                let prof_img_id: SharedString =
+                                    format!("pm-av-{}-{}", srv_url, u.id).into();
                                 div()
                                     .relative()
                                     .size(px(80.))
@@ -1408,7 +2033,9 @@ impl ProfileSwitcherModal {
                                                             .flex()
                                                             .items_center()
                                                             .justify_center()
-                                                            .text_size(px(crate::ui::theme::ft(26.)))
+                                                            .text_size(px(crate::ui::theme::ft(
+                                                                26.,
+                                                            )))
                                                             .font_weight(gpui::FontWeight::BOLD)
                                                             .text_color(colors::text_primary())
                                                             .child(init.clone())
@@ -1460,7 +2087,9 @@ impl ProfileSwitcherModal {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .justify_center()
+                    .gap(px(8.))
                     .child(
                         div()
                             .id("pm-open-manual")
@@ -1485,7 +2114,131 @@ impl ProfileSwitcherModal {
                                 cx.notify();
                             }))
                             .child("Sign in with username & password"),
+                    )
+                    .child(
+                        div()
+                            .id("pm-open-quick-connect")
+                            .cursor(CursorStyle::PointingHand)
+                            .px(px(14.))
+                            .py(px(7.))
+                            .rounded(radii::pill())
+                            .bg(colors::pill_surface())
+                            .border_1()
+                            .border_color(colors::border_subtle())
+                            .hover(|s| s.bg(colors::pill_hover()))
+                            .text_size(px(crate::ui::theme::ft(12.)))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(colors::text_secondary())
+                            .on_click(cx.listener(|this, _, _, cx| this.start_quick_connect(cx)))
+                            .child("Sign in with Quick Connect"),
                     ),
+            )
+    }
+
+    fn render_quick_connect_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let srv_label = self
+            .target_server
+            .as_ref()
+            .map(|s| self.app_state.read(cx).server_display_label(s))
+            .unwrap_or_else(|| "this server".to_string());
+        div()
+            .p(px(28.))
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(14.))
+            .child(
+                div()
+                    .text_size(px(crate::ui::theme::ft(13.)))
+                    .text_color(colors::text_secondary())
+                    .child(format!("Quick Connect to {srv_label}")),
+            )
+            .when_some(self.qc_code.clone(), |col, code| {
+                col.child(
+                    div()
+                        .px(px(22.))
+                        .py(px(12.))
+                        .rounded(radii::control())
+                        .bg(colors::modal_wizard())
+                        .border_1()
+                        .border_color(colors::accent_border())
+                        .font_family(theme::FONT_MONO)
+                        .text_size(px(crate::ui::theme::ft(34.)))
+                        .font_weight(gpui::FontWeight::BLACK)
+                        .text_color(colors::text_primary())
+                        .child(code),
+                )
+                .child(
+                    div()
+                        .max_w(px(460.))
+                        .text_size(px(crate::ui::theme::ft(12.)))
+                        .text_color(colors::text_muted())
+                        .child("On a phone, browser or TV already signed in to this server as you, open your profile's Quick Connect page and enter this code. No password is sent from this device."),
+                )
+            })
+            .when_some(self.qc_status.clone(), |col, status| {
+                col.child(
+                    div()
+                        .text_size(px(crate::ui::theme::ft(12.)))
+                        .text_color(colors::text_subtle())
+                        .child(status),
+                )
+            })
+            .when_some(self.error_msg.as_ref(), |col, err| {
+                col.child(
+                    div()
+                        .text_size(px(crate::ui::theme::ft(12.)))
+                        .text_color(colors::red_light())
+                        .child(err.clone()),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .id("pm-qc-back")
+                            .cursor(CursorStyle::PointingHand)
+                            .h(px(38.))
+                            .px(px(16.))
+                            .rounded(radii::pill())
+                            .bg(colors::pill_surface())
+                            .border_1()
+                            .border_color(colors::border_subtle())
+                            .flex()
+                            .items_center()
+                            .text_size(px(crate::ui::theme::ft(12.)))
+                            .text_color(colors::text_secondary())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.qc_epoch = this.qc_epoch.wrapping_add(1);
+                                this.qc_code = None;
+                                this.qc_status = None;
+                                this.error_msg = None;
+                                this.mode = ProfileViewMode::Profiles;
+                                cx.notify();
+                            }))
+                            .child("Back"),
+                    )
+                    .when(self.qc_code.is_none() && self.qc_status.is_none(), |r| {
+                        r.child(
+                            div()
+                                .id("pm-qc-retry")
+                                .cursor(CursorStyle::PointingHand)
+                                .h(px(38.))
+                                .px(px(22.))
+                                .rounded(radii::pill())
+                                .bg(colors::accent())
+                                .hover(|s| s.bg(colors::accent_hover()))
+                                .flex()
+                                .items_center()
+                                .text_size(px(crate::ui::theme::ft(12.)))
+                                .font_weight(gpui::FontWeight::EXTRA_BOLD)
+                                .text_color(colors::on_accent())
+                                .on_click(cx.listener(|this, _, _, cx| this.start_quick_connect(cx)))
+                                .child("Get a New Code"),
+                        )
+                    }),
             )
     }
 
@@ -1904,7 +2657,7 @@ impl ProfileSwitcherModal {
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 if let Some(s) = this.target_server.clone() {
                                                     this.app_state.update(cx, |st, cx| {
-                                                        let _ = st.cache.remove_server(&s.id);
+                                                        if st.cache.remove_server(&s.id).is_err() {st.show_toast("Could not remove server",true,cx);return;}
                                                         let removed_active = st
                                                             .active_session
                                                             .as_ref()
@@ -1914,15 +2667,18 @@ impl ProfileSwitcherModal {
                                                         if removed_active {
                                                             let _ = st.cache.set_active_session(None);
                                                             st.active_session = None;
+                                                            st.federation_settings = Default::default();
                                                             st.session_auth_failed = false;
                                                             st.server_ping_ms = None;
                                                             st.server_version = None;
                                                             st.is_loading_content = false;
-                                                            st.clear_server_session_content();
+                                                            st.clear_server_session_content(cx);
                                                             st.content_generation = st.content_generation.wrapping_add(1);
                                                             if st.saved_servers.is_empty() {
                                                                 st.active_modal = Some(ActiveModal::StartupWizard);
                                                             }
+                                                        } else {
+                                                            st.saved_accounts_changed(cx);
                                                         }
                                                         cx.notify();
                                                     });

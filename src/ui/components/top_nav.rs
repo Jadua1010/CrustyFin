@@ -47,9 +47,14 @@ pub fn render_top_nav(
         nav_alpha,
     );
 
-    let server_name = state.active_server_display_label();
-    // Set by the connectivity monitor after a failed probe of the active server.
-    let offline = state.active_session.is_some() && !state.server_online && !state.is_initializing;
+    // With the Unified Library on, the pill names it and how many of its servers answer.
+    let server_name = state
+        .federation_label()
+        .unwrap_or_else(|| state.active_server_display_label());
+    // Set by the connectivity monitor after failed probes: with several servers, only when
+    // none of them can be reached.
+    let offline =
+        state.active_session.is_some() && !state.any_server_online() && !state.is_initializing;
 
     let username = state
         .active_session
@@ -346,7 +351,11 @@ pub fn render_top_nav(
                         })
                         .on_click(move |_, _, cx| {
                             st.update(cx, |s, cx| {
-                                s.active_modal = Some(ActiveModal::ServerDashboard);
+                                if s.is_admin_for(None) == Some(true) {
+                                    s.active_modal = Some(ActiveModal::ServerDashboard);
+                                } else {
+                                    s.open_profile_switcher(true, None, cx);
+                                }
                                 cx.notify();
                             });
                         })

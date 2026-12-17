@@ -42,6 +42,8 @@ pub struct EditImagesModal {
     app_state: Entity<CrustyFinState>,
     item_id: String,
     item_name: String,
+    /// The server the item is on; `None` for the signed-in server.
+    origin: Option<String>,
     view: EditImagesView,
 
     local_images: Vec<LocalImageItem>,
@@ -72,6 +74,7 @@ impl EditImagesModal {
         app_state: Entity<CrustyFinState>,
         item_id: String,
         item_name: String,
+        origin: Option<String>,
         cx: &mut Context<Self>,
     ) -> Self {
         let url_input = cx.new(|cx| {
@@ -83,6 +86,7 @@ impl EditImagesModal {
             app_state,
             item_id,
             item_name,
+            origin,
             view: EditImagesView::Overview,
             local_images: Vec::new(),
             loading_local: true,
@@ -107,7 +111,7 @@ impl EditImagesModal {
     }
 
     fn load_local_images(&mut self, cx: &mut Context<Self>) {
-        let Some(sess) = self.app_state.read(cx).active_session.clone() else {
+        let Some(sess) = self.app_state.read(cx).admin_session(self.origin.as_deref()) else {
             self.loading_local = false;
             return;
         };
@@ -148,7 +152,7 @@ impl EditImagesModal {
     }
 
     fn fetch_remote(&mut self, cx: &mut Context<Self>) {
-        let Some(sess) = self.app_state.read(cx).active_session.clone() else {
+        let Some(sess) = self.app_state.read(cx).admin_session(self.origin.as_deref()) else {
             return;
         };
         let jf = self.app_state.read(cx).jellyfin.clone();
@@ -220,7 +224,7 @@ impl EditImagesModal {
         provider_name: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        let Some(sess) = self.app_state.read(cx).active_session.clone() else {
+        let Some(sess) = self.app_state.read(cx).admin_session(self.origin.as_deref()) else {
             return;
         };
         let jf = self.app_state.read(cx).jellyfin.clone();
@@ -278,7 +282,7 @@ impl EditImagesModal {
             return;
         }
         self.confirm_delete_key = None;
-        let Some(sess) = self.app_state.read(cx).active_session.clone() else {
+        let Some(sess) = self.app_state.read(cx).admin_session(self.origin.as_deref()) else {
             return;
         };
         let jf = self.app_state.read(cx).jellyfin.clone();
@@ -314,23 +318,9 @@ impl EditImagesModal {
 
 impl Render for EditImagesModal {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .id("edit-img-backdrop")
-            .occlude()
-            .absolute()
-            .inset_0()
-            .bg(colors::overlay_backdrop())
-            .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
-            .flex()
+        super::modal_backdrop("edit-img-backdrop")
             .items_center()
-            .justify_center()
             .p(px(24.))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.app_state.update(cx, |s, cx| {
-                    s.active_modal = None;
-                    cx.notify();
-                });
-            }))
             .child(
                 div()
                     .id("edit-img-panel")
@@ -344,7 +334,6 @@ impl Render for EditImagesModal {
                     .border_color(colors::border_subtle())
                     .shadow_2xl()
                     .overflow_hidden()
-                    .on_click(|_, _, cx| cx.stop_propagation())
                     .flex()
                     .flex_col()
                     // Header
@@ -432,6 +421,7 @@ impl Render for EditImagesModal {
                                                                 item_name: iname,
                                                                 item_type: None,
                                                                 initial_identify: false,
+                                                                origin: this.origin.clone(),
                                                             });
                                                         cx.notify();
                                                     });
@@ -583,7 +573,7 @@ impl Render for EditImagesModal {
 
 impl EditImagesModal {
     fn render_overview(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(sess) = self.app_state.read(cx).active_session.clone() else {
+        let Some(sess) = self.app_state.read(cx).admin_session(self.origin.as_deref()) else {
             return div().into_any_element();
         };
         let clean = normalize_server_url(&sess.server_url);

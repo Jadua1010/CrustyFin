@@ -765,6 +765,7 @@ pub fn season_to_media_item(season: &SeasonItem, series: &MediaItem) -> MediaIte
         season.series_id.clone()
     };
     MediaItem {
+        origin_user_id: season.origin_user_id.clone(),
         id: season.id.clone(),
         title: season.name.clone(),
         series_title: season
@@ -816,6 +817,16 @@ pub fn season_to_media_item(season: &SeasonItem, series: &MediaItem) -> MediaIte
         album_id: None,
         artists: None,
         child_count: season.episode_count,
+        origin_server_id: season.origin_server_id.clone(),
+        origin_server_name: series
+            .merged_origins
+            .iter()
+            .find(|o| Some(&o.server_id) == season.origin_server_id.as_ref())
+            .map(|o| o.server_name.clone())
+            .or_else(|| series.origin_server_name.clone()),
+        provider_ids: None,
+        merged_origins: season.merged_origins.clone(),
+        last_played_date: None,
     }
 }
 
@@ -823,6 +834,7 @@ pub fn artist_to_media_item(artist: &MusicArtist) -> MediaItem {
     let poster = artist.poster_url.clone().unwrap_or_default();
     let backdrop = artist.backdrop_url.clone().unwrap_or_else(|| poster.clone());
     MediaItem {
+        origin_user_id: None,
         id: artist.id.clone(),
         title: artist.name.clone(),
         series_title: None,
@@ -865,6 +877,11 @@ pub fn artist_to_media_item(artist: &MusicArtist) -> MediaItem {
         album_id: None,
         artists: None,
         child_count: None,
+        origin_server_id: artist.origin_server_id.clone(),
+        origin_server_name: artist.origin_server_name.clone(),
+        provider_ids: None,
+        merged_origins: artist.merged_origins.clone(),
+        last_played_date: None,
     }
 }
 

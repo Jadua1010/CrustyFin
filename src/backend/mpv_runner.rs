@@ -284,102 +284,105 @@ pub fn detect_system_players() -> Vec<DetectedSystemPlayer> {
     found
 }
 
+const LINUX_LIBMPV_HINT: &str = "Install libmpv with your package manager: `sudo apt install libmpv2` (Debian/Ubuntu), `sudo dnf install mpv-libs` (Fedora) or `sudo pacman -S mpv` (Arch).";
+
+/// How to get libmpv where CrustyFin can't install it itself: on Linux it comes from the
+/// distribution's packages, so there is no release to check or download. `None` elsewhere.
+pub fn libmpv_package_hint() -> Option<&'static str> {
+    (!cfg!(any(target_os = "windows", target_os = "macos"))).then_some(LINUX_LIBMPV_HINT)
+}
+
 pub fn find_libmpv_library() -> Option<(PathBuf, MpvInstallSource)> {
-    let dir = managed_mpv_dir();
+    libmpv_candidates().into_iter().next()
+}
+
+/// Every libmpv on this machine, most preferred first. The player loads the first one that
+/// works, so a broken copy doesn't hide a good one further down the list.
+pub fn libmpv_candidates() -> Vec<(PathBuf, MpvInstallSource)> {
     let exe_dir = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(|d| d.to_path_buf()));
+    libmpv_search_paths(std::env::consts::OS, &managed_mpv_dir(), exe_dir.as_deref())
+        .into_iter()
+        .filter(|(path, _)| path.exists())
+        .collect()
+}
 
-    #[cfg(target_os = "windows")]
-    {
-        let managed = dir.join("libmpv-2.dll");
-        if managed.exists() {
-            return Some((managed, MpvInstallSource::Managed));
-        }
-        if let Some(ed) = exe_dir.as_ref() {
-            let bundled = ed.join("libmpv-2.dll");
-            if bundled.exists() {
-                return Some((bundled, MpvInstallSource::Bundled));
+/// Where libmpv may be on `os`, most preferred first: the copy CrustyFin installed, then one
+/// shipped with the app, then the system's.
+fn libmpv_search_paths(
+    os: &str,
+    managed: &Path,
+    exe_dir: Option<&Path>,
+) -> Vec<(PathBuf, MpvInstallSource)> {
+    let mut paths = Vec::new();
+    match os {
+        "windows" => {
+            paths.push((managed.join("libmpv-2.dll"), MpvInstallSource::Managed));
+            if let Some(ed) = exe_dir {
+                paths.push((ed.join("libmpv-2.dll"), MpvInstallSource::Bundled));
+            }
+            for sys in [
+                r"C:\Program Files\MPV Player\libmpv-2.dll",
+                r"C:\Program Files\mpv\libmpv-2.dll",
+                r"C:\mpv\libmpv-2.dll",
+            ] {
+                paths.push((PathBuf::from(sys), MpvInstallSource::System));
             }
         }
-        for sys in [
-            r"C:\Program Files\MPV Player\libmpv-2.dll",
-            r"C:\Program Files\mpv\libmpv-2.dll",
-            r"C:\mpv\libmpv-2.dll",
-        ] {
-            let p = PathBuf::from(sys);
-            if p.exists() {
-                return Some((p, MpvInstallSource::System));
-            }
-        }
-    }
-
-    #[cfg(target_os = "macos")]
-    {
-        for name in ["libmpv.2.dylib", "libmpv.dylib"] {
-            let m = dir.join(name);
-            if m.exists() {
-                return Some((m, MpvInstallSource::Managed));
-            }
-        }
-        if let Some(ed) = exe_dir.as_ref() {
+        "macos" => {
             for name in ["libmpv.2.dylib", "libmpv.dylib"] {
-                let b = ed.join(name);
-                if b.exists() {
-                    return Some((b, MpvInstallSource::Bundled));
-                }
+                paths.push((managed.join(name), MpvInstallSource::Managed));
             }
-            if let Some(contents) = ed.parent() {
-                let fw = contents.join("Frameworks").join("libmpv.2.dylib");
-                if fw.exists() {
-                    return Some((fw, MpvInstallSource::Bundled));
+            // Homebrew's copy comes before the one in the app: it's a newer mpv, Settings installs
+            // and updates it, and Macs that already play with it keep doing so.
+            // Not IINA's copy (IINA.app/Contents/Frameworks/libmpv.2.dylib): it finds FFmpeg and
+            // its other libraries through IINA's own executable (@executable_path/../Frameworks),
+            // so it can't load inside any other app.
+            for sys in [
+                "/opt/homebrew/lib/libmpv.2.dylib",
+                "/opt/homebrew/lib/libmpv.dylib",
+                "/opt/homebrew/opt/mpv/lib/libmpv.2.dylib",
+                "/usr/local/lib/libmpv.2.dylib",
+                "/usr/local/lib/libmpv.dylib",
+                "/usr/local/opt/mpv/lib/libmpv.2.dylib",
+            ] {
+                paths.push((PathBuf::from(sys), MpvInstallSource::System));
+            }
+            // The release build ships libmpv.dylib and its libraries in Contents/Frameworks.
+            if let Some(ed) = exe_dir {
+                for name in ["libmpv.2.dylib", "libmpv.dylib"] {
+                    paths.push((ed.join(name), MpvInstallSource::Bundled));
+                }
+                if let Some(contents) = ed.parent() {
+                    for name in ["libmpv.dylib", "libmpv.2.dylib"] {
+                        let fw = contents.join("Frameworks").join(name);
+                        paths.push((fw, MpvInstallSource::Bundled));
+                    }
                 }
             }
         }
-        for sys in [
-            "/opt/homebrew/lib/libmpv.2.dylib",
-            "/opt/homebrew/lib/libmpv.dylib",
-            "/opt/homebrew/opt/mpv/lib/libmpv.2.dylib",
-            "/usr/local/lib/libmpv.2.dylib",
-            "/usr/local/lib/libmpv.dylib",
-            "/usr/local/opt/mpv/lib/libmpv.2.dylib",
-            "/Applications/IINA.app/Contents/Frameworks/libmpv.2.dylib",
-        ] {
-            let p = PathBuf::from(sys);
-            if p.exists() {
-                return Some((p, MpvInstallSource::System));
+        _ => {
+            for name in ["libmpv.so.2", "libmpv.so"] {
+                paths.push((managed.join(name), MpvInstallSource::Managed));
+                if let Some(ed) = exe_dir {
+                    paths.push((ed.join(name), MpvInstallSource::Bundled));
+                }
+            }
+            // Arch and Debian/Ubuntu (multiarch) put it under /usr/lib, Fedora and openSUSE under
+            // /usr/lib64.
+            for sys in [
+                "/usr/lib/libmpv.so.2",
+                "/usr/lib64/libmpv.so.2",
+                "/usr/lib/x86_64-linux-gnu/libmpv.so.2",
+                "/usr/lib/aarch64-linux-gnu/libmpv.so.2",
+                "/usr/local/lib/libmpv.so.2",
+            ] {
+                paths.push((PathBuf::from(sys), MpvInstallSource::System));
             }
         }
     }
-
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    {
-        for name in ["libmpv.so.2", "libmpv.so"] {
-            let m = dir.join(name);
-            if m.exists() {
-                return Some((m, MpvInstallSource::Managed));
-            }
-            if let Some(ed) = exe_dir.as_ref() {
-                let b = ed.join(name);
-                if b.exists() {
-                    return Some((b, MpvInstallSource::Bundled));
-                }
-            }
-        }
-        for sys in [
-            "/usr/lib/libmpv.so.2",
-            "/usr/lib/x86_64-linux-gnu/libmpv.so.2",
-            "/usr/lib/aarch64-linux-gnu/libmpv.so.2",
-            "/usr/local/lib/libmpv.so.2",
-        ] {
-            let p = PathBuf::from(sys);
-            if p.exists() {
-                return Some((p, MpvInstallSource::System));
-            }
-        }
-    }
-
-    None
+    paths
 }
 
 pub fn detect_libmpv_status() -> InbuiltLibMpvStatus {
@@ -390,10 +393,11 @@ pub fn detect_libmpv_status() -> InbuiltLibMpvStatus {
         .filter(|s| !s.is_empty());
 
     if let Some((path, source)) = find_libmpv_library() {
-        let ver = if source == MpvInstallSource::Managed {
-            version_marker.or_else(|| find_mpv_binary().and_then(|b| probe_mpv_version(&b)))
-        } else {
-            find_mpv_binary().and_then(|b| probe_mpv_version(&b))
+        let probed = || find_mpv_binary().and_then(|b| probe_mpv_version(&b));
+        let ver = match source {
+            MpvInstallSource::Managed => version_marker.or_else(probed),
+            MpvInstallSource::Bundled => bundled_libmpv_version(&path).or_else(probed),
+            _ => probed(),
         };
         return InbuiltLibMpvStatus {
             available: true,
@@ -411,6 +415,21 @@ pub fn detect_libmpv_status() -> InbuiltLibMpvStatus {
         version: None,
         managed_dir,
     }
+}
+
+/// The mpv version a release build recorded for the libmpv it ships: `.libmpv-version` beside the
+/// library (Windows), or `Contents/Resources/libmpv-version` in a Mac app, whose Frameworks folder
+/// may only hold code. The external mpv a release ships can be another version (the Mac's mpv.app
+/// is newer, and Settings can update mpv on its own), so probing that would misreport the library.
+fn bundled_libmpv_version(lib: &Path) -> Option<String> {
+    let dir = lib.parent()?;
+    let marker = if dir.ends_with("Frameworks") {
+        dir.parent()?.join("Resources").join("libmpv-version")
+    } else {
+        dir.join(".libmpv-version")
+    };
+    let version = std::fs::read_to_string(marker).ok()?;
+    Some(version.trim().to_string()).filter(|v| !v.is_empty())
 }
 
 pub fn find_mpv_binary() -> Option<String> {
@@ -749,9 +768,15 @@ pub async fn install_or_update_libmpv(release: &MpvReleaseInfo) -> Result<Inbuil
             Ok::<_, std::io::Error>(res)
         })
         .await
-        .context("Failed waiting for Homebrew libmpv task")?
-        .context("Failed invoking Homebrew (`brew install mpv`) for libmpv")?;
-        let _ = out;
+        .context("Failed waiting for Homebrew libmpv task")?;
+        if let Err(e) = &out
+            && e.kind() == std::io::ErrorKind::NotFound
+        {
+            bail!(
+                "Homebrew isn't installed, and CrustyFin uses it to install libmpv on a Mac. Install Homebrew from https://brew.sh, then run `brew install mpv` in Terminal."
+            );
+        }
+        out.context("Failed invoking Homebrew (`brew install mpv`) for libmpv")?;
         let status = detect_libmpv_status();
         if !status.available {
             bail!(
@@ -765,7 +790,7 @@ pub async fn install_or_update_libmpv(release: &MpvReleaseInfo) -> Result<Inbuil
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         let _ = release;
-        bail!("Install `libmpv` via your system package manager (e.g. `sudo apt install libmpv2`).")
+        bail!(LINUX_LIBMPV_HINT)
     }
 }
 
@@ -2252,6 +2277,97 @@ fn spawn_mpv_at(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn macs_prefer_homebrews_libmpv_to_the_bundled_one_and_never_borrow_iinas() {
+        let managed = Path::new("/Users/someone/Library/Application Support/CrustyFin/mpv");
+        let exe_dir = Path::new("/Applications/CrustyFin.app/Contents/MacOS");
+        let paths = libmpv_search_paths("macos", managed, Some(exe_dir));
+        assert_eq!(
+            paths[0],
+            (managed.join("libmpv.2.dylib"), MpvInstallSource::Managed)
+        );
+        let at = |wanted: &str| paths.iter().position(|(p, _)| p == Path::new(wanted));
+        let homebrew = at("/opt/homebrew/lib/libmpv.2.dylib").expect("Homebrew is searched");
+        let bundled = at("/Applications/CrustyFin.app/Contents/Frameworks/libmpv.dylib")
+            .expect("the libmpv the release ships in Frameworks is searched");
+        assert!(homebrew < bundled);
+        assert_eq!(paths[bundled].1, MpvInstallSource::Bundled);
+        assert!(
+            paths
+                .iter()
+                .all(|(p, _)| !p.to_string_lossy().contains("IINA")),
+            "{paths:?}"
+        );
+    }
+
+    #[test]
+    fn the_bundled_libmpv_reports_the_version_the_release_recorded() {
+        let root =
+            std::env::temp_dir().join(format!("crustyfin-bundled-libmpv-{}", std::process::id()));
+        let contents = root.join("CrustyFin.app").join("Contents");
+        std::fs::create_dir_all(contents.join("Frameworks")).unwrap();
+        std::fs::create_dir_all(contents.join("Resources")).unwrap();
+        std::fs::write(
+            contents.join("Resources").join("libmpv-version"),
+            "v0.36.0\n",
+        )
+        .unwrap();
+        let mac = bundled_libmpv_version(&contents.join("Frameworks").join("libmpv.dylib"));
+        let unmarked = bundled_libmpv_version(&contents.join("MacOS").join("libmpv.dylib"));
+        let windows_dir = root.join("CrustyFin-windows");
+        std::fs::create_dir_all(&windows_dir).unwrap();
+        std::fs::write(windows_dir.join(".libmpv-version"), "v0.42.0").unwrap();
+        let windows = bundled_libmpv_version(&windows_dir.join("libmpv-2.dll"));
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(mac.as_deref(), Some("v0.36.0"));
+        assert_eq!(windows.as_deref(), Some("v0.42.0"));
+        assert_eq!(unmarked, None);
+    }
+
+    #[test]
+    fn windows_and_linux_keep_their_libmpv_search_order() {
+        let managed = Path::new("managed");
+        let exe_dir = Path::new("app");
+        let names = |os| {
+            libmpv_search_paths(os, managed, Some(exe_dir))
+                .into_iter()
+                .map(|(p, source)| (p.to_string_lossy().replace('\\', "/"), source))
+                .collect::<Vec<_>>()
+        };
+        let windows = names("windows");
+        assert_eq!(
+            windows[..2],
+            [
+                (
+                    "managed/libmpv-2.dll".to_string(),
+                    MpvInstallSource::Managed
+                ),
+                ("app/libmpv-2.dll".to_string(), MpvInstallSource::Bundled),
+            ]
+        );
+        assert!(
+            windows[2..]
+                .iter()
+                .all(|(_, s)| *s == MpvInstallSource::System)
+        );
+        let linux = names("linux");
+        assert_eq!(
+            linux[0],
+            ("managed/libmpv.so.2".to_string(), MpvInstallSource::Managed)
+        );
+        assert_eq!(
+            linux[1],
+            ("app/libmpv.so.2".to_string(), MpvInstallSource::Bundled)
+        );
+        // Debian/Ubuntu and Fedora/openSUSE keep it in different places.
+        for path in [
+            "/usr/lib/x86_64-linux-gnu/libmpv.so.2",
+            "/usr/lib64/libmpv.so.2",
+        ] {
+            assert!(linux.iter().any(|(p, _)| p == path), "{path}");
+        }
+    }
 
     fn fake_pe(characteristics: u16) -> Vec<u8> {
         let mut img = vec![0u8; 512];

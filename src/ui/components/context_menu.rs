@@ -3,7 +3,7 @@ use gpui::{
     Window, div, prelude::*, px,
 };
 
-use crate::backend::models::source_label;
+use crate::backend::models::federated_source_labels;
 
 use crate::backend::normalizer::{build_stream_url_with_options, redact_url_token};
 use crate::ui::app_state::{ActiveModal, ContextMenuState, CrustyFinState};
@@ -54,19 +54,36 @@ pub fn render_context_menu(
                 || t.eq_ignore_ascii_case("Person")
         })
         .unwrap_or(false);
-    let menu_w = px(224.);
+    // A title on Continue Watching or Next Up can be taken off it from anywhere.
+    let in_continue_watching = state.continue_watching_card(&item).is_some();
+    let in_next_up = state.next_up_card(&item).is_some();
+    let menu_w = px(if in_continue_watching {
+        crate::ui::theme::ft(262.).max(224.)
+    } else {
+        224.
+    });
     // Editing images/metadata, Identify and Refresh need an administrator; for other users the
     // server answers 403, so only offer them when the account isn't known to be a regular user.
-    let show_admin = state.user_is_admin != Some(false);
+    // With several servers, the server holding the item (or the version picked) decides.
+    let (admin_origin, admin_id) = state.admin_target(&item);
+    let show_admin = state.is_admin_for(admin_origin.as_deref()) == Some(true);
     // An item with several files (a 4K and a 1080p copy, a director's cut) can be played in
     // any of them from here, so episodes get the choice movies have on their details page.
     let versions: Vec<_> = item
         .media_sources
         .as_deref()
         .filter(|s| s.len() > 1)
-        .map(|s| s.iter().map(|src| (src.id.clone(), source_label(src))).collect())
+        .map(|s| {
+            let labels = federated_source_labels(s, state.show_server_badges(), &item.title);
+            s.iter()
+                .zip(labels)
+                .map(|(src, label)| (src.key(), label))
+                .collect()
+        })
         .unwrap_or_default();
     let rows = (can_open_series as u8)
+        + (in_continue_watching as u8)
+        + (in_next_up as u8)
         + if show_admin { 4u8 } else { 0 }
         + (show_media_info as u8)
         + (!hide_copy_url as u8)
@@ -80,19 +97,37 @@ pub fn render_context_menu(
         .unwrap_or_else(colors::border_medium);
     let left = menu.position.x.min((vp.width - menu_w - px(12.)).max(px(12.)));
     let top = menu.position.y.min((vp.height - menu_h - px(12.)).max(px(12.)));
-    let stream_url = state.active_session.as_ref().map(|sess| {
-        let is_audio = item
+    // The selected version's file (or the first version), on the server that holds it.
+    let active_source_override = state
+        .selected_media_for_details
+        .as_ref()
+        .filter(|d| d.same_card(&item))
+        .and(state.selected_source.as_ref());
+    let stream_url = state.playback_target(&item, active_source_override).map(|(target, sess)| {
+        let is_audio = target
             .media_type
             .as_deref()
             .map(|t| t.eq_ignore_ascii_case("Audio"))
             .unwrap_or(false);
         build_stream_url_with_options(
             &sess.server_url,
-            &item.id,
-            item.media_sources
-                .as_ref()
-                .and_then(|s| s.first())
-                .map(|s| s.id.as_str()),
+            &target.id,
+            active_source_override
+                .and_then(|sid| {
+                    target
+                        .media_sources
+                        .as_ref()?
+                        .iter()
+                        .find(|s| s.matches(sid))
+                        .map(|s| s.id.as_str())
+                })
+                .or_else(|| {
+                    target
+                        .media_sources
+                        .as_ref()
+                        .and_then(|s| s.first())
+                        .map(|s| s.id.as_str())
+                }),
             is_audio,
         )
     });
@@ -140,8 +175,12 @@ pub fn render_context_menu(
                 .flex_col()
                 .gap(px(2.))
                 .when(!versions.is_empty(), |col| {
-                    let has_more =
-                        can_open_series || show_admin || show_media_info || !hide_copy_url;
+                    let has_more = can_open_series
+                        || in_continue_watching
+                        || in_next_up
+                        || show_admin
+                        || show_media_info
+                        || !hide_copy_url;
                     col.child(
                         div()
                             .px(px(10.))
@@ -152,12 +191,12 @@ pub fn render_context_menu(
                             .text_color(colors::text_subtle())
                             .child("PLAY VERSION"),
                     )
-                    .children(versions.iter().map(|(sid, label)| {
+                    .children(versions.iter().enumerate().map(|(idx, (sid, label))| {
                         let st = entity.clone();
                         let item_c = item.clone();
                         let sid = sid.clone();
                         ctx_row_inner(
-                            format!("ctx-version-{sid}"),
+                            format!("ctx-version-{idx}"),
                             IconName::PlayFilled,
                             label.clone(),
                             false,
@@ -198,13 +237,44 @@ pub fn render_context_menu(
                         },
                     ))
                 })
+                .when(in_continue_watching, |col| {
+                    let st = entity.clone();
+                    let item_c = item.clone();
+                    col.child(ctx_row(
+                        "ctx-remove-continue-watching",
+                        IconName::X,
+                        "Remove from Continue Watching",
+                        move |cx| {
+                            st.update(cx, |s, cx| {
+                                s.context_menu = None;
+                                s.remove_from_continue_watching(&item_c, cx);
+                            });
+                        },
+                    ))
+                })
+                .when(in_next_up, |col| {
+                    let st = entity.clone();
+                    let item_c = item.clone();
+                    col.child(ctx_row(
+                        "ctx-remove-next-up",
+                        IconName::X,
+                        "Remove from Next Up",
+                        move |cx| {
+                            st.update(cx, |s, cx| {
+                                s.context_menu = None;
+                                s.remove_from_next_up(&item_c, cx);
+                            });
+                        },
+                    ))
+                })
                 .when(show_admin, |col| col.child(ctx_row(
                     "ctx-edit-images",
                     IconName::Image,
                     "Edit images",
                     {
                         let st = entity.clone();
-                        let item_id = item.id.clone();
+                        let item_id = admin_id.clone();
+                        let origin = admin_origin.clone();
                         let item_name = item.title.clone();
                         let item_type = item.media_type.clone();
                         move |cx| {
@@ -214,6 +284,7 @@ pub fn render_context_menu(
                                     item_id: item_id.clone(),
                                     item_name: item_name.clone(),
                                     item_type: item_type.clone(),
+                                    origin: origin.clone(),
                                 });
                                 cx.notify();
                             });
@@ -226,7 +297,8 @@ pub fn render_context_menu(
                     "Edit metadata",
                     {
                         let st = entity.clone();
-                        let item_id = item.id.clone();
+                        let item_id = admin_id.clone();
+                        let origin = admin_origin.clone();
                         let item_name = item.title.clone();
                         let item_type = item.media_type.clone();
                         move |cx| {
@@ -237,6 +309,7 @@ pub fn render_context_menu(
                                     item_name: item_name.clone(),
                                     item_type: item_type.clone(),
                                     initial_identify: false,
+                                    origin: origin.clone(),
                                 });
                                 cx.notify();
                             });
@@ -249,7 +322,8 @@ pub fn render_context_menu(
                     "Identify",
                     {
                         let st = entity.clone();
-                        let item_id = item.id.clone();
+                        let item_id = admin_id.clone();
+                        let origin = admin_origin.clone();
                         let item_name = item.title.clone();
                         let item_type = item.media_type.clone();
                         move |cx| {
@@ -260,6 +334,7 @@ pub fn render_context_menu(
                                     item_name: item_name.clone(),
                                     item_type: item_type.clone(),
                                     initial_identify: true,
+                                    origin: origin.clone(),
                                 });
                                 cx.notify();
                             });
@@ -268,7 +343,8 @@ pub fn render_context_menu(
                 )))
                 .when(show_media_info, |col| {
                     let st = entity.clone();
-                    let item_id = item.id.clone();
+                    let item_id = admin_id.clone();
+                    let origin = admin_origin.clone();
                     col.child(ctx_row(
                         "ctx-media-info",
                         IconName::Info,
@@ -276,7 +352,7 @@ pub fn render_context_menu(
                         move |cx| {
                             st.update(cx, |s, cx| {
                                 s.context_menu = None;
-                                s.active_modal = Some(ActiveModal::MediaInfo(item_id.clone()));
+                                s.active_modal = Some(ActiveModal::MediaInfo(item_id.clone(), origin.clone()));
                                 cx.notify();
                             });
                         },
@@ -298,9 +374,14 @@ pub fn render_context_menu(
                     },
                 )))
                 .when(!hide_copy_url, |col| {
-                    col.when(can_open_series || show_admin || show_media_info, |col| {
-                        col.child(div().h(px(1.)).my(px(4.)).bg(colors::border_subtle()))
-                    })
+                    col.when(
+                        can_open_series
+                            || in_continue_watching
+                            || in_next_up
+                            || show_admin
+                            || show_media_info,
+                        |col| col.child(div().h(px(1.)).my(px(4.)).bg(colors::border_subtle())),
+                    )
                         .child(ctx_row(
                             "ctx-copy-url",
                             IconName::Copy,

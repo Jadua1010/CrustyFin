@@ -8,8 +8,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Animation, AnimationExt, AnyWindowHandle, App, Bounds, ClipboardItem, Context, Corners,
-    CursorStyle, Element, ElementId, Entity, FocusHandle, Focusable, GlobalElementId, Hitbox,
+    Animation, AnimationExt, AnyWindowHandle, App, Bounds, ClipboardItem, ContentMask, Context,
+    Corners, CursorStyle, Element, ElementId, Entity, FocusHandle, Focusable, GlobalElementId, Hitbox,
     InspectorElementId, IntoElement, IsZero, KeyDownEvent, LayoutId, MouseButton, ObjectFit, Pixels, Render,
     RenderImage, ScrollHandle, SharedString, SharedUri, Style, Window, WindowBounds,
     WindowControlArea, WindowKind, WindowOptions, div, img, linear_color_stop, linear_gradient,
@@ -23,10 +23,13 @@ use crate::backend::inbuilt_player::{
 };
 use crate::backend::metadata::{format_date_ymd, truncate_text_at_word};
 use crate::backend::models::{
-    MediaItem, MediaSegment, MediaSegmentKind, SeasonItem, SubtitleBgStyle, SubtitleColorPreset,
-    SubtitleSizePreset, SubtitleStyleSettings, UpNextWindow, active_skip_segment, entered_by_playback,
-    matching_source_id, next_episode_after, up_next_window,
+    JellyfinSession, MediaItem, MediaSegment, MediaSegmentKind, SeasonItem, SubtitleBgStyle,
+    SubtitleColorPreset, SubtitleSizePreset, SubtitleStyleSettings, TrickplayCell, TrickplayInfo,
+    UpNextWindow, active_skip_segment, entered_by_playback, matching_source, next_episode_after,
+    up_next_window,
 };
+use crate::backend::federation;
+use crate::backend::models::FederatedItemRef;
 use crate::backend::normalizer::build_image_url;
 use crate::ui::app_state::CrustyFinState;
 use crate::ui::icons::{IconName, icon};
@@ -55,6 +58,36 @@ const AUTO_SKIP_NOTICE_MS: u64 = 5000;
 const SHOW_SKIP_QUESTION_MS: u64 = 12000;
 /// How long the confirmation after answering "Always skip" stays up.
 const SKIP_CONFIRM_MS: u64 = 3500;
+/// Trickplay frames are requested at this width, Jellyfin's default.
+const TRICKPLAY_TARGET_WIDTH: u32 = 320;
+/// Decoded trickplay sheets kept for the playing item. A 10 × 10 sheet of 320-pixel frames is
+/// about 17 MB, and each covers about 16 minutes at Jellyfin's default 10-second interval.
+const TRICKPLAY_SHEETS_KEPT: usize = 3;
+/// Width of the seek-bar preview frame, before the player's UI scale.
+const TRICKPLAY_PREVIEW_W: f32 = 224.0;
+/// The largest trickplay sheet decoded, in pixels per side.
+const TRICKPLAY_MAX_SHEET_SIDE: u32 = 16_384;
+
+/// The playing version's trickplay frames, and the sheets fetched so far.
+struct Trickplay {
+    server: Option<String>,
+    item_id: String,
+    source_id: Option<String>,
+    session: JellyfinSession,
+    info: TrickplayInfo,
+    /// Decoded sheets, least recently used first.
+    sheets: Vec<(u32, Arc<RenderImage>)>,
+    /// Sheets being fetched.
+    pending: HashSet<u32>,
+    /// Sheets that could not be loaded. They are not requested again for this item.
+    failed: HashSet<u32>,
+}
+
+impl Trickplay {
+    fn is_for(&self, server: &Option<String>, item_id: &str, source_id: &Option<String>) -> bool {
+        &self.server == server && self.item_id == item_id && &self.source_id == source_id
+    }
+}
 
 /// After a manual intro skip: the offer to skip this show's intros automatically from now on.
 #[derive(Clone)]
@@ -121,8 +154,8 @@ impl LiveReportThrottle {
         }
         let elapsed = self.last_sent_at.elapsed();
         let pause_changed = self.last_paused.map(|p| p != snap.paused).unwrap_or(false);
-        let seek_jumped =
-            (snap.position_secs - self.last_pos_secs).abs() >= 8.0 && elapsed >= Duration::from_secs(1);
+        let seek_jumped = (snap.position_secs - self.last_pos_secs).abs() >= 8.0
+            && elapsed >= Duration::from_secs(1);
 
         if pause_changed || seek_jumped || elapsed >= Duration::from_secs(5) {
             let event_name = if pause_changed {
@@ -134,9 +167,10 @@ impl LiveReportThrottle {
             self.last_paused = Some(snap.paused);
             self.last_pos_secs = snap.position_secs;
             let item_id = sess.item.id.clone();
+            let server = sess.item.origin_server_id.as_deref().unwrap_or_default();
             let pos_round = snap.position_secs.round() as i64;
             app_state.update(cx, |state, _| {
-                state.update_local_playback_position(&item_id, pos_round);
+                state.update_local_playback_position(server, &item_id, pos_round);
             });
             sess.reporter
                 .report_progress(snap.position_secs, snap.paused, event_name);
@@ -169,6 +203,8 @@ pub struct InbuiltPlayerView {
     dragging_volume: bool,
     seek_hovered: bool,
     hover_seek_secs: Option<f64>,
+    /// Preview frames for the seek bar, when the server generated trickplay for this version.
+    trickplay: Option<Trickplay>,
     subtitles_menu_open: bool,
     audio_menu_open: bool,
     info_panel_open: bool,
@@ -235,6 +271,7 @@ impl InbuiltPlayerView {
             dragging_volume: false,
             seek_hovered: false,
             hover_seek_secs: None,
+            trickplay: None,
             subtitles_menu_open: false,
             audio_menu_open: false,
             info_panel_open: false,
@@ -271,6 +308,7 @@ impl InbuiltPlayerView {
             let _ = this.update(cx, |this, cx| {
                 this.fetch_series_episodes_if_needed(cx);
                 this.fetch_media_segments(cx);
+                this.fetch_trickplay(cx);
             });
         })
         .detach();
@@ -361,60 +399,53 @@ impl InbuiltPlayerView {
         .detach();
     }
 
+    /// Load the playing show's seasons (from every server holding it) and the playing season's
+    /// episodes, for the episodes drawer and "Up next".
     fn fetch_series_episodes_if_needed(&mut self, cx: &mut Context<Self>) {
         let Some(sess_item) = self.session.as_ref().map(|s| s.item.clone()) else {
             return;
         };
-        let Some(series_id) = sess_item.series_id.clone().filter(|s| !s.is_empty()) else {
+        if sess_item.series_id.as_deref().is_none_or(str::is_empty) {
             return;
+        }
+        let (pool, series_origins, jf) = {
+            let st = self.app_state.read(cx);
+            (
+                st.pool_view(),
+                st.series_origins_for(&sess_item),
+                st.jellyfin.clone(),
+            )
         };
-        let Some(jelly_sess) = self.app_state.read(cx).active_session.clone() else {
-            return;
-        };
-        let jf = self.app_state.read(cx).jellyfin.clone();
-        let initial_season_id = sess_item.season_id.clone();
+        let initial_season_id = sess_item
+            .season_id
+            .as_deref()
+            .map(|id| SeasonItem::key_for(sess_item.origin_server_id.as_deref(), id));
         let initial_season_num = sess_item.season_number;
 
         self.episodes_loading = true;
         cx.spawn(async move |this, cx| {
             let res = crate::tokio_rt::run_tokio(async move {
-                let seasons = jf
-                    .fetch_typed_show_seasons(
-                        &jelly_sess.server_url,
-                        &jelly_sess.user_id,
-                        &series_id,
-                        &jelly_sess.token,
-                    )
-                    .await
-                    .unwrap_or_default();
-
-                let target_sid = initial_season_id
-                    .clone()
-                    .filter(|sid| seasons.iter().any(|s| &s.id == sid))
+                let seasons = pool.fetch_merged_seasons(&jf, &series_origins).await;
+                let target = initial_season_id
+                    .as_ref()
+                    .and_then(|sid| seasons.iter().find(|s| s.contains_key(sid)))
                     .or_else(|| {
-                        initial_season_num.and_then(|sn| {
-                            seasons
-                                .iter()
-                                .find(|s| s.season_number == sn)
-                                .map(|s| s.id.clone())
-                        })
+                        initial_season_num
+                            .and_then(|sn| seasons.iter().find(|s| s.season_number == sn))
                     })
-                    .or_else(|| seasons.first().map(|s| s.id.clone()));
-
-                let eps = if let Some(sid) = target_sid.as_deref() {
-                    jf.fetch_typed_season_episodes(
-                        &jelly_sess.server_url,
-                        &jelly_sess.user_id,
-                        &series_id,
-                        sid,
-                        &jelly_sess.token,
-                    )
-                    .await
-                    .unwrap_or_default()
-                } else {
-                    Vec::new()
+                    .or_else(|| seasons.first());
+                let target_sid = target.map(SeasonItem::key);
+                let eps = match target {
+                    Some(season) => pool
+                        .fetch_merged_episodes(
+                            &jf,
+                            &federation::season_origins(season),
+                            &series_origins,
+                        )
+                        .await
+                        .unwrap_or_default(),
+                    None => Vec::new(),
                 };
-
                 anyhow::Ok((seasons, target_sid, eps))
             })
             .await;
@@ -434,6 +465,27 @@ impl InbuiltPlayerView {
         .detach();
     }
 
+    /// What fetching a season's episodes needs: the servers, every server's copy of the season
+    /// and of the show.
+    fn season_fetch_plan(
+        &self,
+        season_id: &str,
+        cx: &App,
+    ) -> Option<(
+        crate::ui::app_state::PoolView,
+        Vec<FederatedItemRef>,
+        Vec<FederatedItemRef>,
+    )> {
+        let item = &self.session.as_ref()?.item;
+        let st = self.app_state.read(cx);
+        let season_origins = self
+            .seasons
+            .iter()
+            .find(|s| s.key() == season_id)
+            .map(federation::season_origins)?;
+        Some((st.pool_view(), season_origins, st.series_origins_for(item)))
+    }
+
     fn load_drawer_season(&mut self, season_id: String, cx: &mut Context<Self>) {
         self.drawer_season_id = Some(season_id.clone());
         self.season_dropdown_open = false;
@@ -445,15 +497,7 @@ impl InbuiltPlayerView {
             return;
         }
 
-        let Some(series_id) = self
-            .session
-            .as_ref()
-            .and_then(|s| s.item.series_id.clone())
-            .filter(|s| !s.is_empty())
-        else {
-            return;
-        };
-        let Some(jelly_sess) = self.app_state.read(cx).active_session.clone() else {
+        let Some((pool, season_origins, series_origins)) = self.season_fetch_plan(&season_id, cx) else {
             return;
         };
         let jf = self.app_state.read(cx).jellyfin.clone();
@@ -461,16 +505,9 @@ impl InbuiltPlayerView {
         cx.notify();
 
         cx.spawn(async move |this, cx| {
-            let sid_c = season_id.clone();
             let res = crate::tokio_rt::run_tokio(async move {
-                jf.fetch_typed_season_episodes(
-                    &jelly_sess.server_url,
-                    &jelly_sess.user_id,
-                    &series_id,
-                    &sid_c,
-                    &jelly_sess.token,
-                )
-                .await
+                pool.fetch_merged_episodes(&jf, &season_origins, &series_origins)
+                    .await
             })
             .await;
 
@@ -493,9 +530,10 @@ impl InbuiltPlayerView {
     ) {
         self.touch_activity();
         if let Some(cur) = self.session.as_ref()
-            && cur.item.id == ep.id {
-                return;
-            }
+            && ep.has_origin(cur.item.origin_server_id.as_deref(), &cur.item.id)
+        {
+            return;
+        }
 
         // Stay on the version being watched (4K, 1080p, ...) if the next episode has it too.
         let same_version = self.session.as_ref().and_then(|cur| {
@@ -505,18 +543,22 @@ impl InbuiltPlayerView {
                 .as_deref()?
                 .iter()
                 .find(|s| Some(&s.id) == cur.source_id.as_ref())?;
-            matching_source_id(playing, ep.media_sources.as_deref()?).map(str::to_owned)
+            matching_source(playing, ep.media_sources.as_deref()?).map(|s| s.key())
         });
         let req_opt = self.app_state.read(cx).build_inbuilt_playback_request(
             &ep,
-            same_version.as_deref(),
+            same_version.as_ref(),
             None,
             None,
             true,
         );
-        let Some((req, source_id, is_local, method_label)) = req_opt else {
+        let Some((req, source_id, is_local, method_label, played)) = req_opt else {
             self.app_state.update(cx, |s, cx| {
-                s.show_toast("Cannot build playback request for selected episode", true, cx);
+                s.show_toast(
+                    "Cannot build playback request for selected episode",
+                    true,
+                    cx,
+                );
             });
             return;
         };
@@ -532,7 +574,7 @@ impl InbuiltPlayerView {
         let stream_url = req.stream_url.clone();
         let title = req.title.clone();
         let reporter = self.app_state.read(cx).create_playback_reporter(
-            &ep.id,
+            &played,
             source_id.clone(),
             req.start_seconds.unwrap_or(0) as f64,
         );
@@ -541,7 +583,7 @@ impl InbuiltPlayerView {
             Ok(player) => {
                 let next_sess = InbuiltPlaybackSession {
                     player: Arc::new(player),
-                    item: ep,
+                    item: played,
                     source_id,
                     stream_url,
                     stream_method_label: method_label,
@@ -555,16 +597,25 @@ impl InbuiltPlayerView {
                 if let Some(prev_img) = self.current_frame.take() {
                     cx.drop_image(prev_img, window.as_deref_mut());
                 }
+                self.release_trickplay(window.as_deref_mut(), cx);
                 self.paused_since = None;
                 self.episodes_drawer_open = false;
                 self.season_dropdown_open = false;
                 self.start_poll_loop(cx);
                 self.fetch_media_segments(cx);
+                self.fetch_trickplay(cx);
                 cx.notify();
             }
             Err(e) => {
                 self.app_state.update(cx, |s, cx| {
-                    s.show_toast(format!("Failed switching episode: {}", crate::backend::jellyfin::user_facing_error(&e)), true, cx);
+                    s.show_toast(
+                        format!(
+                            "Failed switching episode: {}",
+                            crate::backend::jellyfin::user_facing_error(&e)
+                        ),
+                        true,
+                        cx,
+                    );
                 });
                 self.close_player(window, cx);
             }
@@ -595,10 +646,11 @@ impl InbuiltPlayerView {
         {
             return;
         }
-        let Some(jelly_sess) = self.app_state.read(cx).active_session.clone() else {
+        let Some(jelly_sess) = self.app_state.read(cx).session_for_item(&item) else {
             return;
         };
         let jf = self.app_state.read(cx).jellyfin.clone();
+        let server = item.origin_server_id;
         let item_id = item.id;
 
         cx.spawn(async move |this, cx| {
@@ -613,7 +665,7 @@ impl InbuiltPlayerView {
                 let still_playing = this
                     .session
                     .as_ref()
-                    .is_some_and(|s| s.item.id == item_id);
+                    .is_some_and(|s| s.item.id == item_id && s.item.origin_server_id == server);
                 if !still_playing {
                     return;
                 }
@@ -632,6 +684,193 @@ impl InbuiltPlayerView {
             });
         })
         .detach();
+    }
+
+    /// Forget the trickplay frames and free their textures.
+    fn release_trickplay(&mut self, mut window: Option<&mut Window>, cx: &mut Context<Self>) {
+        if let Some(tp) = self.trickplay.take() {
+            for (_, sheet) in tp.sheets {
+                cx.drop_image(sheet, window.as_deref_mut());
+            }
+        }
+    }
+
+    /// Ask the playing version's server whether it generated trickplay frames. Each item starts
+    /// with none, so a slow reply never shows the previous episode's frames.
+    fn fetch_trickplay(&mut self, cx: &mut Context<Self>) {
+        self.release_trickplay(None, cx);
+        let Some(sess) = self.session.as_ref() else {
+            return;
+        };
+        // Songs and Live TV channels have no trickplay.
+        if sess
+            .item
+            .media_type
+            .as_deref()
+            .is_some_and(|t| t.eq_ignore_ascii_case("Audio") || t.eq_ignore_ascii_case("TvChannel"))
+        {
+            return;
+        }
+        let Some(jelly_sess) = self.app_state.read(cx).session_for_item(&sess.item) else {
+            return;
+        };
+        let jf = self.app_state.read(cx).jellyfin.clone();
+        let server = sess.item.origin_server_id.clone();
+        let item_id = sess.item.id.clone();
+        let source_id = sess.source_id.clone();
+
+        cx.spawn(async move |this, cx| {
+            let req = (jelly_sess.clone(), item_id.clone(), source_id.clone());
+            let res = crate::tokio_rt::run_tokio(async move {
+                let (s, item_id, source_id) = req;
+                jf.fetch_trickplay_info(
+                    &s.server_url,
+                    &s.user_id,
+                    &item_id,
+                    source_id.as_deref(),
+                    TRICKPLAY_TARGET_WIDTH,
+                    &s.token,
+                )
+                .await
+            })
+            .await;
+
+            let _ = this.update(cx, |this, cx| {
+                let still_playing = this.session.as_ref().is_some_and(|s| {
+                    s.item.id == item_id
+                        && s.item.origin_server_id == server
+                        && s.source_id == source_id
+                });
+                if !still_playing || this.trickplay.is_some() {
+                    return;
+                }
+                match res {
+                    Ok(Some(info)) => {
+                        this.trickplay = Some(Trickplay {
+                            server,
+                            item_id,
+                            source_id,
+                            session: jelly_sess,
+                            info,
+                            sheets: Vec::new(),
+                            pending: HashSet::new(),
+                            failed: HashSet::new(),
+                        });
+                        this.request_trickplay_sheet(cx);
+                        cx.notify();
+                    }
+                    Ok(None) => {}
+                    Err(e) => log::warn!("No trickplay for {}: {:#}", item_id, e),
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Fetch the sheet holding the frame under the pointer, unless it is loaded or on its way.
+    fn request_trickplay_sheet(&mut self, cx: &mut Context<Self>) {
+        let Some(secs) = self
+            .hover_seek_secs
+            .filter(|_| self.seek_hovered || self.dragging_seek)
+        else {
+            return;
+        };
+        let Some(tp) = self.trickplay.as_mut() else {
+            return;
+        };
+        let Some(cell) = tp.info.cell_at(secs) else {
+            return;
+        };
+        let sheet = cell.sheet;
+        if let Some(pos) = tp.sheets.iter().position(|(i, _)| *i == sheet) {
+            let used = tp.sheets.remove(pos);
+            tp.sheets.push(used);
+            return;
+        }
+        if tp.pending.contains(&sheet) || tp.failed.contains(&sheet) {
+            return;
+        }
+        tp.pending.insert(sheet);
+        let jf = self.app_state.read(cx).jellyfin.clone();
+        let jelly_sess = tp.session.clone();
+        let server = tp.server.clone();
+        let item_id = tp.item_id.clone();
+        let source_id = tp.source_id.clone();
+        let width = tp.info.width;
+
+        cx.spawn(async move |this, cx| {
+            let req = (item_id.clone(), source_id.clone());
+            let fetched = crate::tokio_rt::run_tokio(async move {
+                let (item_id, source_id) = req;
+                jf.fetch_trickplay_sheet(
+                    &jelly_sess.server_url,
+                    &item_id,
+                    source_id.as_deref(),
+                    width,
+                    sheet,
+                    &jelly_sess.token,
+                )
+                .await
+            })
+            .await;
+            let decoded = match fetched {
+                Ok(bytes) => {
+                    cx.background_executor()
+                        .spawn(async move { decode_trickplay_sheet(&bytes) })
+                        .await
+                }
+                Err(e) => Err(e),
+            };
+
+            let _ = this.update(cx, |this, cx| {
+                let Some(tp) = this
+                    .trickplay
+                    .as_mut()
+                    .filter(|tp| tp.is_for(&server, &item_id, &source_id))
+                else {
+                    return;
+                };
+                tp.pending.remove(&sheet);
+                match decoded {
+                    Ok(image) => {
+                        if tp.sheets.iter().any(|(i, _)| *i == sheet) {
+                            return;
+                        }
+                        tp.sheets.push((sheet, image));
+                        if tp.sheets.len() > TRICKPLAY_SHEETS_KEPT {
+                            let (_, oldest) = tp.sheets.remove(0);
+                            cx.drop_image(oldest, None);
+                        }
+                        cx.notify();
+                    }
+                    Err(e) => {
+                        log::warn!("Trickplay sheet {} of {} failed: {:#}", sheet, item_id, e);
+                        tp.failed.insert(sheet);
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The trickplay frame for `secs`, and its sheet once loaded. `None` when there is no
+    /// trickplay or that sheet failed.
+    fn trickplay_preview(
+        &self,
+        secs: f64,
+    ) -> Option<(TrickplayInfo, TrickplayCell, Option<Arc<RenderImage>>)> {
+        let tp = self.trickplay.as_ref()?;
+        let cell = tp.info.cell_at(secs)?;
+        if tp.failed.contains(&cell.sheet) {
+            return None;
+        }
+        let sheet = tp
+            .sheets
+            .iter()
+            .find(|(i, _)| *i == cell.sheet)
+            .map(|(_, s)| s.clone());
+        Some((tp.info, cell, sheet))
     }
 
     /// Track which segment the playhead is in, skipping intros on entry when `auto_skip_intros`
@@ -761,23 +1000,38 @@ impl InbuiltPlayerView {
             .next_season_id(&season_id)
             .and_then(|id| self.episodes_by_season.get(&id))
             .map(Vec::as_slice);
-        next_episode_after(&item.id, current, next_season).cloned()
+        next_episode_after(
+            item.origin_server_id.as_deref(),
+            &item.id,
+            current,
+            next_season,
+        )
+        .cloned()
     }
 
     fn current_season_id(&self) -> Option<String> {
         let item = &self.session.as_ref()?.item;
         item.season_id
-            .clone()
-            .filter(|id| self.episodes_by_season.contains_key(id))
+            .as_deref()
+            .and_then(|id| {
+                let key = SeasonItem::key_for(item.origin_server_id.as_deref(), id);
+                self.seasons
+                    .iter()
+                    .find(|s| s.contains_key(&key))
+                    .map(SeasonItem::key)
+            })
             .or_else(|| {
                 let sn = item.season_number?;
-                self.seasons.iter().find(|s| s.season_number == sn).map(|s| s.id.clone())
+                self.seasons
+                    .iter()
+                    .find(|s| s.season_number == sn)
+                    .map(SeasonItem::key)
             })
     }
 
     fn next_season_id(&self, season_id: &str) -> Option<String> {
-        let pos = self.seasons.iter().position(|s| s.id == season_id)?;
-        self.seasons.get(pos + 1).map(|s| s.id.clone())
+        let pos = self.seasons.iter().position(|s| s.key() == season_id)?;
+        self.seasons.get(pos + 1).map(SeasonItem::key)
     }
 
     fn auto_play_next_enabled(&self, cx: &App) -> bool {
@@ -830,29 +1084,15 @@ impl InbuiltPlayerView {
         if self.episodes_by_season.contains_key(&next_id) || !self.prefetching_seasons.insert(next_id.clone()) {
             return;
         }
-        let Some(series_id) = self
-            .session
-            .as_ref()
-            .and_then(|s| s.item.series_id.clone())
-            .filter(|s| !s.is_empty())
-        else {
-            return;
-        };
-        let Some(jelly_sess) = self.app_state.read(cx).active_session.clone() else {
+        let Some((pool, season_origins, series_origins)) = self.season_fetch_plan(&next_id, cx) else {
+            self.prefetching_seasons.remove(&next_id);
             return;
         };
         let jf = self.app_state.read(cx).jellyfin.clone();
         cx.spawn(async move |this, cx| {
-            let sid = next_id.clone();
             let res = crate::tokio_rt::run_tokio(async move {
-                jf.fetch_typed_season_episodes(
-                    &jelly_sess.server_url,
-                    &jelly_sess.user_id,
-                    &series_id,
-                    &sid,
-                    &jelly_sess.token,
-                )
-                .await
+                pool.fetch_merged_episodes(&jf, &season_origins, &series_origins)
+                    .await
             })
             .await;
             let _ = this.update(cx, |this, cx| {
@@ -918,6 +1158,7 @@ impl InbuiltPlayerView {
         if let Some(img) = self.current_frame.take() {
             cx.drop_image(img, Some(window));
         }
+        self.release_trickplay(Some(&mut *window), cx);
 
         let state_entity = self.app_state.clone();
         let main_handle = window.window_handle();
@@ -975,6 +1216,7 @@ impl InbuiltPlayerView {
         if let Some(img) = self.current_frame.take() {
             cx.drop_image(img, None);
         }
+        self.release_trickplay(None, cx);
         cx.notify();
         stopped
     }
@@ -997,6 +1239,7 @@ impl InbuiltPlayerView {
             if let Some(img) = self.current_frame.take() {
                 cx.drop_image(img, Some(window));
             }
+            self.release_trickplay(Some(&mut *window), cx);
             if window.is_fullscreen() {
                 window.toggle_fullscreen();
             }
@@ -1004,6 +1247,7 @@ impl InbuiltPlayerView {
             if let Some(img) = self.current_frame.take() {
                 cx.drop_image(img, None);
             }
+            self.release_trickplay(None, cx);
             cx.defer(|app| {
                 for handle in app.windows() {
                     let _ = handle.update(app, |_, win, _| {
@@ -1302,7 +1546,7 @@ impl Render for InbuiltPlayerView {
             let s = self.app_state.read(cx);
             (
                 s.subtitle_settings,
-                s.active_session.clone(),
+                self.session.as_ref().and_then(|p| s.session_for_item(&p.item)),
                 s.mpv_settings.cache_size.clone(),
                 s.home_prefs.clone(),
             )
@@ -1416,12 +1660,14 @@ impl Render for InbuiltPlayerView {
                 if this.dragging_seek {
                     this.seek_at_mouse_x(ev.position.x);
                     this.hover_seek_secs = this.hover_time_at_mouse_x(ev.position.x);
+                    this.request_trickplay_sheet(cx);
                     cx.notify();
                 } else if this.dragging_volume {
                     this.volume_at_mouse_x(ev.position.x);
                     cx.notify();
                 } else if this.seek_hovered {
                     this.hover_seek_secs = this.hover_time_at_mouse_x(ev.position.x);
+                    this.request_trickplay_sheet(cx);
                     cx.notify();
                 }
             }))
@@ -1766,11 +2012,23 @@ impl Render for InbuiltPlayerView {
                                 .filter(|_| (self.seek_hovered || self.dragging_seek) && snap.duration_secs > 0.1),
                             |col, hover_sec| {
                                 let rel = (hover_sec / snap.duration_secs).clamp(0.02, 0.98) as f32;
+                                let preview = self.trickplay_preview(hover_sec);
+                                let bar_w = f32::from(self.seek_bar_bounds.get().size.width);
+                                let pointer_x =
+                                    (hover_sec / snap.duration_secs).clamp(0.0, 1.0) as f32 * bar_w;
                                 col.child(
                                     div()
                                         .w_full()
                                         .h(px(metrics.s(24.)))
                                         .relative()
+                                        .when_some(preview, |row, (info, cell, sheet)| {
+                                            row.when_some(
+                                                trickplay_card(
+                                                    info, cell, sheet, pointer_x, bar_w, &metrics,
+                                                ),
+                                                |row, card| row.child(card),
+                                            )
+                                        })
                                         .child(
                                             div()
                                                 .absolute()
@@ -1822,6 +2080,7 @@ impl Render for InbuiltPlayerView {
                                         this.seek_at_mouse_x(ev.position.x);
                                         this.hover_seek_secs =
                                             this.hover_time_at_mouse_x(ev.position.x);
+                                        this.request_trickplay_sheet(cx);
                                         cx.notify();
                                     }),
                                 )
@@ -3144,6 +3403,7 @@ impl InbuiltPlayerView {
         metrics: &theme::DisplayMetrics,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let current_server = self.session.as_ref().and_then(|s| s.item.origin_server_id.clone());
         let current_ep_id = self
             .session
             .as_ref()
@@ -3152,10 +3412,10 @@ impl InbuiltPlayerView {
         let active_season = self
             .drawer_season_id
             .as_ref()
-            .and_then(|sid| self.seasons.iter().find(|s| &s.id == sid))
+            .and_then(|sid| self.seasons.iter().find(|s| &s.key() == sid))
             .or_else(|| self.seasons.first());
         let active_sid = active_season
-            .map(|s| s.id.clone())
+            .map(SeasonItem::key)
             .or_else(|| self.drawer_season_id.clone())
             .unwrap_or_default();
         let season_label = active_season
@@ -3290,10 +3550,10 @@ impl InbuiltPlayerView {
                                     .flex_col()
                                     .gap(px(3.))
                                     .children(self.seasons.iter().map(|s| {
-                                        let is_cur = s.id == active_sid;
-                                        let sid = s.id.clone();
+                                        let sid = s.key();
+                                        let is_cur = sid == active_sid;
                                         div()
-                                            .id(SharedString::from(format!("ip-ep-s-{}", s.id)))
+                                            .id(SharedString::from(format!("ip-ep-s-{}", sid)))
                                             .cursor(CursorStyle::PointingHand)
                                             .px(px(10.))
                                             .py(px(6.))
@@ -3400,7 +3660,7 @@ impl InbuiltPlayerView {
                                 )
                             })
                             .children(episodes.into_iter().map(|ep| {
-                                let is_now = ep.id == current_ep_id;
+                                let is_now = ep.has_origin(current_server.as_deref(), &current_ep_id);
                                 let sn = ep.season_number.unwrap_or(1);
                                 let en = ep.episode_number.unwrap_or(1);
                                 let badge_txt = if is_now {
@@ -5109,6 +5369,147 @@ fn format_hms(secs: f64) -> String {
         format!("{}:{:02}:{:02}", h, m, s)
     } else {
         format!("{:02}:{:02}", m, s)
+    }
+}
+
+/// The trickplay frame above the hover time, centred on the pointer but kept within the bar's
+/// width. Black until its sheet arrives.
+fn trickplay_card(
+    info: TrickplayInfo,
+    cell: TrickplayCell,
+    sheet: Option<Arc<RenderImage>>,
+    pointer_x: f32,
+    bar_w: f32,
+    metrics: &theme::DisplayMetrics,
+) -> Option<impl IntoElement> {
+    const PAD: f32 = 2.0;
+    const BORDER: f32 = 1.0;
+    let thumb_w = metrics
+        .s(TRICKPLAY_PREVIEW_W)
+        .min(bar_w - 2.0 * (PAD + BORDER));
+    if thumb_w < 32.0 {
+        return None;
+    }
+    let thumb_h = thumb_w * info.height as f32 / info.width as f32;
+    let card_w = thumb_w + 2.0 * (PAD + BORDER);
+    let left = (pointer_x - card_w * 0.5).clamp(0.0, bar_w - card_w);
+    Some(
+        div()
+            .absolute()
+            .left(px(left))
+            // Above the 24-pixel row that holds the time.
+            .bottom(px(metrics.s(24.) + metrics.s(6.)))
+            .p(px(PAD))
+            .rounded(px(6.))
+            .bg(gpui::rgba(0x141418EC))
+            .border_1()
+            .border_color(colors::border_medium())
+            .shadow_lg()
+            .child(
+                div()
+                    .w(px(thumb_w))
+                    .h(px(thumb_h))
+                    .bg(gpui::rgba(0x000000FF))
+                    .when_some(sheet, |frame, sheet| {
+                        frame.child(TrickplayFrame { sheet, info, cell })
+                    }),
+            ),
+    )
+}
+
+/// Decode a trickplay sheet into the BGRA image the renderer takes.
+fn decode_trickplay_sheet(bytes: &[u8]) -> anyhow::Result<Arc<RenderImage>> {
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(TRICKPLAY_MAX_SHEET_SIDE);
+    limits.max_image_height = Some(TRICKPLAY_MAX_SHEET_SIDE);
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()?;
+    reader.limits(limits);
+    let mut sheet = reader.decode()?.into_rgba8();
+    for px in sheet.as_chunks_mut::<4>().0 {
+        px.swap(0, 2);
+    }
+    Ok(Arc::new(RenderImage::new(SmallVec::from_elem(
+        Frame::new(sheet),
+        1,
+    ))))
+}
+
+/// One trickplay frame: its whole sheet, scaled so the frame fills the bounds and clipped to
+/// them. The sheet is uploaded once and shared by all of its frames.
+struct TrickplayFrame {
+    sheet: Arc<RenderImage>,
+    info: TrickplayInfo,
+    cell: TrickplayCell,
+}
+
+impl IntoElement for TrickplayFrame {
+    type Element = Self;
+    fn into_element(self) -> Self::Element {
+        self
+    }
+}
+
+impl Element for TrickplayFrame {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let mut style = Style::default();
+        style.size.width = gpui::relative(1.0).into();
+        style.size.height = gpui::relative(1.0).into();
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Self::PrepaintState {
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        _prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        _cx: &mut App,
+    ) {
+        let sheet_px = self.sheet.size(0);
+        let scale = f32::from(bounds.size.width) / self.info.width as f32;
+        let frame_x = (self.cell.col * self.info.width) as f32 * scale;
+        let frame_y = (self.cell.row * self.info.height) as f32 * scale;
+        let sheet_bounds = Bounds::new(
+            point(bounds.origin.x - px(frame_x), bounds.origin.y - px(frame_y)),
+            size(
+                px(sheet_px.width.0 as f32 * scale),
+                px(sheet_px.height.0 as f32 * scale),
+            ),
+        );
+        let sheet = self.sheet.clone();
+        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            let _ = window.paint_image(sheet_bounds, Corners::default(), sheet, 0, false);
+        });
     }
 }
 

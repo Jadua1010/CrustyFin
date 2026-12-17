@@ -174,6 +174,7 @@ impl StartupWizardModal {
         let custom_name = self.name_input.read(cx).text().trim().to_string();
         let jf = self.app_state.read(cx).jellyfin.clone();
 
+        let cache = self.app_state.read(cx).cache.clone();
         self.is_testing = true;
         self.test_error = None;
         self.test_ok = None;
@@ -183,8 +184,13 @@ impl StartupWizardModal {
             let l_req = local_ep.clone();
             let r_req = remote_ep.clone();
             let res = crate::tokio_rt::run_tokio(async move {
+                let expected = cache.expected_identity(l_req.as_deref(), r_req.as_deref())?;
                 let ep = jf
-                    .resolve_best_endpoint(l_req.as_deref(), r_req.as_deref())
+                    .resolve_verified_endpoint(
+                        l_req.as_deref(),
+                        r_req.as_deref(),
+                        expected.as_deref(),
+                    )
                     .await?;
                 let users = jf.get_public_users(&ep.url).await.unwrap_or_default();
                 anyhow::Ok((ep, users))
@@ -208,7 +214,8 @@ impl StartupWizardModal {
                             || (!this.verified_url.is_empty()
                                 && !server_urls_equal(&this.verified_url, &ep.url))
                         {
-                            this.name_input.update(cx, |i, cx| i.set_text(sname.clone(), cx));
+                            this.name_input
+                                .update(cx, |i, cx| i.set_text(sname.clone(), cx));
                         }
                         this.verified_url = ep.url;
                         this.verified_local_url = local_ep;
@@ -232,12 +239,7 @@ impl StartupWizardModal {
         .detach();
     }
 
-    fn authenticate_user(
-        &mut self,
-        username: String,
-        password: String,
-        cx: &mut Context<Self>,
-    ) {
+    fn authenticate_user(&mut self, username: String, password: String, cx: &mut Context<Self>) {
         if self.is_logging_in {
             return;
         }
@@ -255,22 +257,35 @@ impl StartupWizardModal {
 
         cx.spawn(async move |this, cx| {
             let url_c = url.clone();
-            let u_c = username.clone();
-            let p_c = password.clone();
+            let expected = server_info.as_ref().map(|s| s.id.clone());
             let res = crate::tokio_rt::run_tokio(async move {
-                jf.authenticate(&url_c, &u_c, &p_c).await
+                let identity =
+                    expected.ok_or_else(|| anyhow::anyhow!("Test the server before signing in"))?;
+                jf.resolve_verified_endpoint(None, Some(&url_c), Some(&identity))
+                    .await?;
+                jf.authenticate(&url_c, &username, &password).await
             })
             .await;
 
             let _ = this.update(cx, |this, cx| {
                 this.is_logging_in = false;
                 match res {
-                    Ok(auth) => {
+                    Ok(mut auth) => {
+                        if let Err(e) = auth.bind_server(
+                            server_info
+                                .as_ref()
+                                .map(|s| s.id.as_str())
+                                .unwrap_or_default(),
+                        ) {
+                            this.auth_error = Some(e.to_string());
+                            cx.notify();
+                            return;
+                        }
                         let resolved_sid = auth
                             .server_id
                             .clone()
                             .or_else(|| server_info.as_ref().map(|i| i.id.clone()));
-                        if let Err(err) = cache.upsert_server_endpoints(
+                        if let Err(_err) = cache.upsert_server_endpoints(
                             &JellyfinServer {
                                 id: resolved_sid.clone().unwrap_or_else(|| url.clone()),
                                 name: sname.clone(),
@@ -286,7 +301,11 @@ impl StartupWizardModal {
                             resolved_sid.as_deref(),
                             false,
                         ) {
-                            log::warn!("Failed persisting verified server: {err:#}");
+                            this.auth_error = Some(
+                                "Could not save the verified server. Check its addresses.".into(),
+                            );
+                            cx.notify();
+                            return;
                         }
                         this.app_state.update(cx, |s, _| {
                             s.server_ping_ms = ping_ms;
@@ -347,17 +366,9 @@ impl StartupWizardModal {
 
 impl Render for StartupWizardModal {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .id("wizard-overlay")
-            .occlude()
-            .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
-            .absolute()
-            .inset_0()
-            .bg(colors::overlay_backdrop())
+        super::modal_backdrop("wizard-overlay")
             .font_family(theme::interface_font())
-            .flex()
             .items_center()
-            .justify_center()
             .p(px(24.))
             .child(
                 div()

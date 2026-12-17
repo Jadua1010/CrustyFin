@@ -9,13 +9,20 @@ use crate::ui::theme::{self, colors, format_bytes, format_kbps, radii};
 pub struct MediaInfoModal {
     app_state: Entity<CrustyFinState>,
     item_id: String,
+    /// The server the item is on; `None` for the signed-in server.
+    origin: Option<String>,
     details: Option<MediaItem>,
     loading: bool,
     error_msg: Option<String>,
 }
 
 impl MediaInfoModal {
-    pub fn new(app_state: Entity<CrustyFinState>, item_id: String, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        app_state: Entity<CrustyFinState>,
+        item_id: String,
+        origin: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let preloaded = {
             let st = app_state.read(cx);
             st.selected_media_for_details
@@ -27,6 +34,7 @@ impl MediaInfoModal {
         let mut this = Self {
             app_state,
             item_id: item_id.clone(),
+            origin,
             details: preloaded.clone(),
             loading: preloaded.is_none(),
             error_msg: None,
@@ -39,7 +47,7 @@ impl MediaInfoModal {
     }
 
     fn fetch_details(&mut self, cx: &mut Context<Self>) {
-        let Some(sess) = self.app_state.read(cx).active_session.clone() else {
+        let Some(sess) = self.app_state.read(cx).session_for_origin(self.origin.as_deref()) else {
             self.loading = false;
             return;
         };
@@ -73,23 +81,9 @@ impl MediaInfoModal {
 
 impl Render for MediaInfoModal {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .id("mi-backdrop")
-            .occlude()
-            .absolute()
-            .inset_0()
-            .bg(colors::overlay_backdrop())
-            .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
-            .flex()
+        super::modal_backdrop("mi-backdrop")
             .items_center()
-            .justify_center()
             .p(px(24.))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.app_state.update(cx, |s, cx| {
-                    s.active_modal = None;
-                    cx.notify();
-                });
-            }))
             .child(
                 div()
                     .id("mi-panel")
@@ -103,7 +97,6 @@ impl Render for MediaInfoModal {
                     .border_color(colors::border_subtle())
                     .shadow_2xl()
                     .overflow_hidden()
-                    .on_click(|_, _, cx| cx.stop_propagation())
                     .flex()
                     .flex_col()
                     .child(
@@ -202,12 +195,12 @@ impl Render for MediaInfoModal {
                                 let selected_src_id = self
                                     .app_state
                                     .read(cx)
-                                    .selected_media_source_id
+                                    .selected_source
                                     .clone();
                                 let src = item.media_sources.as_ref().and_then(|v| {
                                     selected_src_id
-                                        .as_deref()
-                                        .and_then(|sid| v.iter().find(|s| s.id == sid))
+                                        .as_ref()
+                                        .and_then(|sid| v.iter().find(|s| s.id == sid.source_id && sid.server_id == self.origin && sid.item_id.as_deref() == Some(item.id.as_str())))
                                         .or_else(|| v.first())
                                 });
                                 let streams = src

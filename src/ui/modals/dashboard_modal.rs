@@ -72,7 +72,7 @@ impl ServerDashboardModal {
         if self.fetching {
             return;
         }
-        let Some(sess) = self.app_state.read(cx).active_session.clone() else {
+        let Some(sess) = self.app_state.read(cx).admin_session(None) else {
             self.loading = false;
             self.error_msg = Some("No active Jellyfin session".to_string());
             cx.notify();
@@ -140,7 +140,7 @@ impl ServerDashboardModal {
             return;
         }
         self.pending_confirm = None;
-        let Some(sess) = self.app_state.read(cx).active_session.clone() else {
+        let Some(sess) = self.app_state.read(cx).admin_session(None) else {
             return;
         };
         let jf = self.app_state.read(cx).jellyfin.clone();
@@ -183,7 +183,7 @@ impl ServerDashboardModal {
             return;
         }
         self.pending_confirm = None;
-        let Some(sess) = self.app_state.read(cx).active_session.clone() else {
+        let Some(sess) = self.app_state.read(cx).admin_session(None) else {
             return;
         };
         let jf = self.app_state.read(cx).jellyfin.clone();
@@ -226,23 +226,9 @@ impl Render for ServerDashboardModal {
             .or_else(|| st.server_version.clone())
             .unwrap_or_else(|| "—".into());
 
-        div()
-            .id("dash-backdrop")
-            .occlude()
-            .absolute()
-            .inset_0()
-            .bg(colors::overlay_backdrop())
-            .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
-            .flex()
+        super::modal_backdrop("dash-backdrop")
             .items_center()
-            .justify_center()
             .p(px(24.))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.app_state.update(cx, |s, cx| {
-                    s.active_modal = None;
-                    cx.notify();
-                });
-            }))
             .child(
                 div()
                     .id("dash-panel")
@@ -256,7 +242,6 @@ impl Render for ServerDashboardModal {
                     .border_color(colors::border_subtle())
                     .shadow_2xl()
                     .overflow_hidden()
-                    .on_click(|_, _, cx| cx.stop_propagation())
                     .flex()
                     .flex_col()
                     // Top header

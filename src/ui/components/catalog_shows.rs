@@ -5,10 +5,11 @@ use gpui::{
 use crate::ui::widgets::ellipsis_text::ellipsis;
 
 use crate::ui::app_state::{
-    CatalogFilterMode, ContextMenuState, CrustyFinState, collect_sorted_genres,
+    CatalogFilterMode, ContextMenuState, CrustyFinState, HomeRow, collect_sorted_genres,
     filter_and_sort_catalog,
 };
 use crate::ui::components::catalog_movies::{filter_pill, genre_pill, render_sort_dropdown};
+use crate::ui::components::continue_watching::remove_from_row_button;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::theme::{
     DisplayMetrics, colors, hover_glow, hover_pill_layer, lerp_hsla, radii,
@@ -101,6 +102,7 @@ pub fn render_shows_catalog(
                                 let st_play = entity.clone();
                                 let st_watch = entity.clone();
                                 let st_ctx = entity.clone();
+                                let st_remove = entity.clone();
                                 let ep_open = ep.clone();
                                 let ep_play = ep.clone();
                                 let ep_watch = ep.clone();
@@ -119,6 +121,7 @@ pub fn render_shows_catalog(
                                 let card_key_hover = card_id_str.clone();
                                 let play_key = format!("nextup-play-{}", ep.id);
                                 let watch_key = format!("nextup-watch-{}", ep.id);
+                                let remove_key = format!("shows-nextup-remove-{}", ep.ui_key());
                                 let watch_key_h = watch_key.clone();
                                 let card_hover_t = transitions::is_hover_animated(&card_id_str);
                                 let play_hover_t = transitions::is_hover_animated(&play_key);
@@ -229,6 +232,25 @@ pub fn render_shows_catalog(
                                                                     .text_color(colors::black())
                                                                     .child(badge),
                                                             )
+                                                            // Take the show off Next Up; shown on hover, left of the check.
+                                                            .when(card_hover_t > 0.02, |ov| {
+                                                                ov.child(
+                                                                    div()
+                                                                        .absolute()
+                                                                        .top(px(10.))
+                                                                        .right(px(42.))
+                                                                        .child(remove_from_row_button(
+                                                                            remove_key,
+                                                                            HomeRow::NextUp,
+                                                                            ep.clone(),
+                                                                            st_remove,
+                                                                            26.,
+                                                                            12.,
+                                                                            1.5 * ui_scale,
+                                                                            card_hover_t,
+                                                                        )),
+                                                                )
+                                                            })
                                                             // Check button top right
                                                             .child(
                                                                 div()

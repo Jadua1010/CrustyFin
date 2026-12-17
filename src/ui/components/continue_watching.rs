@@ -5,7 +5,7 @@ use gpui::{
 use crate::ui::widgets::ellipsis_text::ellipsis;
 
 use crate::backend::models::MediaItem;
-use crate::ui::app_state::{ContextMenuState, CrustyFinState};
+use crate::ui::app_state::{ContextMenuState, CrustyFinState, HomeRow};
 use crate::ui::icons::{IconName, icon};
 use crate::ui::theme::{DisplayMetrics, colors, hover_glow, hover_pill_layer, lerp_f32, lerp_hsla, radii};
 use crate::ui::transitions;
@@ -45,7 +45,7 @@ pub fn render_continue_watching(
     metrics: &DisplayMetrics,
 ) -> impl IntoElement {
     render_thumbnail_feed(
-        "Continue Watching",
+        HomeRow::ContinueWatching,
         "cw",
         &state.continue_watching,
         entity,
@@ -61,7 +61,7 @@ pub fn render_next_up(
     metrics: &DisplayMetrics,
 ) -> impl IntoElement {
     render_thumbnail_feed(
-        "Next Up",
+        HomeRow::NextUp,
         "nextup",
         &state.next_up_shows,
         entity,
@@ -70,8 +70,63 @@ pub fn render_next_up(
     )
 }
 
+/// The hover-only × that takes a card off its Home row (Continue Watching or Next Up).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn remove_from_row_button(
+    id: String,
+    row: HomeRow,
+    item: MediaItem,
+    entity: Entity<CrustyFinState>,
+    size: f32,
+    icon_size: f32,
+    glow_scale: f32,
+    shown: f32,
+) -> impl IntoElement {
+    let hover_t = transitions::is_hover_animated(&id);
+    let hover_key = id.clone();
+    div()
+        .id(SharedString::from(id))
+        .cursor(CursorStyle::PointingHand)
+        .relative()
+        .size(px(size))
+        .flex()
+        .items_center()
+        .justify_center()
+        .opacity(shown)
+        .on_hover(move |hovered, window, cx| {
+            transitions::set_target(
+                &hover_key,
+                if *hovered { 1.0 } else { 0.0 },
+                165,
+                window,
+                cx,
+            );
+        })
+        .on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            entity.update(cx, |s, cx| match row {
+                HomeRow::ContinueWatching => s.remove_from_continue_watching(&item, cx),
+                HomeRow::NextUp => s.remove_from_next_up(&item, cx),
+            });
+        })
+        .child(hover_pill_layer(
+            hover_t,
+            glow_scale,
+            radii::pill(),
+            lerp_hsla(
+                gpui::rgba(0x0000008A).into(),
+                gpui::rgba(0xFFFFFF2A).into(),
+                hover_t,
+            ),
+            lerp_hsla(colors::border_medium(), colors::white(), hover_t),
+            colors::white(),
+            0.9,
+        ))
+        .child(icon(IconName::X, icon_size, colors::white()))
+}
+
 pub fn render_thumbnail_feed(
-    title: &str,
+    row: HomeRow,
     id_prefix: &str,
     items: &[MediaItem],
     entity: Entity<CrustyFinState>,
@@ -121,7 +176,7 @@ pub fn render_thumbnail_feed(
                         .text_size(px(metrics.section_title_px))
                         .font_weight(gpui::FontWeight::BOLD)
                         .text_color(colors::text_primary())
-                        .child(title.to_string()),
+                        .child(row.name()),
                 )
                 .child(horizontal_scroll_arrows(
                     scroll_anim_key,
@@ -164,6 +219,7 @@ pub fn render_thumbnail_feed(
                     let st_fav = entity.clone();
                     let st_watch = entity.clone();
                     let st_ctx = entity.clone();
+                    let st_remove = entity.clone();
                     let item_open = item.clone();
                     let item_play = item.clone();
                     let item_fav = item.clone();
@@ -203,13 +259,21 @@ pub fn render_thumbnail_feed(
                     } else {
                         item.resolution.clone()
                     };
+                    // With several servers, say which one this is on.
+                    let subtitle = match crate::ui::widgets::media_card::server_badge(item) {
+                        Some(server) if subtitle.is_empty() => server,
+                        Some(server) => format!("{subtitle} • {server}"),
+                        None => subtitle,
+                    };
 
-                    let card_key = format!("{}-card-{}", id_prefix, item.id);
-                    let img_id = SharedString::from(format!("{}-img-{}", id_prefix, item.id));
-                    let wrap_id = SharedString::from(format!("{}-wrap-{}", id_prefix, item.id));
-                    let fav_key = format!("{}-fav-{}", id_prefix, item.id);
-                    let watch_key = format!("{}-watch-{}", id_prefix, item.id);
-                    let play_key = format!("{}-play-{}", id_prefix, item.id);
+                    let key = item.ui_key();
+                    let card_key = format!("{}-card-{}", id_prefix, key);
+                    let img_id = SharedString::from(format!("{}-img-{}", id_prefix, key));
+                    let wrap_id = SharedString::from(format!("{}-wrap-{}", id_prefix, key));
+                    let fav_key = format!("{}-fav-{}", id_prefix, key);
+                    let watch_key = format!("{}-watch-{}", id_prefix, key);
+                    let play_key = format!("{}-play-{}", id_prefix, key);
+                    let remove_key = format!("{}-remove-{}", id_prefix, key);
                     let card_t = transitions::is_hover_animated(&card_key);
                     let fav_t = transitions::is_hover_animated(&fav_key);
                     let watch_t = transitions::is_hover_animated(&watch_key);
@@ -312,6 +376,19 @@ pub fn render_thumbnail_feed(
                                                         .flex()
                                                         .items_center()
                                                         .gap(px(6.))
+                                                        // Take it off this row; shown on hover.
+                                                        .when(emphasis > 0.02, |d| {
+                                                            d.child(remove_from_row_button(
+                                                                remove_key,
+                                                                row,
+                                                                item.clone(),
+                                                                st_remove,
+                                                                circle_sz,
+                                                                circle_icon_sz,
+                                                                1.5 * metrics.scale,
+                                                                emphasis,
+                                                            ))
+                                                        })
                                                         .child({
                                                             let fk = fav_key.clone();
                                                             div()
@@ -567,6 +644,7 @@ mod tests {
     #[test]
     fn landscape_thumbnail_prefers_episode_thumb_and_skips_series_poster_duplicate() {
         let mut ep = MediaItem {
+            origin_user_id: None,
             id: "ep1".into(),
             title: "Currahee".into(),
             series_title: Some("Band of Brothers".into()),
@@ -609,6 +687,11 @@ mod tests {
             album_id: None,
             artists: None,
             child_count: None,
+            origin_server_id: None,
+            origin_server_name: None,
+            provider_ids: None,
+            merged_origins: Vec::new(),
+            last_played_date: None,
         };
 
         let (thumb, fb) = landscape_thumbnail_urls(&ep);

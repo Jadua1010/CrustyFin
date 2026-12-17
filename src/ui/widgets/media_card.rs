@@ -13,6 +13,28 @@ use crate::ui::theme::{colors, hover_glow, hover_pill_layer, lerp_f32, lerp_hsla
 use crate::ui::transitions;
 use crate::ui::widgets::cover_image::cover_img;
 
+thread_local! {
+    static SERVER_BADGES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether cards name the server a title is on: set while the Unified Library shows several
+/// servers.
+pub fn set_server_badges(on: bool) {
+    SERVER_BADGES.with(|c| c.set(on));
+}
+
+/// The server line for `item`'s card: its server's name, or how many servers hold it. `None`
+/// with a single server.
+pub fn server_badge(item: &MediaItem) -> Option<String> {
+    if !SERVER_BADGES.with(std::cell::Cell::get) {
+        return None;
+    }
+    match item.server_count() {
+        n if n > 1 => Some(format!("{n} servers")),
+        _ => item.origin_server_name.clone().filter(|s| !s.is_empty()),
+    }
+}
+
 pub fn render_poster_card(
     item: &MediaItem,
     id_prefix: &str,
@@ -42,7 +64,7 @@ pub fn render_poster_card_scaled(
     ui_scale: f32,
     entity: Entity<CrustyFinState>,
 ) -> impl IntoElement {
-    let item_id = item.id.clone();
+    let item_id = item.ui_key();
     let title = item.title.clone();
     let poster_url = item.poster_url.clone();
     let is_fav = item.is_favorite.unwrap_or(false);
@@ -51,6 +73,8 @@ pub fn render_poster_card_scaled(
     let score_opt = item.community_rating;
     let year = item.year;
     let resolution = item.resolution.clone();
+    let server = server_badge(item);
+    let has_meta = year > 0 || !resolution.is_empty();
     let card_id_str = format!("{}-card-{}", id_prefix, item_id);
     let fav_key = format!("{}-fav-{}", id_prefix, item_id);
     let watch_key = format!("{}-watch-{}", id_prefix, item_id);
@@ -437,7 +461,20 @@ pub fn render_poster_card_scaled(
                         .text_color(colors::text_muted())
                         .when(year > 0, |r| r.child(year.to_string()))
                         .when(year > 0 && !resolution.is_empty(), |r| r.child("•"))
-                        .when(!resolution.is_empty(), |r| r.child(resolution)),
+                        .when(!resolution.is_empty(), |r| r.child(resolution))
+                        .when_some(server, |r, server| {
+                            r.when(has_meta, |r| r.child("•"))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .items_center()
+                                        .gap(px(3.0 * ui_scale))
+                                        .child(icon(IconName::Server, sub_px - 1.0, colors::text_subtle()))
+                                        .child(div().flex_1().min_w_0().child(ellipsis(server))),
+                                )
+                        }),
                 ),
         )
 }

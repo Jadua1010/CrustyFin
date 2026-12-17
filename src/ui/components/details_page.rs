@@ -14,6 +14,7 @@ use crate::ui::theme::{
     format_runtime_hm, hover_glow, hover_pill_layer, lerp_f32, lerp_hsla, radii, with_alpha,
 };
 use crate::ui::transitions;
+use crate::ui::widgets::breadcrumbs::{TrailSurface, breadcrumbs, episode_trail};
 use crate::ui::widgets::cover_image::{circle_avatar_img, cover_img};
 use crate::ui::widgets::text_input::TextInput;
 
@@ -112,7 +113,10 @@ pub fn render_details_page(
     let item_watch = item.clone();
     let item_fav = item.clone();
     let item_meta = item.clone();
-    let item_info_id = item.id.clone();
+    // Admin actions and Media Info go to the server of the version picked.
+    let (admin_origin, admin_id) = state.admin_target(item);
+    let item_info_id = admin_id.clone();
+    let item_info_origin = admin_origin.clone();
 
     let is_series = item
         .media_type
@@ -128,10 +132,13 @@ pub fn render_details_page(
         && crate::ui::components::context_menu::supports_media_info(item.media_type.as_deref());
 
     let sources = item.media_sources.as_deref().unwrap_or(&[]);
+    let show_server_badges = state.show_server_badges();
+    let version_labels =
+        crate::backend::models::federated_source_labels(sources, show_server_badges, &item.title);
     let active_source = state
-        .selected_media_source_id
-        .as_deref()
-        .and_then(|sid| sources.iter().find(|s| s.id == sid))
+        .selected_source
+        .as_ref()
+        .and_then(|sid| sources.iter().find(|s| s.matches(sid)))
         .or_else(|| sources.first());
 
     let tracks = active_source
@@ -173,7 +180,8 @@ pub fn render_details_page(
     let total_secs = item
         .total_duration_seconds
         .unwrap_or(item.duration_minutes * 60);
-    let pos_secs = item.playback_position_seconds.unwrap_or(0);
+    let selected = item.state_for(admin_origin.as_deref(), &admin_id);
+    let pos_secs = selected.progress.unwrap_or(0);
     let remaining_secs = (total_secs - pos_secs).max(0);
     let ends_at = if !is_series && remaining_secs > 60 {
         format_end_time(remaining_secs)
@@ -181,8 +189,8 @@ pub fn render_details_page(
         String::new()
     };
 
-    let is_played = item.is_played.unwrap_or(false);
-    let is_fav = item.is_favorite.unwrap_or(false);
+    let is_played = selected.played.unwrap_or(false);
+    let is_fav = if state.federation_settings.sync_favorites { item.is_favorite } else { selected.favorite }.unwrap_or(false);
 
     let hero_h = metrics.details_hero_height;
     let det_compact_t = ((hero_h - 320.0) / (520.0 - 320.0)).clamp(0.0, 1.0);
@@ -223,7 +231,7 @@ pub fn render_details_page(
     let st_info = entity.clone();
     let st_refresh = entity.clone();
     // Metadata/image editing needs an administrator (the server answers 403 otherwise).
-    let show_admin = state.user_is_admin != Some(false);
+    let show_admin = state.is_admin_for(admin_origin.as_deref()) == Some(true);
     let st_more = entity.clone();
     let st_more_edit = entity.clone();
     let st_more_info = entity.clone();
@@ -231,7 +239,7 @@ pub fn render_details_page(
     let st_hero_ctx = entity.clone();
     let item_hero_ctx = item.clone();
 
-    let play_source_id = active_source.map(|s| s.id.clone());
+    let play_source_id = active_source.map(|s| s.key());
     let play_audio = active_audio_idx;
     let play_sub = Some(active_sub_idx);
 
@@ -369,65 +377,14 @@ pub fn render_details_page(
                         .flex()
                         .flex_col()
                         .gap(px(fg_gap))
+                        // Show › Season › Episode, each level above the episode a link.
                         .when(is_episode, |col| {
-                            let sn = item.season_number.unwrap_or(1);
-                            let en = item.episode_number.unwrap_or(1);
-                            let sname = item.series_title.as_deref().unwrap_or("SERIES").to_uppercase();
-                            let can_open_series = item.series_id.as_deref().is_some_and(|s| !s.is_empty());
-                            let series_t = transitions::is_hover_animated("details-series-link");
-                            let st_series = entity.clone();
-                            let ep_for_series = item.clone();
-                            col.child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .text_size(px(crate::ui::theme::ft(12.)))
-                                    .font_weight(gpui::FontWeight::BOLD)
-                                    .text_color(colors::emerald_light())
-                                    .child(
-                                        // The show's name opens the show, on this episode's season.
-                                        div()
-                                            .id("details-series-link")
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(3.))
-                                            .when(can_open_series, |d| {
-                                                d.cursor(CursorStyle::PointingHand)
-                                                    .text_color(lerp_hsla(colors::emerald_light(), colors::white(), series_t))
-                                                    .border_b_1()
-                                                    .border_color(lerp_hsla(
-                                                        colors::emerald_border(),
-                                                        colors::white(),
-                                                        series_t,
-                                                    ))
-                                                    .on_hover(|h, window, cx| {
-                                                        transitions::set_target(
-                                                            "details-series-link",
-                                                            if *h { 1.0 } else { 0.0 },
-                                                            150,
-                                                            window,
-                                                            cx,
-                                                        );
-                                                    })
-                                                    .on_click(move |_, _, cx| {
-                                                        st_series.update(cx, |s, cx| s.open_series_of(&ep_for_series, cx));
-                                                    })
-                                            })
-                                            .child(sname)
-                                            .when(can_open_series, |d| {
-                                                d.child(icon(
-                                                    IconName::ChevronRight,
-                                                    12.,
-                                                    lerp_hsla(
-                                                        colors::emerald_light(),
-                                                        colors::white(),
-                                                        series_t,
-                                                    ),
-                                                ))
-                                            }),
-                                    )
-                                    .child(format!("\u{a0}• SEASON {} EPISODE {}", sn, en)),
-                            )
+                            col.child(breadcrumbs(
+                                "details-trail",
+                                episode_trail(item, &entity),
+                                crate::ui::theme::ft(12.),
+                                TrailSurface::Media,
+                            ))
                         })
                         // Logo PNG or Massive Title
                         .child({
@@ -685,6 +642,7 @@ pub fn render_details_page(
                                             st_info.update(cx, |s, cx| {
                                                 s.active_modal = Some(ActiveModal::MediaInfo(
                                                     item_info_id.clone(),
+                                                    item_info_origin.clone(),
                                                 ));
                                                 cx.notify();
                                             });
@@ -732,18 +690,22 @@ pub fn render_details_page(
                                             },
                                         ))
                                         .when(state.details_more_menu_open, |wrap| {
-                                            let eid = item.id.clone();
+                                            let eid = admin_id.clone();
                                             let ename = item.title.clone();
                                             let etype = item.media_type.clone();
-                                            let eid_m = item.id.clone();
+                                            let eid_m = admin_id.clone();
                                             let ename_m = item.title.clone();
                                             let etype_m = item.media_type.clone();
-                                            let eid_i = item.id.clone();
+                                            let eid_i = admin_id.clone();
                                             let ename_i = item.title.clone();
                                             let etype_i = item.media_type.clone();
                                             let st_more_em = entity.clone();
                                             let st_more_id = entity.clone();
-                                            let iid = item.id.clone();
+                                            let iid = admin_id.clone();
+                                            let eorigin = admin_origin.clone();
+                                            let eorigin_m = admin_origin.clone();
+                                            let eorigin_i = admin_origin.clone();
+                                            let iorigin = admin_origin.clone();
                                             let ritem = item.clone();
                                             wrap.child(
                                                 gpui::deferred(
@@ -775,6 +737,7 @@ pub fn render_details_page(
                                                                             item_id: eid.clone(),
                                                                             item_name: ename.clone(),
                                                                             item_type: etype.clone(),
+                                                                            origin: eorigin.clone(),
                                                                         });
                                                                     cx.notify();
                                                                 });
@@ -793,6 +756,7 @@ pub fn render_details_page(
                                                                             item_name: ename_m.clone(),
                                                                             item_type: etype_m.clone(),
                                                                             initial_identify: false,
+                                                                            origin: eorigin_m.clone(),
                                                                         });
                                                                     cx.notify();
                                                                 });
@@ -811,6 +775,7 @@ pub fn render_details_page(
                                                                             item_name: ename_i.clone(),
                                                                             item_type: etype_i.clone(),
                                                                             initial_identify: true,
+                                                                            origin: eorigin_i.clone(),
                                                                         });
                                                                     cx.notify();
                                                                 });
@@ -828,6 +793,7 @@ pub fn render_details_page(
                                                                         s.active_modal = Some(
                                                                             ActiveModal::MediaInfo(
                                                                                 iid.clone(),
+                                                                                iorigin.clone(),
                                                                             ),
                                                                         );
                                                                         cx.notify();
@@ -954,27 +920,20 @@ pub fn render_details_page(
                                                 .child(icon(IconName::FileVideo, 14., colors::text_muted()))
                                                 .child("VIDEO VERSIONS"),
                                         )
-                                        .children(sources.iter().map(|src| {
+                                        .children(sources.iter().zip(version_labels).enumerate().map(|(idx, (src, label))| {
                                             let active = active_source
-                                                .map(|a| a.id == src.id)
+                                                .map(|a| std::ptr::eq(a, src))
                                                 .unwrap_or(false);
-                                            let sid = src.id.clone();
+                                            let sid = src.key();
                                             let st_src = entity.clone();
-                                            let label = if src.name.is_empty() {
-                                                src.container
-                                                    .clone()
-                                                    .unwrap_or_else(|| "Primary".into())
-                                            } else {
-                                                src.name.clone()
-                                            };
                                             track_select_row(
-                                                SharedString::from(format!("vsrc-{}", src.id)),
+                                                SharedString::from(format!("vsrc-{idx}-{}", src.id)),
                                                 label,
                                                 None,
                                                 active,
                                                 move |cx| {
                                                     st_src.update(cx, |s, cx| {
-                                                        s.selected_media_source_id = Some(sid.clone());
+                                                        s.selected_source = Some(sid.clone());
                                                         s.selected_audio_stream_index = None;
                                                         s.selected_subtitle_stream_index = None;
                                                         cx.notify();
@@ -1151,7 +1110,7 @@ pub fn render_details_page(
                 let active_season = state
                     .selected_season_id
                     .as_deref()
-                    .and_then(|sid| state.details_seasons.iter().find(|s| s.id == sid))
+                    .and_then(|sid| state.details_seasons.iter().find(|s| s.key() == sid))
                     .or_else(|| state.details_seasons.first());
                 let unwatched_total = state
                     .details_episodes
@@ -1314,22 +1273,17 @@ pub fn render_details_page(
                                                                 .children(
                                                                     state.details_seasons.iter().map(
                                                                         |season| {
-                                                                            let sid =
-                                                                                season.id.clone();
+                                                                            let sid = season.key();
                                                                             let is_sel = state
                                                                                 .selected_season_id
                                                                                 .as_deref()
-                                                                                == Some(
-                                                                                    season
-                                                                                        .id
-                                                                                        .as_str(),
-                                                                                )
+                                                                                == Some(sid.as_str())
                                                                                 || (state
                                                                                     .selected_season_id
                                                                                     .is_none()
                                                                                     && active_season
                                                                                         .map(|a| {
-                                                                                            a.id == season.id
+                                                                                            a.key() == season.key()
                                                                                         })
                                                                                         .unwrap_or(false));
                                                                             let st_pick =
@@ -1337,7 +1291,7 @@ pub fn render_details_page(
                                                                             div()
                                                                                 .id(gpui::SharedString::from(format!(
                                                                                     "det-season-opt-{}",
-                                                                                    season.id
+                                                                                    sid
                                                                                 )))
                                                                                 .cursor_pointer()
                                                                                 .min_h(px(metrics.s(30.0)))
@@ -1422,12 +1376,12 @@ pub fn render_details_page(
                                                 .items_center()
                                                 .gap(px(metrics.s(6.0)))
                                                 .children(state.details_seasons.iter().map(|season| {
-                                                    let sid = season.id.clone();
+                                                    let sid = season.key();
                                                     let is_sel = state.selected_season_id.as_deref()
-                                                        == Some(season.id.as_str())
+                                                        == Some(sid.as_str())
                                                         || (state.selected_season_id.is_none()
                                                             && active_season
-                                                                .map(|a| a.id == season.id)
+                                                                .map(|a| a.key() == season.key())
                                                                 .unwrap_or(false));
                                                     let is_played =
                                                         season.is_played.unwrap_or(false);
@@ -1436,7 +1390,7 @@ pub fn render_details_page(
                                                     div()
                                                         .id(gpui::SharedString::from(format!(
                                                             "det-season-pill-{}",
-                                                            season.id
+                                                            sid
                                                         )))
                                                         .cursor_pointer()
                                                         .h(px(metrics.s(26.0)))
@@ -1746,14 +1700,10 @@ pub fn render_details_page(
                                 let selected = state
                                     .selected_season_id
                                     .as_deref()
-                                    .map(|s| s == season.id)
+                                    .map(|s| s == season.key())
                                     .unwrap_or(false);
-                                let sid = season.id.clone();
-                                let ser_id = if season.series_id.trim().is_empty() {
-                                    item.id.clone()
-                                } else {
-                                    season.series_id.clone()
-                                };
+                                let sid = season.key();
+                                let ser_id = item.id.clone();
                                 let sname = season.name.clone();
                                 let is_s_played = season.is_played.unwrap_or(false);
                                 let st_sel = entity.clone();
@@ -1763,7 +1713,7 @@ pub fn render_details_page(
                                 let st_id_s = entity.clone();
                                 let season_ctx_item = season_to_media_item(season, item);
 
-                                let season_card_id = format!("season-card-{}", season.id);
+                                let season_card_id = format!("season-card-{}", sid);
                                 let season_hover_key = season_card_id.clone();
                                 let season_hover_t = transitions::is_hover_animated(&season_card_id);
                                 let season_grow = lerp_f32(0.0, 3.5 * ui_scale, season_hover_t);
@@ -1835,7 +1785,7 @@ pub fn render_details_page(
                                                             .overflow_hidden()
                                                             .child(
                                                                 cover_img(
-                                                                    SharedString::from(format!("season-img-{}", season.id)),
+                                                                    SharedString::from(format!("season-img-{}", season.key())),
                                                                     season.poster_url.clone().unwrap_or_default(),
                                                                 )
                                                                 .rounded(radii::media_card()),
@@ -1876,8 +1826,9 @@ pub fn render_details_page(
                                                                     .flex()
                                                                     .items_center()
                                                                     .gap(px(5.))
-                                                                    .when(show_admin, |d| d.child({
+                                                                    .when(state.is_admin_for(season.origin_server_id.as_deref()) == Some(true), |d| d.child({
                                                                         let sid2 = season.id.clone();
+                                                                        let sid2_origin = season.origin_server_id.clone();
                                                                         let sname2 = sname.clone();
                                                                         mini_badge_btn(
                                                                             format!("s-ed-{}", sid2),
@@ -1895,6 +1846,7 @@ pub fn render_details_page(
                                                                                             item_id: sid2.clone(),
                                                                                             item_name: sname2.clone(),
                                                                                             item_type: Some("Season".into()),
+                                                                                            origin: sid2_origin.clone(),
                                                                                         },
                                                                                     );
                                                                                     cx.notify();
@@ -1902,8 +1854,9 @@ pub fn render_details_page(
                                                                             },
                                                                         )
                                                                     }))
-                                                                    .when(show_admin, |d| d.child({
+                                                                    .when(state.is_admin_for(season.origin_server_id.as_deref()) == Some(true), |d| d.child({
                                                                         let sid_m = season.id.clone();
+                                                                        let sid_m_origin = season.origin_server_id.clone();
                                                                         let sname_m = sname.clone();
                                                                         mini_badge_btn(
                                                                             format!("s-em-{}", sid_m),
@@ -1922,6 +1875,7 @@ pub fn render_details_page(
                                                                                             item_name: sname_m.clone(),
                                                                                             item_type: Some("Season".into()),
                                                                                             initial_identify: false,
+                                                                                            origin: sid_m_origin.clone(),
                                                                                         },
                                                                                     );
                                                                                     cx.notify();
@@ -1929,8 +1883,9 @@ pub fn render_details_page(
                                                                             },
                                                                         )
                                                                     }))
-                                                                    .when(show_admin, |d| d.child({
+                                                                    .when(state.is_admin_for(season.origin_server_id.as_deref()) == Some(true), |d| d.child({
                                                                         let sid_i = season.id.clone();
+                                                                        let sid_i_origin = season.origin_server_id.clone();
                                                                         let sname_i = sname.clone();
                                                                         mini_badge_btn(
                                                                             format!("s-id-{}", sid_i),
@@ -1949,6 +1904,7 @@ pub fn render_details_page(
                                                                                             item_name: sname_i.clone(),
                                                                                             item_type: Some("Season".into()),
                                                                                             initial_identify: true,
+                                                                                            origin: sid_i_origin.clone(),
                                                                                         },
                                                                                     );
                                                                                     cx.notify();
@@ -2037,7 +1993,7 @@ pub fn render_details_page(
             let active_season_name = state
                 .selected_season_id
                 .as_deref()
-                .and_then(|sid| state.details_seasons.iter().find(|s| s.id == sid))
+                .and_then(|sid| state.details_seasons.iter().find(|s| s.key() == sid))
                 .or_else(|| state.details_seasons.first())
                 .map(|s| s.name.clone());
             let show_filtered_empty =
@@ -2359,8 +2315,9 @@ pub fn render_details_page(
                                 );
                                 let is_ep_played = ep.is_played.unwrap_or(false);
                                 let ep_id = ep.id.clone();
+                                let ep_origin = ep.origin_server_id.clone();
                                 let ep_name = ep.title.clone();
-                                let ep_card_id = format!("ep-card-{}", ep.id);
+                                let ep_card_id = format!("ep-card-{}", ep.ui_key());
                                 let ep_hover_key = ep_card_id.clone();
                                 let ep_hover_t = transitions::is_hover_animated(&ep_card_id);
                                 let ep_grow = lerp_f32(0.0, 3.5 * ui_scale, ep_hover_t);
@@ -2371,7 +2328,7 @@ pub fn render_details_page(
                                 );
 
                                 div()
-                                    .id(SharedString::from(format!("ep-wrap-{}", ep.id)))
+                                    .id(SharedString::from(format!("ep-wrap-{}", ep.ui_key())))
                                     .flex()
                                     .flex_col()
                                     .gap(px(10. * ui_scale))
@@ -2429,7 +2386,7 @@ pub fn render_details_page(
                                                             .overflow_hidden()
                                                             .child(
                                                                 cover_img(
-                                                                    SharedString::from(format!("ep-img-{}", ep.id)),
+                                                                    SharedString::from(format!("ep-img-{}", ep.ui_key())),
                                                                     thumb,
                                                                 )
                                                                 .rounded(radii::media_card()),
@@ -2465,8 +2422,9 @@ pub fn render_details_page(
                                                                     .flex()
                                                                     .items_center()
                                                                     .gap(px(5.))
+                                                                    .when(state.is_admin_for(ep.origin_server_id.as_deref()) == Some(true), |buttons| buttons
                                                                     .child(mini_badge_btn(
-                                                                        format!("ep-ed-{}", ep_id),
+                                                                        format!("ep-ed-{}", ep.ui_key()),
                                                                         26.0 * ui_scale,
                                                                         IconName::Image,
                                                                         11.0 * ui_scale,
@@ -2481,6 +2439,7 @@ pub fn render_details_page(
                                                                                         item_id: ep_id.clone(),
                                                                                         item_name: ep_name.clone(),
                                                                                         item_type: Some("Episode".into()),
+                                                                                        origin: ep_origin.clone(),
                                                                                     },
                                                                                 );
                                                                                 cx.notify();
@@ -2490,9 +2449,10 @@ pub fn render_details_page(
                                                                     .child({
                                                                         let st_ep_em = entity.clone();
                                                                         let eid_m = ep.id.clone();
+                                                                        let eorigin_m = ep.origin_server_id.clone();
                                                                         let ename_m = ep.title.clone();
                                                                         mini_badge_btn(
-                                                                            format!("ep-em-{}", eid_m),
+                                                                            format!("ep-em-{}", ep.ui_key()),
                                                                             26.0 * ui_scale,
                                                                             IconName::Edit3,
                                                                             11.0 * ui_scale,
@@ -2508,6 +2468,7 @@ pub fn render_details_page(
                                                                                             item_name: ename_m.clone(),
                                                                                             item_type: Some("Episode".into()),
                                                                                             initial_identify: false,
+                                                                                            origin: eorigin_m.clone(),
                                                                                         },
                                                                                     );
                                                                                     cx.notify();
@@ -2518,9 +2479,10 @@ pub fn render_details_page(
                                                                     .child({
                                                                         let st_ep_id = entity.clone();
                                                                         let eid_i = ep.id.clone();
+                                                                        let eorigin_i = ep.origin_server_id.clone();
                                                                         let ename_i = ep.title.clone();
                                                                         mini_badge_btn(
-                                                                            format!("ep-id-{}", eid_i),
+                                                                            format!("ep-id-{}", ep.ui_key()),
                                                                             26.0 * ui_scale,
                                                                             IconName::Search,
                                                                             11.0 * ui_scale,
@@ -2536,15 +2498,16 @@ pub fn render_details_page(
                                                                                             item_name: ename_i.clone(),
                                                                                             item_type: Some("Episode".into()),
                                                                                             initial_identify: true,
+                                                                                            origin: eorigin_i.clone(),
                                                                                         },
                                                                                     );
                                                                                     cx.notify();
                                                                                 });
                                                                             },
                                                                         )
-                                                                    })
+                                                                    }))
                                                                     .child(mini_badge_btn(
-                                                                        format!("ep-watch-{}", ep.id),
+                                                                        format!("ep-watch-{}", ep.ui_key()),
                                                                         26.0 * ui_scale,
                                                                         IconName::Check,
                                                                         12.0 * ui_scale,
@@ -2577,7 +2540,7 @@ pub fn render_details_page(
                                                             )
                                                             .when(version_count > 1, |d| {
                                                                 // Several files for this episode: pick which one to play.
-                                                                let key = format!("ep-versions-{}", ep.id);
+                                                                let key = format!("ep-versions-{}", ep.ui_key());
                                                                 let t = transitions::is_hover_animated(&key);
                                                                 let hover_key = key.clone();
                                                                 d.child(
@@ -3137,6 +3100,7 @@ mod tests {
 
     fn make_episode(id: &str, title: &str, overview: &str, s_num: i32, e_num: i32) -> MediaItem {
         MediaItem {
+            origin_user_id: None,
             id: id.to_string(),
             title: title.to_string(),
             series_title: Some("Example Show".to_string()),
@@ -3179,6 +3143,11 @@ mod tests {
             album_id: None,
             artists: None,
             child_count: None,
+            origin_server_id: None,
+            origin_server_name: None,
+            provider_ids: None,
+            merged_origins: Vec::new(),
+            last_played_date: None,
         }
     }
 

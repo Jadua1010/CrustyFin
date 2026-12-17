@@ -250,11 +250,9 @@ pub fn render_hero_foreground_sized(
         .map(|t| t.eq_ignore_ascii_case("Series"))
         .unwrap_or(false);
 
-    let episode_eyebrow = if is_episode {
-        let sn = item.season_number.unwrap_or(1);
-        let en = item.episode_number.unwrap_or(1);
-        let series = item.series_title.as_deref().unwrap_or("SERIES");
-        Some(format!("{} • S{:02} E{:02}", series.to_uppercase(), sn, en))
+    let episode_trail = if is_episode {
+        Some(crate::ui::widgets::breadcrumbs::episode_trail(item, &entity))
+            .filter(|crumbs| !crumbs.is_empty())
     } else {
         None
     };
@@ -367,15 +365,14 @@ pub fn render_hero_foreground_sized(
                                 .flex_col()
                                 .items_start()
                                 .gap(px(lerp_f32(metrics.s(5.), metrics.s(8.), compact_t)))
-                                .when_some(episode_eyebrow, |col, txt| {
-                                    col.child(
-                                        div()
-                                            .font_family(crate::ui::theme::FONT_MONO)
-                                            .text_size(px(metrics.t(11.5)))
-                                            .font_weight(gpui::FontWeight::BOLD)
-                                            .text_color(gpui::rgba(0xFFFFFFBD))
-                                            .child(txt),
-                                    )
+                                // Show › Season › Episode, each level above the episode a link.
+                                .when_some(episode_trail, |col, crumbs| {
+                                    col.child(crate::ui::widgets::breadcrumbs::breadcrumbs(
+                                        "hero-trail",
+                                        crumbs,
+                                        metrics.t(11.5),
+                                        crate::ui::widgets::breadcrumbs::TrailSurface::Media,
+                                    ))
                                 })
                                 // Left-aligned ClearLogo or bold uppercase Title
                                 .child({

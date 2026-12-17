@@ -71,7 +71,7 @@ pub fn render_live_tv_catalog(
             .grid_cols(metrics.wide_cols)
             .gap(px(16.))
             .children(channels.iter().map(|ch| {
-                let tuning = state.live_tv_tuning.as_deref() == Some(ch.id.as_str());
+                let tuning = state.live_tv_tuning.as_deref() == Some(ch.ui_key().as_str());
                 channel_card(ch, card_h, ui_scale, now, tuning, entity.clone())
             }))
             .into_any_element()
@@ -97,7 +97,7 @@ fn channel_card(
     tuning: bool,
     entity: Entity<CrustyFinState>,
 ) -> impl IntoElement {
-    let key = format!("live-ch-{}", ch.id);
+    let key = format!("live-ch-{}", ch.ui_key());
     let hover_key = key.clone();
     let t = transitions::is_hover_animated(&key);
     let grow = lerp_f32(0.0, 3.5 * ui_scale, t);
@@ -110,7 +110,7 @@ fn channel_card(
         Some(url) => {
             let fallback_name = name.clone();
             img(SharedUri::from(url))
-                .id(SharedString::from(format!("live-logo-{}", ch.id)))
+                .id(SharedString::from(format!("live-logo-{}", ch.ui_key())))
                 .max_w(px(card_h * 1.25))
                 .max_h(px(card_h * 0.5))
                 .object_fit(ObjectFit::Contain)
@@ -121,7 +121,7 @@ fn channel_card(
     };
 
     div()
-        .id(SharedString::from(format!("live-wrap-{}", ch.id)))
+        .id(SharedString::from(format!("live-wrap-{}", ch.ui_key())))
         .flex()
         .flex_col()
         .gap(px(10. * ui_scale))
