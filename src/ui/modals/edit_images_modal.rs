@@ -42,6 +42,8 @@ pub struct EditImagesModal {
     app_state: Entity<CrustyFinState>,
     item_id: String,
     item_name: String,
+    /// The server the item is on; `None` for the signed-in server.
+    origin: Option<String>,
     view: EditImagesView,
 
     local_images: Vec<LocalImageItem>,
@@ -72,6 +74,7 @@ impl EditImagesModal {
         app_state: Entity<CrustyFinState>,
         item_id: String,
         item_name: String,
+        origin: Option<String>,
         cx: &mut Context<Self>,
     ) -> Self {
         let url_input = cx.new(|cx| {
@@ -83,6 +86,7 @@ impl EditImagesModal {
             app_state,
             item_id,
             item_name,
+            origin,
             view: EditImagesView::Overview,
             local_images: Vec::new(),
             loading_local: true,
@@ -107,7 +111,7 @@ impl EditImagesModal {
     }
 
     fn load_local_images(&mut self, cx: &mut Context<Self>) {
-        let Some(sess) = self.app_state.read(cx).active_session.clone() else {
+        let Some(sess) = self.app_state.read(cx).admin_session(self.origin.as_deref()) else {
             self.loading_local = false;
             return;
         };
@@ -148,7 +152,7 @@ impl EditImagesModal {
     }
 
     fn fetch_remote(&mut self, cx: &mut Context<Self>) {
-        let Some(sess) = self.app_state.read(cx).active_session.clone() else {
+        let Some(sess) = self.app_state.read(cx).admin_session(self.origin.as_deref()) else {
             return;
         };
         let jf = self.app_state.read(cx).jellyfin.clone();
@@ -220,7 +224,7 @@ impl EditImagesModal {
         provider_name: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        let Some(sess) = self.app_state.read(cx).active_session.clone() else {
+        let Some(sess) = self.app_state.read(cx).admin_session(self.origin.as_deref()) else {
             return;
         };
         let jf = self.app_state.read(cx).jellyfin.clone();
@@ -278,7 +282,7 @@ impl EditImagesModal {
             return;
         }
         self.confirm_delete_key = None;
-        let Some(sess) = self.app_state.read(cx).active_session.clone() else {
+        let Some(sess) = self.app_state.read(cx).admin_session(self.origin.as_deref()) else {
             return;
         };
         let jf = self.app_state.read(cx).jellyfin.clone();
@@ -314,23 +318,9 @@ impl EditImagesModal {
 
 impl Render for EditImagesModal {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .id("edit-img-backdrop")
-            .occlude()
-            .absolute()
-            .inset_0()
-            .bg(colors::overlay_backdrop())
-            .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
-            .flex()
+        super::modal_backdrop("edit-img-backdrop")
             .items_center()
-            .justify_center()
             .p(px(24.))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.app_state.update(cx, |s, cx| {
-                    s.active_modal = None;
-                    cx.notify();
-                });
-            }))
             .child(
                 div()
                     .id("edit-img-panel")
@@ -344,7 +334,6 @@ impl Render for EditImagesModal {
                     .border_color(colors::border_subtle())
                     .shadow_2xl()
                     .overflow_hidden()
-                    .on_click(|_, _, cx| cx.stop_propagation())
                     .flex()
                     .flex_col()
                     // Header
@@ -389,7 +378,7 @@ impl Render for EditImagesModal {
                                         div()
                                             .min_w(px(0.))
                                             .truncate()
-                                            .text_size(px(17.))
+                                            .text_size(px(crate::ui::theme::ft(17.)))
                                             .font_weight(gpui::FontWeight::BLACK)
                                             .text_color(colors::text_primary())
                                             .child(ellipsis(format!("Edit Images — {}", self.item_name))),
@@ -419,7 +408,7 @@ impl Render for EditImagesModal {
                                                 .flex()
                                                 .items_center()
                                                 .gap(px(6.))
-                                                .text_size(px(12.))
+                                                .text_size(px(crate::ui::theme::ft(12.)))
                                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                                 .text_color(colors::text_secondary())
                                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -432,6 +421,7 @@ impl Render for EditImagesModal {
                                                                 item_name: iname,
                                                                 item_type: None,
                                                                 initial_identify: false,
+                                                                origin: this.origin.clone(),
                                                             });
                                                         cx.notify();
                                                     });
@@ -454,7 +444,7 @@ impl Render for EditImagesModal {
                                                 .flex()
                                                 .items_center()
                                                 .gap(px(6.))
-                                                .text_size(px(12.))
+                                                .text_size(px(crate::ui::theme::ft(12.)))
                                                 .font_weight(gpui::FontWeight::EXTRA_BOLD)
                                                 .text_color(colors::on_accent())
                                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -499,7 +489,7 @@ impl Render for EditImagesModal {
                                 .gap(px(10.))
                                 .child(
                                     div()
-                                        .text_size(px(12.))
+                                        .text_size(px(crate::ui::theme::ft(12.)))
                                         .font_weight(gpui::FontWeight::BOLD)
                                         .text_color(colors::emerald_light())
                                         .child(format!("Direct {} URL:", utype)),
@@ -525,7 +515,7 @@ impl Render for EditImagesModal {
                                         .py(px(7.))
                                         .rounded(radii::pill())
                                         .bg(colors::accent())
-                                        .text_size(px(12.))
+                                        .text_size(px(crate::ui::theme::ft(12.)))
                                         .font_weight(gpui::FontWeight::BOLD)
                                         .text_color(colors::on_accent())
                                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -550,7 +540,7 @@ impl Render for EditImagesModal {
                                         .cursor(CursorStyle::PointingHand)
                                         .px(px(10.))
                                         .py(px(7.))
-                                        .text_size(px(12.))
+                                        .text_size(px(crate::ui::theme::ft(12.)))
                                         .text_color(colors::text_muted())
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.url_prompt_type = None;
@@ -583,7 +573,7 @@ impl Render for EditImagesModal {
 
 impl EditImagesModal {
     fn render_overview(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(sess) = self.app_state.read(cx).active_session.clone() else {
+        let Some(sess) = self.app_state.read(cx).admin_session(self.origin.as_deref()) else {
             return div().into_any_element();
         };
         let clean = normalize_server_url(&sess.server_url);
@@ -613,7 +603,7 @@ impl EditImagesModal {
                     .gap(px(12.))
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(px(crate::ui::theme::ft(12.)))
                             .font_weight(gpui::FontWeight::BOLD)
                             .text_color(colors::text_muted())
                             .child("STANDARD ARTWORK"),
@@ -659,7 +649,7 @@ impl EditImagesModal {
                                                     .flex_col()
                                                     .child(
                                                         div()
-                                                            .text_size(px(13.))
+                                                            .text_size(px(crate::ui::theme::ft(13.)))
                                                             .font_weight(gpui::FontWeight::BOLD)
                                                             .text_color(colors::text_primary())
                                                             .child(itype),
@@ -667,7 +657,7 @@ impl EditImagesModal {
                                                     .child(
                                                         div()
                                                             .font_family(theme::FONT_MONO)
-                                                            .text_size(px(10.))
+                                                            .text_size(px(crate::ui::theme::ft(10.)))
                                                             .text_color(colors::text_muted())
                                                             .child(dims),
                                                     ),
@@ -726,7 +716,7 @@ impl EditImagesModal {
                             .justify_between()
                             .child(
                                 div()
-                                    .text_size(px(12.))
+                                    .text_size(px(crate::ui::theme::ft(12.)))
                                     .font_weight(gpui::FontWeight::BOLD)
                                     .text_color(colors::text_muted())
                                     .child(format!("BACKDROPS ({})", backdrops.len())),
@@ -741,7 +731,7 @@ impl EditImagesModal {
                                     .bg(colors::pill_surface())
                                     .border_1()
                                     .border_color(colors::border_subtle())
-                                    .text_size(px(11.))
+                                    .text_size(px(crate::ui::theme::ft(11.)))
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(colors::text_primary())
                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -791,7 +781,7 @@ impl EditImagesModal {
                                             .child(
                                                 div()
                                                     .font_family(theme::FONT_MONO)
-                                                    .text_size(px(11.))
+                                                    .text_size(px(crate::ui::theme::ft(11.)))
                                                     .text_color(colors::text_muted())
                                                     .child(format!(
                                                         "Backdrop #{} • {}×{}",
@@ -860,7 +850,7 @@ impl EditImagesModal {
                                     .py(px(5.))
                                     .rounded(radii::pill())
                                     .bg(if active { colors::accent() } else { colors::pill_surface() })
-                                    .text_size(px(11.))
+                                    .text_size(px(crate::ui::theme::ft(11.)))
                                     .font_weight(gpui::FontWeight::BOLD)
                                     .text_color(if active { colors::on_accent() } else { colors::text_secondary() })
                                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -887,7 +877,7 @@ impl EditImagesModal {
                             } else {
                                 colors::border_subtle()
                             })
-                            .text_size(px(11.))
+                            .text_size(px(crate::ui::theme::ft(11.)))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(if self.include_all_languages {
                                 colors::emerald_light()
@@ -910,7 +900,7 @@ impl EditImagesModal {
                             .items_center()
                             .justify_center()
                             .gap(px(8.))
-                            .text_size(px(13.))
+                            .text_size(px(crate::ui::theme::ft(13.)))
                             .text_color(colors::text_muted())
                             .child(icon(IconName::Loader2, 16., colors::emerald_light()))
                             .child("Querying remote artwork providers..."),
@@ -920,7 +910,7 @@ impl EditImagesModal {
                         div()
                             .py(px(64.))
                             .text_center()
-                            .text_size(px(13.))
+                            .text_size(px(crate::ui::theme::ft(13.)))
                             .text_color(colors::text_muted())
                             .child("No remote artwork found for this type."),
                     )
@@ -976,7 +966,7 @@ impl EditImagesModal {
                                                     .flex_col()
                                                     .child(
                                                         div()
-                                                            .text_size(px(11.))
+                                                            .text_size(px(crate::ui::theme::ft(11.)))
                                                             .font_weight(gpui::FontWeight::BOLD)
                                                             .text_color(colors::text_primary())
                                                             .truncate()
@@ -985,7 +975,7 @@ impl EditImagesModal {
                                                     .child(
                                                         div()
                                                             .font_family(theme::FONT_MONO)
-                                                            .text_size(px(10.))
+                                                            .text_size(px(crate::ui::theme::ft(10.)))
                                                             .text_color(colors::text_muted())
                                                             .child(dims),
                                                     )
@@ -994,7 +984,7 @@ impl EditImagesModal {
                                                             .flex()
                                                             .items_center()
                                                             .gap(px(4.))
-                                                            .text_size(px(10.))
+                                                            .text_size(px(crate::ui::theme::ft(10.)))
                                                             .text_color(colors::text_secondary())
                                                             .map(|row| match rating {
                                                                 Some(label) => row
@@ -1062,7 +1052,7 @@ impl EditImagesModal {
                                     .border_1()
                                     .border_color(colors::border_subtle())
                                     .hover(|s| s.bg(colors::pill_hover()).border_color(colors::border_medium()))
-                                    .text_size(px(12.))
+                                    .text_size(px(crate::ui::theme::ft(12.)))
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(colors::text_primary())
                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -1095,7 +1085,7 @@ impl EditImagesModal {
                 .rounded(radii::pill())
                 .when(active, |s| s.bg(colors::accent()))
                 .when(!active, |s| s.hover(|h| h.bg(colors::pill_hover())))
-                .text_size(px(11.))
+                .text_size(px(crate::ui::theme::ft(11.)))
                 .font_weight(gpui::FontWeight::BOLD)
                 .text_color(if active { colors::on_accent() } else { colors::text_secondary() })
                 .on_click(cx.listener(move |this, _, _, cx| this.set_remote_sort(sort, cx)))
@@ -1110,7 +1100,7 @@ impl EditImagesModal {
             .gap(px(10.))
             .child(
                 div()
-                    .text_size(px(12.))
+                    .text_size(px(crate::ui::theme::ft(12.)))
                     .text_color(colors::text_muted())
                     .child(count),
             )
@@ -1122,7 +1112,7 @@ impl EditImagesModal {
                     .child(icon(IconName::ArrowUpDown, 12., colors::text_muted()))
                     .child(
                         div()
-                            .text_size(px(11.))
+                            .text_size(px(crate::ui::theme::ft(11.)))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(colors::text_muted())
                             .child("Sort by"),
@@ -1186,7 +1176,7 @@ fn missing_art_slot(itype: &'static str, cx: &mut Context<EditImagesModal>) -> i
         .child(icon(IconName::Image, 22., colors::text_subtle()))
         .child(
             div()
-                .text_size(px(13.))
+                .text_size(px(crate::ui::theme::ft(13.)))
                 .font_weight(gpui::FontWeight::BOLD)
                 .text_color(colors::text_secondary())
                 .child(format!("Add {}", itype)),
@@ -1206,7 +1196,7 @@ fn missing_art_slot(itype: &'static str, cx: &mut Context<EditImagesModal>) -> i
                         .bg(colors::pill_surface())
                         .border_1()
                         .border_color(colors::border_subtle())
-                        .text_size(px(11.))
+                        .text_size(px(crate::ui::theme::ft(11.)))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(colors::text_primary())
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -1224,7 +1214,7 @@ fn missing_art_slot(itype: &'static str, cx: &mut Context<EditImagesModal>) -> i
                         .bg(colors::pill_surface())
                         .border_1()
                         .border_color(colors::border_subtle())
-                        .text_size(px(11.))
+                        .text_size(px(crate::ui::theme::ft(11.)))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(colors::text_secondary())
                         .on_click(cx.listener(move |this, _, window, cx| {

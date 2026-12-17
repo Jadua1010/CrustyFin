@@ -175,6 +175,95 @@ pub struct LibraryView {
     pub id: String,
     pub name: String,
     pub collection_type: Option<String>,
+    /// The server this library lives on (Unified Library). `None` for a view built before
+    /// tagging, which belongs to the signed-in server.
+    #[serde(default)]
+    pub origin_server_id: Option<String>,
+    #[serde(default)]
+    pub origin_server_name: Option<String>,
+    /// Set when same-named libraries on several servers are shown as one tab: each server's own
+    /// library id, so loading the tab asks every server for its part.
+    #[serde(default)]
+    pub federated_sources: Vec<FederatedViewSource>,
+}
+
+impl LibraryView {
+    /// A secondary-only tab has a namespaced UI id. Always query its original view id.
+    pub fn targets(&self) -> Vec<(String, String)> {
+        if self.federated_sources.is_empty() {
+            vec![(
+                self.origin_server_id.clone().unwrap_or_default(),
+                self.id.clone(),
+            )]
+        } else {
+            self.federated_sources
+                .iter()
+                .map(|s| (s.server_id.clone(), s.view_id.clone()))
+                .collect()
+        }
+    }
+}
+
+/// One server's library behind a combined Unified Library tab.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FederatedViewSource {
+    pub server_id: String,
+    pub server_name: String,
+    pub view_id: String,
+    pub collection_type: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CopyState {
+    pub progress: Option<i64>,
+    pub played: Option<bool>,
+    pub favorite: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceKey {
+    pub user_id: Option<String>,
+    pub server_id: Option<String>,
+    pub item_id: Option<String>,
+    pub source_id: String,
+}
+
+impl MediaSourceItem {
+    pub fn key(&self) -> SourceKey {
+        SourceKey {
+            user_id: self.origin_user_id.clone(),
+            server_id: self.origin_server_id.clone(),
+            item_id: self.origin_item_id.clone(),
+            source_id: self.id.clone(),
+        }
+    }
+
+    pub fn matches(&self, key: &SourceKey) -> bool {
+        self.origin_user_id == key.user_id
+            && self.origin_server_id == key.server_id
+            && self.origin_item_id == key.item_id
+            && self.id == key.source_id
+    }
+}
+
+/// Where one copy of a title lives when the same title is on several servers. `item_id`,
+/// `series_id` and `season_id` are that server's own ids: ids are only meaningful on the server
+/// that issued them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FederatedItemRef {
+    #[serde(default)]
+    pub user_id: Option<String>,
+    #[serde(default)]
+    pub state: CopyState,
+    pub server_id: String,
+    pub server_name: String,
+    pub item_id: String,
+    #[serde(default)]
+    pub series_id: Option<String>,
+    #[serde(default)]
+    pub season_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -202,6 +291,8 @@ pub struct MediaStreamTrack {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MediaSourceItem {
+    #[serde(default)]
+    pub origin_user_id: Option<String>,
     pub id: String,
     pub name: String,
     pub path: Option<String>,
@@ -210,6 +301,16 @@ pub struct MediaSourceItem {
     pub bitrate: Option<i64>,
     pub video_type: Option<String>,
     pub media_streams: Vec<MediaStreamTrack>,
+    /// The server this file is on. Several servers' copies of a title are offered as versions,
+    /// so playing one must go to its own server, with its own item id.
+    #[serde(default)]
+    pub origin_server_id: Option<String>,
+    #[serde(default)]
+    pub origin_server_name: Option<String>,
+    #[serde(default)]
+    pub origin_item_id: Option<String>,
+    #[serde(default)]
+    pub origin_item_title: Option<String>,
 }
 
 /// The skippable kinds of Jellyfin media segment (`MediaSegmentType`). Plugins such as Intro
@@ -306,6 +407,113 @@ pub fn parse_media_segments(data: &serde_json::Value) -> Vec<MediaSegment> {
     segments
 }
 
+/// One trickplay resolution of a media source: `thumbnail_count` frames of `width` × `height`,
+/// one every `interval_ms`, packed row by row into JPEG sheets of `tile_width` × `tile_height`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TrickplayInfo {
+    pub width: u32,
+    pub height: u32,
+    pub tile_width: u32,
+    pub tile_height: u32,
+    pub thumbnail_count: u32,
+    pub interval_ms: u32,
+}
+
+/// Where one trickplay frame sits: its sheet, and its column and row within the sheet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TrickplayCell {
+    pub sheet: u32,
+    pub col: u32,
+    pub row: u32,
+}
+
+/// The largest sheet grid accepted. Jellyfin's default is 10 × 10.
+const MAX_TRICKPLAY_TILES_PER_SHEET: u32 = 1024;
+/// The widest frame accepted, in pixels. Jellyfin's default is 320.
+const MAX_TRICKPLAY_WIDTH: u32 = 4096;
+
+impl TrickplayInfo {
+    fn from_api(width_key: &str, v: &serde_json::Value) -> Option<Self> {
+        let field = |name: &str| v[name].as_u64().and_then(|n| u32::try_from(n).ok());
+        let info = Self {
+            width: field("Width").or_else(|| width_key.parse().ok())?,
+            height: field("Height")?,
+            tile_width: field("TileWidth")?,
+            tile_height: field("TileHeight")?,
+            thumbnail_count: field("ThumbnailCount")?,
+            interval_ms: field("Interval")?,
+        };
+        let tiles = info.tile_width.checked_mul(info.tile_height)?;
+        (info.width > 0
+            && info.width <= MAX_TRICKPLAY_WIDTH
+            && info.height > 0
+            && info.height <= MAX_TRICKPLAY_WIDTH
+            && tiles > 0
+            && tiles <= MAX_TRICKPLAY_TILES_PER_SHEET
+            && info.thumbnail_count > 0
+            && info.interval_ms > 0)
+            .then_some(info)
+    }
+
+    /// The frame shown for `secs` into the item. The last frame also covers one interval past
+    /// its own, where the runtime rounds up. Later times have no frame: a server can stop
+    /// generating partway through an item.
+    pub fn cell_at(&self, secs: f64) -> Option<TrickplayCell> {
+        if !secs.is_finite() {
+            return None;
+        }
+        let per_sheet = self.tile_width * self.tile_height;
+        let frame = (secs.max(0.0) * 1000.0 / f64::from(self.interval_ms)).floor() as u64;
+        let count = u64::from(self.thumbnail_count);
+        if frame > count {
+            return None;
+        }
+        let frame = frame.min(count - 1) as u32;
+        let in_sheet = frame % per_sheet;
+        Some(TrickplayCell {
+            sheet: frame / per_sheet,
+            col: in_sheet % self.tile_width,
+            row: in_sheet / self.tile_width,
+        })
+    }
+}
+
+/// Media source ids compared without dashes or case, as Jellyfin writes GUIDs both ways.
+fn same_guid(a: &str, b: &str) -> bool {
+    let norm = |s: &str| {
+        s.chars()
+            .filter(|c| *c != '-')
+            .flat_map(char::to_lowercase)
+            .collect::<String>()
+    };
+    norm(a) == norm(b)
+}
+
+/// Reads an item's `Trickplay` map (`{ mediaSourceId: { width: info } }`) for the version being
+/// played. With no `source_id`, it uses the item's own id, the id of an item's only version. When
+/// that version has several resolutions, the smallest at least `target_width` wide is used, or
+/// the widest if none is that wide. `None` when the version has no usable trickplay.
+pub fn parse_trickplay(
+    item: &serde_json::Value,
+    source_id: Option<&str>,
+    target_width: u32,
+) -> Option<TrickplayInfo> {
+    let sources = item["Trickplay"].as_object()?;
+    let wanted = source_id.or_else(|| item["Id"].as_str())?;
+    let (_, widths) = sources.iter().find(|(id, _)| same_guid(id, wanted))?;
+    let mut infos: Vec<TrickplayInfo> = widths
+        .as_object()?
+        .iter()
+        .filter_map(|(w, v)| TrickplayInfo::from_api(w, v))
+        .collect();
+    infos.sort_by_key(|i| i.width);
+    infos
+        .iter()
+        .find(|i| i.width >= target_width)
+        .or_else(|| infos.last())
+        .copied()
+}
+
 /// Whether the playhead reached a segment by playing into it (or by the item starting inside it)
 /// rather than by a seek. Auto-skip acts only then, so it never undoes a deliberate jump.
 /// `prev_pos` is the position one poll earlier, `None` right after the file or its segments load.
@@ -357,12 +565,15 @@ pub fn up_next_window(segments: &[MediaSegment], duration_secs: f64) -> Option<U
 /// The episode after `current_id`: the next one in its season that has a file to play (missing
 /// episodes are listed without one), else the first playable episode of the next season.
 pub fn next_episode_after<'a>(
+    server: Option<&str>,
     current_id: &str,
     current_season: &'a [MediaItem],
     next_season: Option<&'a [MediaItem]>,
 ) -> Option<&'a MediaItem> {
     let playable = |ep: &&MediaItem| ep.media_sources.as_ref().is_some_and(|s| !s.is_empty());
-    let pos = current_season.iter().position(|ep| ep.id == current_id)?;
+    let pos = current_season
+        .iter()
+        .position(|ep| ep.has_origin(server, current_id))?;
     current_season[pos + 1..]
         .iter()
         .find(playable)
@@ -378,6 +589,15 @@ pub struct LiveTvChannel {
     pub number: Option<String>,
     pub logo_url: Option<String>,
     pub program: Option<LiveTvProgram>,
+    /// The server the channel is tuned through (Unified Library).
+    pub origin_server_id: Option<String>,
+    pub origin_server_name: Option<String>,
+}
+
+impl LiveTvChannel {
+    pub fn ui_key(&self) -> String {
+        format!("{:?}:{}", self.origin_server_id, self.id)
+    }
 }
 
 /// One programme in the guide.
@@ -425,6 +645,237 @@ pub struct LiveStreamInfo {
     pub url: String,
 }
 
+/// A show one account took off Next Up. Jellyfin can't hide a show from Next Up, so this is
+/// kept on this device. It holds only while Next Up still offers the same episode: watching on,
+/// here or in another app, brings the show back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HiddenNextUp {
+    /// The saved server, as items' `origin_server_id` names it.
+    pub server_id: String,
+    pub user_id: String,
+    pub series_id: String,
+    /// The episode Next Up offered when the show was taken off.
+    pub episode_id: String,
+}
+
+impl HiddenNextUp {
+    /// The most kept; the oldest go first.
+    pub const MAX_KEPT: usize = 500;
+
+    fn is_for(&self, item: &MediaItem) -> bool {
+        item.origin_server_id.as_deref() == Some(self.server_id.as_str())
+            && item.origin_user_id.as_deref() == Some(self.user_id.as_str())
+            && item.series_id.as_deref() == Some(self.series_id.as_str())
+    }
+}
+
+/// One server's Next Up without the shows its account took off.
+pub fn visible_next_up(items: &[MediaItem], hidden: &[HiddenNextUp]) -> Vec<MediaItem> {
+    items
+        .iter()
+        .filter(|ep| !hidden.iter().any(|h| h.is_for(ep) && h.episode_id == ep.id))
+        .cloned()
+        .collect()
+}
+
+/// Bring back the shows an account has watched on: its Next Up (fresh from `server_id`) now
+/// offers another episode. A show missing from the list stays hidden, since the server may only
+/// have listed fewer. Returns whether anything changed.
+pub fn release_watched_on(
+    hidden: &mut Vec<HiddenNextUp>,
+    server_id: &str,
+    user_id: &str,
+    next_up: &[MediaItem],
+) -> bool {
+    let before = hidden.len();
+    hidden.retain(|h| {
+        h.server_id != server_id
+            || h.user_id != user_id
+            || next_up
+                .iter()
+                .find(|ep| h.is_for(ep))
+                .is_none_or(|ep| ep.id == h.episode_id)
+    });
+    hidden.len() != before
+}
+
+/// Unified Library settings: which saved servers are combined with the signed-in one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FederationSettings {
+    /// Show every member server's libraries together.
+    #[serde(default)]
+    pub enabled: bool,
+    /// The other servers taking part. The signed-in server always takes part.
+    #[serde(default)]
+    pub members: Vec<FederationMember>,
+    /// Marking a title watched (or finishing it) marks the other servers' copies of the same
+    /// title too. Only the watched flag is copied, never a resume position.
+    #[serde(default = "default_true")]
+    pub sync_watched: bool,
+    /// Keep the previous default for people who want one favorites list.
+    #[serde(default = "default_true")]
+    pub sync_favorites: bool,
+}
+
+impl Default for FederationSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            members: Vec::new(),
+            sync_watched: true,
+            sync_favorites: true,
+        }
+    }
+}
+
+/// A saved server taking part in the Unified Library, and the saved profile used on it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FederationMember {
+    /// `JellyfinServer::id` when it was added.
+    pub server_id: String,
+    /// Historical address for display only. Membership uses the stable saved server ID.
+    #[serde(default)]
+    pub server_url: String,
+    pub user_id: String,
+}
+
+/// A version's label with the server it is on, for pickers that list several servers' files.
+pub fn federated_source_label(src: &MediaSourceItem, show_server: bool) -> String {
+    let label = source_label(src);
+    match src.origin_server_name.as_deref().filter(|n| show_server && !n.is_empty()) {
+        Some(server) => format!("{server} • {label}"),
+        None => label,
+    }
+}
+
+/// Labels for a list of selectable versions, keeping normal labels untouched and adding edition
+/// titles or video specs when two versions would otherwise look identical.
+pub fn federated_source_labels(
+    sources: &[MediaSourceItem],
+    show_server: bool,
+    card_title: &str,
+) -> Vec<String> {
+    let card_norm = card_title.trim();
+    let mut labels: Vec<String> = sources
+        .iter()
+        .map(|src| {
+            let raw = source_label(src);
+            let label = match src
+                .origin_item_title
+                .as_deref()
+                .map(str::trim)
+                .filter(|t| {
+                    !t.is_empty()
+                        && (card_norm.is_empty() || !t.eq_ignore_ascii_case(card_norm))
+                }) {
+                Some(t)
+                    if src.name.trim().is_empty()
+                        || (!card_norm.is_empty() && src.name.trim().eq_ignore_ascii_case(card_norm)) =>
+                {
+                    t.to_string()
+                }
+                Some(t) if !raw.to_ascii_lowercase().contains(&t.to_ascii_lowercase()) => {
+                    format!("{t} • {raw}")
+                }
+                _ => raw,
+            };
+            match src
+                .origin_server_name
+                .as_deref()
+                .filter(|n| show_server && !n.is_empty())
+            {
+                Some(server) => format!("{server} • {label}"),
+                None => label,
+            }
+        })
+        .collect();
+
+    disambiguate_labels(&mut labels, sources, source_spec_tag);
+    disambiguate_labels(&mut labels, sources, source_detail_tag);
+    labels
+}
+
+fn disambiguate_labels(
+    labels: &mut [String],
+    sources: &[MediaSourceItem],
+    tag_fn: fn(&MediaSourceItem) -> Option<String>,
+) {
+    let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for l in labels.iter() {
+        *counts.entry(l.to_ascii_lowercase()).or_insert(0) += 1;
+    }
+    for (label, src) in labels.iter_mut().zip(sources.iter()) {
+        if counts.get(&label.to_ascii_lowercase()).copied().unwrap_or(0) > 1
+            && let Some(tag) = tag_fn(src)
+            && !label.to_ascii_lowercase().contains(&tag.to_ascii_lowercase())
+        {
+            label.push_str(&format!(" · {tag}"));
+        }
+    }
+}
+
+fn source_spec_tag(src: &MediaSourceItem) -> Option<String> {
+    let video = src
+        .media_streams
+        .iter()
+        .find(|t| t.stream_type.eq_ignore_ascii_case("Video"));
+    let res = video.and_then(|v| {
+        let (w, h) = (v.width.unwrap_or(0), v.height.unwrap_or(0));
+        if w >= 3200 || h >= 1800 {
+            Some("4K".to_string())
+        } else if w >= 2400 || h >= 1350 {
+            Some("1440p".to_string())
+        } else if w >= 1600 || h >= 900 {
+            Some("1080p".to_string())
+        } else if w >= 1100 || h >= 650 {
+            Some("720p".to_string())
+        } else if h > 0 {
+            Some(format!("{h}p"))
+        } else {
+            None
+        }
+    });
+    let codec = video
+        .map(|v| v.codec.trim())
+        .filter(|c| !c.is_empty())
+        .map(str::to_ascii_uppercase);
+    match (res, codec) {
+        (Some(r), Some(c)) => Some(format!("{r} {c}")),
+        (Some(r), None) => Some(r),
+        (None, Some(c)) => Some(c),
+        (None, None) => src
+            .container
+            .as_deref()
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+            .map(str::to_ascii_uppercase),
+    }
+}
+
+fn source_detail_tag(src: &MediaSourceItem) -> Option<String> {
+    if let Some(bytes) = src.size.filter(|&b| b > 0) {
+        let gib = bytes as f64 / 1_073_741_824.0;
+        if gib >= 1.0 {
+            return Some(format!("{gib:.1} GB"));
+        }
+        let mib = bytes as f64 / 1_048_576.0;
+        return Some(format!("{mib:.0} MB"));
+    }
+    if let Some(bps) = src.bitrate.filter(|&b| b > 0) {
+        let mbps = bps as f64 / 1_000_000.0;
+        return Some(format!("{mbps:.1} Mbps"));
+    }
+    src.path.as_deref().and_then(|p| {
+        let mut parts = p.rsplit(['/', '\\']).filter(|s| !s.is_empty());
+        let _file = parts.next()?;
+        let parent = parts.next()?.trim();
+        (!parent.is_empty()).then(|| parent.to_string())
+    })
+}
+
 /// How a version is labelled in pickers: its name, else its container.
 pub fn source_label(src: &MediaSourceItem) -> String {
     let name = src.name.trim();
@@ -441,9 +892,28 @@ pub fn source_label(src: &MediaSourceItem) -> String {
 /// next episode keeps the 4K or the 1080p file the viewer chose. Matches on the version's name,
 /// then on the tag after the last " - " (Jellyfin names versions after the file: "Show - 4K"),
 /// then on the picture height. `None` keeps the default (first) version.
-pub fn matching_source_id<'a>(current: &MediaSourceItem, next: &'a [MediaSourceItem]) -> Option<&'a str> {
+pub fn matching_source<'a>(
+    current: &MediaSourceItem,
+    next: &'a [MediaSourceItem],
+) -> Option<&'a MediaSourceItem> {
+    // With the Unified Library a title's versions can be on different servers: stay on the
+    // server being played from when the next episode is there too.
+    let same_server: Vec<&'a MediaSourceItem> = match current.origin_server_id.as_deref() {
+        Some(origin) => next
+            .iter()
+            .filter(|s| s.origin_server_id.as_deref() == Some(origin))
+            .collect(),
+        None => Vec::new(),
+    };
+    let first = next.first();
+    let not_default = |s: &&'a MediaSourceItem| first.is_some_and(|d| !std::ptr::eq(d, *s));
+    let next: Vec<&'a MediaSourceItem> = if same_server.is_empty() {
+        next.iter().collect()
+    } else {
+        same_server
+    };
     if next.len() < 2 {
-        return None;
+        return next.first().copied().filter(not_default);
     }
     let norm = |s: &str| s.trim().to_lowercase();
     let tag = |s: &str| s.rsplit_once(" - ").map(|(_, t)| norm(t));
@@ -455,17 +925,36 @@ pub fn matching_source_id<'a>(current: &MediaSourceItem, next: &'a [MediaSourceI
     };
     let name = norm(&current.name);
     let by_name = (!name.is_empty())
-        .then(|| next.iter().find(|s| norm(&s.name) == name))
+        .then(|| next.iter().copied().find(|s| norm(&s.name) == name))
         .flatten();
     let by_tag = || {
         let t = tag(&current.name)?;
-        next.iter().find(|s| tag(&s.name).as_deref() == Some(t.as_str()))
+        next.iter()
+            .copied()
+            .find(|s| tag(&s.name).as_deref() == Some(t.as_str()))
     };
     let by_height = || {
         let h = height(current)?;
-        next.iter().find(|s| height(s) == Some(h))
+        next.iter().copied().find(|s| height(s) == Some(h))
     };
-    by_name.or_else(by_tag).or_else(by_height).map(|s| s.id.as_str())
+    // No match on this server: its first version still beats switching servers.
+    let same_server_default = || {
+        next.first().copied().filter(not_default).filter(|s| {
+            current.origin_server_id.is_some() && s.origin_server_id == current.origin_server_id
+        })
+    };
+    by_name
+        .or_else(by_tag)
+        .or_else(by_height)
+        .or_else(same_server_default)
+}
+
+#[cfg(test)]
+fn matching_source_id<'a>(
+    current: &MediaSourceItem,
+    next: &'a [MediaSourceItem],
+) -> Option<&'a str> {
+    matching_source(current, next).map(|s| s.id.as_str())
 }
 
 /// Index of the segment the playhead is in, if a skip is still worth offering there.
@@ -491,6 +980,8 @@ pub struct CastMember {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SeasonItem {
+    #[serde(default)]
+    pub origin_user_id: Option<String>,
     pub id: String,
     pub name: String,
     pub series_id: String,
@@ -502,11 +993,41 @@ pub struct SeasonItem {
     pub is_played: Option<bool>,
     pub episode_count: Option<i32>,
     pub primary_image_tag: Option<String>,
+    #[serde(default)]
+    pub origin_server_id: Option<String>,
+    /// Every server's copy of this season when a show is merged across servers (empty when the
+    /// season is on one server only).
+    #[serde(default)]
+    pub merged_origins: Vec<FederatedItemRef>,
+}
+
+impl SeasonItem {
+    /// UI identity only. Jellyfin requests always use the original item IDs.
+    pub fn key_for(server: Option<&str>, id: &str) -> String {
+        match server {
+            Some(s) => format!("{s}::{id}"),
+            None => id.to_owned(),
+        }
+    }
+
+    pub fn key(&self) -> String {
+        Self::key_for(self.origin_server_id.as_deref(), &self.id)
+    }
+
+    pub fn contains_key(&self, key: &str) -> bool {
+        self.key() == key
+            || self
+                .merged_origins
+                .iter()
+                .any(|o| Self::key_for(Some(&o.server_id), &o.item_id) == key)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MediaItem {
+    #[serde(default)]
+    pub origin_user_id: Option<String>,
     pub id: String,
     pub title: String,
     pub series_title: Option<String>,
@@ -554,6 +1075,117 @@ pub struct MediaItem {
     pub artists: Option<Vec<String>>,
     #[serde(default)]
     pub child_count: Option<i32>,
+    /// The server this item came from (Unified Library); `None` means the signed-in server.
+    #[serde(default)]
+    pub origin_server_id: Option<String>,
+    #[serde(default)]
+    pub origin_server_name: Option<String>,
+    /// Imdb / Tmdb / Tvdb ids, used to recognise the same title on different servers.
+    #[serde(default)]
+    pub provider_ids: Option<std::collections::BTreeMap<String, String>>,
+    /// Every server's copy when the same title is on several servers (empty for a title on one
+    /// server). The first entry is the copy whose metadata is shown.
+    #[serde(default)]
+    pub merged_origins: Vec<FederatedItemRef>,
+    /// When the signed-in user last played it (`UserData.LastPlayedDate`), used to order
+    /// Continue Watching across servers.
+    #[serde(default)]
+    pub last_played_date: Option<String>,
+}
+
+impl MediaItem {
+    /// A provider id (`"Tmdb"`, `"Imdb"`, `"Tvdb"`), matched case-insensitively.
+    pub fn provider_id(&self, key: &str) -> Option<&str> {
+        self.provider_ids
+            .as_ref()?
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(key))
+            .map(|(_, v)| v.trim())
+            .filter(|v| !v.is_empty())
+    }
+
+    /// Stable identity for UI elements. The transport still uses Jellyfin's raw IDs.
+    pub fn ui_key(&self) -> String {
+        format!(
+            "{:?}:{:?}:{}",
+            self.origin_server_id, self.origin_user_id, self.id
+        )
+    }
+
+    pub fn has_origin(&self, server: Option<&str>, id: &str) -> bool {
+        (self.id == id && self.origin_server_id.as_deref() == server)
+            || self
+                .merged_origins
+                .iter()
+                .any(|o| o.item_id == id && Some(o.server_id.as_str()) == server)
+    }
+
+    pub fn same_card(&self, other: &Self) -> bool {
+        self.has_origin(other.origin_server_id.as_deref(), &other.id)
+            || other.has_origin(self.origin_server_id.as_deref(), &self.id)
+    }
+
+    pub fn copy_state(&self) -> CopyState {
+        CopyState {
+            progress: self.playback_position_seconds,
+            played: self.is_played,
+            favorite: self.is_favorite,
+        }
+    }
+
+    pub fn state_for(&self, server: Option<&str>, id: &str) -> CopyState {
+        self.merged_origins
+            .iter()
+            .find(|o| o.item_id == id && Some(o.server_id.as_str()) == server)
+            .map_or_else(|| self.copy_state(), |o| o.state)
+    }
+
+    pub fn set_copy_state(&mut self, state: CopyState) {
+        self.playback_position_seconds = state.progress;
+        self.is_played = state.played;
+        self.is_favorite = state.favorite;
+    }
+
+    pub fn update_copy(&mut self, server: &str, id: &str, update: impl Fn(&mut CopyState)) {
+        if self.merged_origins.is_empty() {
+            if self.has_origin(Some(server), id) {
+                let mut state = self.copy_state();
+                update(&mut state);
+                self.set_copy_state(state);
+            }
+        } else if let Some(copy) = self
+            .merged_origins
+            .iter_mut()
+            .find(|o| o.server_id == server && o.item_id == id)
+        {
+            update(&mut copy.state);
+            self.aggregate_copy_state();
+        }
+    }
+
+    pub fn aggregate_copy_state(&mut self) {
+        let copies = &self.merged_origins;
+        self.is_played = copies.iter().filter_map(|o| o.state.played).max();
+        self.is_favorite = copies.iter().filter_map(|o| o.state.favorite).max();
+        self.playback_position_seconds = copies.iter().filter_map(|o| o.state.progress).max();
+    }
+
+    #[cfg(test)]
+    pub fn has_id(&self, id: &str) -> bool {
+        self.id == id || self.merged_origins.iter().any(|o| o.item_id == id)
+    }
+
+    /// How many distinct servers hold this title (1 unless merged across multiple servers).
+    pub fn server_count(&self) -> usize {
+        if self.merged_origins.is_empty() {
+            return 1;
+        }
+        let mut servers: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        for o in &self.merged_origins {
+            servers.insert(o.server_id.as_str());
+        }
+        servers.len().max(1)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -568,6 +1200,13 @@ pub struct MusicArtist {
     pub poster_url: Option<String>,
     pub backdrop_url: Option<String>,
     pub albums_count: Option<u32>,
+    #[serde(default)]
+    pub origin_server_id: Option<String>,
+    #[serde(default)]
+    pub origin_server_name: Option<String>,
+    /// Every server's id for this artist when the same name is on several servers.
+    #[serde(default)]
+    pub merged_origins: Vec<FederatedItemRef>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1337,12 +1976,68 @@ impl UiScaleMode {
     }
 }
 
+pub const HERO_HEIGHT_PCT_MIN: u8 = 45;
+pub const HERO_HEIGHT_PCT_MAX: u8 = 100;
+pub const HERO_HEIGHT_PCT_DEFAULT: u8 = 100;
+
+fn default_hero_height_pct() -> u8 {
+    HERO_HEIGHT_PCT_DEFAULT
+}
+
+fn normalize_hero_height_pct(pct: u8) -> u8 {
+    if pct == 0 {
+        HERO_HEIGHT_PCT_DEFAULT
+    } else {
+        pct.clamp(HERO_HEIGHT_PCT_MIN, HERO_HEIGHT_PCT_MAX)
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum FontScaleMode {
+    #[default]
+    Default,
+    Medium,
+    Large,
+    ExtraLarge,
+}
+
+impl FontScaleMode {
+    pub fn all() -> [Self; 4] {
+        [Self::Default, Self::Medium, Self::Large, Self::ExtraLarge]
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Default => "Default (100%)",
+            Self::Medium => "Medium (112%)",
+            Self::Large => "Large (125%)",
+            Self::ExtraLarge => "Extra Large (140%)",
+        }
+    }
+
+    pub fn factor(self) -> f32 {
+        match self {
+            Self::Default => 1.00,
+            Self::Medium => 1.12,
+            Self::Large => 1.25,
+            Self::ExtraLarge => 1.40,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UserHomePreferences {
     pub sections: Vec<HomeSectionConfig>,
     #[serde(default)]
     pub ui_scale: UiScaleMode,
+    #[serde(default)]
+    pub font_scale: FontScaleMode,
+    #[serde(default = "default_hero_height_pct")]
+    pub home_hero_height_pct: u8,
+    #[serde(default = "default_hero_height_pct")]
+    pub details_hero_height_pct: u8,
     #[serde(default)]
     pub hidden_nav_views: Vec<String>,
     #[serde(default)]
@@ -1361,6 +2056,9 @@ impl Default for UserHomePreferences {
                 })
                 .collect(),
             ui_scale: UiScaleMode::Auto,
+            font_scale: FontScaleMode::Default,
+            home_hero_height_pct: HERO_HEIGHT_PCT_DEFAULT,
+            details_hero_height_pct: HERO_HEIGHT_PCT_DEFAULT,
             hidden_nav_views: Vec::new(),
             nav_view_order: Vec::new(),
         }
@@ -1402,6 +2100,9 @@ impl UserHomePreferences {
         Self {
             sections,
             ui_scale: self.ui_scale,
+            font_scale: self.font_scale,
+            home_hero_height_pct: normalize_hero_height_pct(self.home_hero_height_pct),
+            details_hero_height_pct: normalize_hero_height_pct(self.details_hero_height_pct),
             hidden_nav_views,
             nav_view_order,
         }
@@ -1831,6 +2532,188 @@ impl ThemePreferences {
 mod tests {
     use super::*;
 
+    /// Next Up's episode `id` of show `series`, from server `server` and user `user`.
+    fn next_up_episode(server: &str, user: &str, series: &str, id: &str) -> MediaItem {
+        let mut ep = crate::backend::normalizer::normalize_jellyfin_item(
+            &serde_json::json!({ "Id": id, "Name": id, "Type": "Episode", "SeriesId": series }),
+            "http://jf",
+        );
+        ep.origin_server_id = Some(server.into());
+        ep.origin_user_id = Some(user.into());
+        ep
+    }
+
+    fn hidden(server: &str, user: &str, series: &str, episode: &str) -> HiddenNextUp {
+        HiddenNextUp {
+            server_id: server.into(),
+            user_id: user.into(),
+            series_id: series.into(),
+            episode_id: episode.into(),
+        }
+    }
+
+    #[test]
+    fn a_hidden_show_stays_off_next_up_only_for_its_own_account_and_episode() {
+        let rows = [
+            next_up_episode("home", "me", "bob", "bob-e5"),
+            next_up_episode("home", "kid", "bob", "bob-e5"),
+            next_up_episode("away", "me", "bob", "bob-e5"),
+            next_up_episode("home", "me", "wire", "wire-e2"),
+        ];
+        let off = [hidden("home", "me", "bob", "bob-e5")];
+        let shown: Vec<_> = visible_next_up(&rows, &off)
+            .into_iter()
+            .map(|ep| {
+                (
+                    ep.origin_server_id.unwrap(),
+                    ep.origin_user_id.unwrap(),
+                    ep.id,
+                )
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("home".into(), "kid".into(), "bob-e5".to_string()),
+                ("away".into(), "me".into(), "bob-e5".to_string()),
+                ("home".into(), "me".into(), "wire-e2".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn watching_on_brings_a_hidden_show_back_but_a_short_list_does_not() {
+        let mut off = vec![
+            hidden("home", "me", "bob", "bob-e5"),
+            hidden("home", "me", "wire", "wire-e2"),
+            hidden("home", "me", "lost", "lost-e1"),
+            hidden("away", "me", "bob", "bob-e5"),
+        ];
+        // Bob moved on to E6 on this server; The Wire still waits at E2; Lost wasn't listed.
+        let fresh = [
+            next_up_episode("home", "me", "bob", "bob-e6"),
+            next_up_episode("home", "me", "wire", "wire-e2"),
+        ];
+        assert!(release_watched_on(&mut off, "home", "me", &fresh));
+        assert_eq!(
+            off,
+            [
+                hidden("home", "me", "wire", "wire-e2"),
+                hidden("home", "me", "lost", "lost-e1"),
+                hidden("away", "me", "bob", "bob-e5"),
+            ]
+        );
+        assert!(!release_watched_on(&mut off, "home", "me", &fresh));
+        // Another account's list never releases this one's shows.
+        assert!(!release_watched_on(
+            &mut off,
+            "home",
+            "kid",
+            &[next_up_episode("home", "kid", "wire", "wire-e9")]
+        ));
+    }
+
+    /// A 782-frame, 10 × 10 trickplay set, as a 12.4 server reports it.
+    fn wildwood_trickplay() -> TrickplayInfo {
+        TrickplayInfo {
+            width: 320,
+            height: 134,
+            tile_width: 10,
+            tile_height: 10,
+            thumbnail_count: 782,
+            interval_ms: 10_000,
+        }
+    }
+
+    #[test]
+    fn trickplay_cells_follow_the_interval_across_rows_and_sheets() {
+        let info = wildwood_trickplay();
+        let cell = |secs| info.cell_at(secs).map(|c| (c.sheet, c.col, c.row));
+        assert_eq!(cell(0.0), Some((0, 0, 0)));
+        assert_eq!(cell(9.99), Some((0, 0, 0)));
+        assert_eq!(cell(10.0), Some((0, 1, 0)));
+        assert_eq!(cell(105.0), Some((0, 0, 1)));
+        assert_eq!(cell(999.0), Some((0, 9, 9)));
+        assert_eq!(cell(1000.0), Some((1, 0, 0)));
+        // Frame 781 is the last: sheet 7 holds frames 700..=781, so it sits at column 1, row 8.
+        assert_eq!(cell(7815.0), Some((7, 1, 8)));
+        assert_eq!(cell(7829.0), Some((7, 1, 8)), "the runtime rounds up");
+        assert_eq!(cell(7830.0), None, "beyond the generated frames");
+        assert_eq!(cell(1.0e9), None);
+        // A 2-hour film whose server stopped after 8 frames (seen on a 12.4 server).
+        let partial = TrickplayInfo {
+            thumbnail_count: 8,
+            ..info
+        };
+        assert_eq!(partial.cell_at(75.0).map(|c| c.col), Some(7));
+        assert_eq!(partial.cell_at(4581.0), None);
+        assert_eq!(cell(-5.0), Some((0, 0, 0)));
+        assert_eq!(cell(f64::NAN), None);
+        let narrow = TrickplayInfo {
+            tile_width: 4,
+            tile_height: 2,
+            ..info
+        };
+        assert_eq!(
+            narrow.cell_at(130.0).map(|c| (c.sheet, c.col, c.row)),
+            Some((1, 1, 1))
+        );
+    }
+
+    #[test]
+    fn trickplay_parses_the_played_version_at_the_nearest_usable_width() {
+        let entry = |w: u32, h: u32| {
+            serde_json::json!({ "Width": w, "Height": h, "TileWidth": 10, "TileHeight": 10,
+                "ThumbnailCount": 782, "Interval": 10000, "Bandwidth": 9619 })
+        };
+        let item = serde_json::json!({
+            "Id": "875dfb08c96f2bea75f15815b1fd36f0",
+            "Trickplay": {
+                "875dfb08c96f2bea75f15815b1fd36f0": { "320": entry(320, 134), "640": entry(640, 268) },
+                "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee": { "160": entry(160, 67), "240": entry(240, 100) },
+                "11112222333344445555666677778888": { "320": { "Width": 320, "Height": 134, "TileWidth": 0 } }
+            }
+        });
+        let pick =
+            |source: Option<&str>, target| parse_trickplay(&item, source, target).map(|i| i.width);
+        assert_eq!(
+            pick(None, 320),
+            Some(320),
+            "no version given: the item's own id"
+        );
+        assert_eq!(
+            pick(Some("875DFB08-C96F-2BEA-75F1-5815B1FD36F0"), 320),
+            Some(320)
+        );
+        assert_eq!(
+            pick(Some("875dfb08c96f2bea75f15815b1fd36f0"), 400),
+            Some(640)
+        );
+        assert_eq!(
+            pick(Some("aaaaaaaabbbbccccddddeeeeeeeeeeee"), 320),
+            Some(240),
+            "widest when none is wide enough"
+        );
+        assert_eq!(
+            pick(Some("11112222333344445555666677778888"), 320),
+            None,
+            "an unusable grid"
+        );
+        assert_eq!(
+            pick(Some("ffffffffffffffffffffffffffffffff"), 320),
+            None,
+            "the played version has none"
+        );
+        assert_eq!(
+            parse_trickplay(&serde_json::json!({ "Id": "x" }), None, 320),
+            None
+        );
+        assert_eq!(
+            parse_trickplay(&item, None, 320),
+            Some(wildwood_trickplay())
+        );
+    }
+
     #[test]
     fn media_segments_parse_names_numbers_and_ticks_and_drop_unusable_spans() {
         let data = serde_json::json!({
@@ -1935,6 +2818,7 @@ mod tests {
                 streams.push(v);
             }
             MediaSourceItem {
+                origin_user_id: None,
                 id: id.into(),
                 name: name.into(),
                 path: None,
@@ -1943,6 +2827,10 @@ mod tests {
                 bitrate: None,
                 video_type: None,
                 media_streams: streams,
+                origin_server_id: None,
+                origin_server_name: None,
+                origin_item_id: None,
+                origin_item_title: None,
             }
         };
         // Same names on both episodes.
@@ -1961,6 +2849,84 @@ mod tests {
     }
 
     #[test]
+    fn federated_source_labels_disambiguates_identical_names_and_editions() {
+        let make = |id: &str, name: &str, title: Option<&str>, h: i32, size: i64| MediaSourceItem {
+            origin_user_id: None,
+            id: id.into(),
+            name: name.into(),
+            path: None,
+            container: Some("mkv".into()),
+            size: Some(size),
+            bitrate: None,
+            video_type: None,
+            media_streams: vec![serde_json::from_value(serde_json::json!({
+                "index": 0, "streamType": "Video", "codec": "hevc", "height": h
+            }))
+            .unwrap()],
+            origin_server_id: Some("srv-a".into()),
+            origin_server_name: Some("Home NAS".into()),
+            origin_item_id: Some(id.into()),
+            origin_item_title: title.map(str::to_string),
+        };
+        // Distinct names stay clean.
+        let distinct = [
+            make("1", "Dune - 4K", None, 2160, 20_000_000_000),
+            make("2", "Dune - 1080p", None, 1080, 8_000_000_000),
+        ];
+        assert_eq!(
+            federated_source_labels(&distinct, false, "Dune"),
+            vec!["Dune - 4K", "Dune - 1080p"]
+        );
+        assert_eq!(
+            federated_source_labels(&distinct, true, "Dune"),
+            vec!["Home NAS • Dune - 4K", "Home NAS • Dune - 1080p"]
+        );
+        // Colliding names add resolution/codec, and size when specs also tie.
+        let same_name = [
+            make("1", "Dune", None, 2160, 21_474_836_480),
+            make("2", "Dune", None, 1080, 8_589_934_592),
+            make("3", "Dune", None, 1080, 4_294_967_296),
+        ];
+        assert_eq!(
+            federated_source_labels(&same_name, false, "Dune"),
+            vec![
+                "Dune · 4K HEVC",
+                "Dune · 1080p HEVC · 8.0 GB",
+                "Dune · 1080p HEVC · 4.0 GB",
+            ]
+        );
+        // Different edition titles on generic source names stay distinguishable.
+        let cuts = [
+            make("1", "Blade Runner", Some("Blade Runner"), 1080, 8_000_000_000),
+            make("2", "Blade Runner", Some("Blade Runner (The Final Cut)"), 2160, 20_000_000_000),
+        ];
+        assert_eq!(
+            federated_source_labels(&cuts, false, "Blade Runner"),
+            vec!["Blade Runner", "Blade Runner (The Final Cut)"]
+        );
+    }
+
+    #[test]
+    fn server_count_counts_distinct_servers_not_merged_copies() {
+        let mut item = crate::backend::normalizer::normalize_jellyfin_item(
+            &serde_json::json!({ "Id": "a1", "Name": "Dune", "Type": "Movie" }),
+            "http://h",
+        );
+        assert_eq!(item.server_count(), 1);
+        item.merged_origins = vec![
+            FederatedItemRef { user_id: None, state: Default::default(), server_id: "nas".into(), server_name: "NAS".into(), item_id: "a1".into(), series_id: None, season_id: None },
+            FederatedItemRef { user_id: None, state: Default::default(), server_id: "nas".into(), server_name: "NAS".into(), item_id: "a2".into(), series_id: None, season_id: None },
+        ];
+        assert_eq!(item.server_count(), 1);
+        item.merged_origins.push(FederatedItemRef {
+            user_id: None,
+            state: Default::default(),
+            server_id: "cloud".into(), server_name: "Cloud".into(), item_id: "b1".into(), series_id: None, season_id: None,
+        });
+        assert_eq!(item.server_count(), 2);
+    }
+
+    #[test]
     fn next_episode_skips_missing_ones_and_rolls_into_the_next_season() {
         let ep = |id: &str, playable: bool| {
             let mut item = crate::backend::normalizer::normalize_jellyfin_item(
@@ -1969,6 +2935,7 @@ mod tests {
             );
             item.media_sources = playable.then(|| {
                 vec![MediaSourceItem {
+                    origin_user_id: None,
                     id: id.to_string(),
                     name: String::new(),
                     path: None,
@@ -1977,17 +2944,21 @@ mod tests {
                     bitrate: None,
                     video_type: None,
                     media_streams: Vec::new(),
+                    origin_server_id: None,
+                    origin_server_name: None,
+                    origin_item_id: None,
+                    origin_item_title: None,
                 }]
             });
             item
         };
         let s1 = vec![ep("e1", true), ep("e2", false), ep("e3", true), ep("e4", true)];
         let s2 = vec![ep("s2e1", false), ep("s2e2", true)];
-        assert_eq!(next_episode_after("e1", &s1, Some(&s2)).map(|e| e.id.as_str()), Some("e3"));
-        assert_eq!(next_episode_after("e3", &s1, Some(&s2)).map(|e| e.id.as_str()), Some("e4"));
-        assert_eq!(next_episode_after("e4", &s1, Some(&s2)).map(|e| e.id.as_str()), Some("s2e2"));
-        assert!(next_episode_after("e4", &s1, None).is_none());
-        assert!(next_episode_after("nope", &s1, Some(&s2)).is_none());
+        assert_eq!(next_episode_after(None, "e1", &s1, Some(&s2)).map(|e| e.id.as_str()), Some("e3"));
+        assert_eq!(next_episode_after(None, "e3", &s1, Some(&s2)).map(|e| e.id.as_str()), Some("e4"));
+        assert_eq!(next_episode_after(None, "e4", &s1, Some(&s2)).map(|e| e.id.as_str()), Some("s2e2"));
+        assert!(next_episode_after(None, "e4", &s1, None).is_none());
+        assert!(next_episode_after(None, "nope", &s1, Some(&s2)).is_none());
     }
 
     #[test]
@@ -2140,8 +3111,7 @@ mod tests {
                 },
             ],
             ui_scale: UiScaleMode::Large,
-            hidden_nav_views: Vec::new(),
-            nav_view_order: Vec::new(),
+            ..Default::default()
         };
         let norm = partial.normalized();
         assert_eq!(norm.sections.len(), HomeSectionKind::all().len());
@@ -2406,10 +3376,15 @@ mod tests {
         assert!(legacy.hidden_nav_views.is_empty());
         assert!(legacy.nav_view_order.is_empty());
         assert_eq!(legacy.ui_scale, UiScaleMode::Compact);
+        assert_eq!(legacy.home_hero_height_pct, 100);
+        assert_eq!(legacy.details_hero_height_pct, 100);
 
         let dirty = UserHomePreferences {
             sections: Vec::new(),
             ui_scale: UiScaleMode::default(),
+            font_scale: FontScaleMode::Large,
+            home_hero_height_pct: 12,
+            details_hero_height_pct: 180,
             hidden_nav_views: vec![
                 " view-b ".into(),
                 "".into(),
@@ -2426,5 +3401,7 @@ mod tests {
         let norm = dirty.normalized();
         assert_eq!(norm.hidden_nav_views, vec!["view-b", "view-a"]);
         assert_eq!(norm.nav_view_order, vec!["v1", "v2"]);
+        assert_eq!(norm.home_hero_height_pct, 45);
+        assert_eq!(norm.details_hero_height_pct, 100);
     }
 }

@@ -8,7 +8,7 @@ use std::collections::HashSet;
 use crate::backend::models::MediaItem;
 use crate::ui::app_state::CrustyFinState;
 use crate::ui::icons::{IconName, icon};
-use crate::ui::theme::{self, colors, radii};
+use crate::ui::theme::{colors, radii};
 use crate::ui::widgets::text_input::{TextInput, TextInputEvent};
 
 pub struct QuickSearchModal {
@@ -23,7 +23,7 @@ impl QuickSearchModal {
         let input = cx.new(|cx| {
             TextInput::new(cx)
                 .with_placeholder("Search movies, TV series, episodes, YouTube, music...")
-                .text_size(px(15.))
+                .text_size(px(crate::ui::theme::ft(15.)))
         });
         let sub = cx.subscribe(&input, |this, _, ev: &TextInputEvent, cx| match ev {
             TextInputEvent::Change(_) => {
@@ -60,9 +60,16 @@ impl QuickSearchModal {
             .chain(st.music_albums.iter())
             .chain(st.music_songs.iter())
         {
-            if !seen.insert(item.id.clone()) {
+            // A title shows once: the same item in several lists, or another server's copy of
+            // a title already listed.
+            let copies: Vec<(String, String)> = crate::backend::federation::item_origins(item)
+                .into_iter()
+                .map(|o| (o.server_id, o.item_id))
+                .collect();
+            if copies.iter().any(|c| seen.contains(c)) {
                 continue;
             }
+            seen.extend(copies);
             if q.is_empty()
                 || item.title.to_lowercase().contains(&q)
                 || item.genres.iter().any(|g| g.to_lowercase().contains(&q))
@@ -102,25 +109,11 @@ impl Render for QuickSearchModal {
         }
         let count = results.len();
 
-        div()
-            .id("search-overlay")
-            .occlude()
-            .absolute()
-            .inset_0()
+        super::modal_backdrop("search-overlay")
             .pt(px((vh * 0.08).clamp(20.0, 64.0)))
             .pb(px(20.))
             .px(px(20.))
-            .bg(colors::overlay_backdrop())
-            .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
-            .flex()
-            .justify_center()
             .items_start()
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.app_state.update(cx, |s, cx| {
-                    s.active_modal = None;
-                    cx.notify();
-                });
-            }))
             .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, _, cx| {
                 let k = ev.keystroke.key.as_str();
                 if k == "down" || k == "ArrowDown" {
@@ -167,19 +160,27 @@ impl Render for QuickSearchModal {
                             .items_center()
                             .gap(px(12.))
                             .child(icon(IconName::Search, 18., colors::text_muted()))
-                            .child(div().flex_1().h_full().flex().items_center().child(self.input.clone()))
+                            .child(div().flex_1().min_w(px(0.)).h_full().flex().items_center().child(self.input.clone()))
                             .child(
                                 div()
-                                    .px(px(8.))
-                                    .py(px(3.))
-                                    .rounded(px(5.))
+                                    .id("search-close")
+                                    .flex_shrink_0()
+                                    .cursor(CursorStyle::PointingHand)
+                                    .size(px(32.))
+                                    .rounded(radii::pill())
                                     .bg(colors::pill_surface())
-                                    .border_1()
-                                    .border_color(colors::border_subtle())
-                                    .font_family(theme::FONT_MONO)
-                                    .text_size(px(10.))
-                                    .text_color(colors::text_muted())
-                                    .child("ESC"),
+                                    .hover(|s| s.bg(colors::pill_hover()))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.app_state.update(cx, |s, cx| {
+                                            s.active_modal = None;
+                                            cx.notify();
+                                        });
+                                    }))
+                                    .child(icon(IconName::X, 15., colors::text_secondary())),
                             ),
                     )
                     // Results list
@@ -197,7 +198,7 @@ impl Render for QuickSearchModal {
                                     div()
                                         .py(px(42.))
                                         .text_center()
-                                        .text_size(px(13.))
+                                        .text_size(px(crate::ui::theme::ft(13.)))
                                         .text_color(colors::text_muted())
                                         .child("No library matches found"),
                                 )
@@ -271,7 +272,7 @@ impl Render for QuickSearchModal {
                                                             .py(px(1.5))
                                                             .rounded(px(4.))
                                                             .bg(badge_bg)
-                                                            .text_size(px(10.))
+                                                            .text_size(px(crate::ui::theme::ft(10.)))
                                                             .font_weight(gpui::FontWeight::BOLD)
                                                             .text_color(badge_fg)
                                                             .child(badge_txt),
@@ -279,18 +280,33 @@ impl Render for QuickSearchModal {
                                                     .when(item.year > 0, |r| {
                                                         r.child(
                                                             div()
-                                                                .text_size(px(11.))
+                                                                .text_size(px(crate::ui::theme::ft(11.)))
                                                                 .text_color(colors::text_muted())
                                                                 .child(item.year.to_string()),
                                                         )
                                                     })
+                                                    .when_some(
+                                                        crate::ui::widgets::media_card::server_badge(&item),
+                                                        |r, server| {
+                                                            r.child(
+                                                                div()
+                                                                    .flex()
+                                                                    .items_center()
+                                                                    .gap(px(3.))
+                                                                    .text_size(px(crate::ui::theme::ft(11.)))
+                                                                    .text_color(colors::text_muted())
+                                                                    .child(icon(IconName::Server, 10., colors::text_subtle()))
+                                                                    .child(server),
+                                                            )
+                                                        },
+                                                    )
                                                     .when_some(item.community_rating, |r, sc| {
                                                         r.child(
                                                             div()
                                                                 .flex()
                                                                 .items_center()
                                                                 .gap(px(3.))
-                                                                .text_size(px(11.))
+                                                                .text_size(px(crate::ui::theme::ft(11.)))
                                                                 .text_color(colors::amber_light())
                                                                 .child(icon(IconName::StarFilled, 10., colors::amber_light()))
                                                                 .child(format!("{:.1}", sc)),
@@ -299,7 +315,7 @@ impl Render for QuickSearchModal {
                                             )
                                             .child(
                                                 div()
-                                                    .text_size(px(14.))
+                                                    .text_size(px(crate::ui::theme::ft(14.)))
                                                     .font_weight(gpui::FontWeight::BOLD)
                                                     .text_color(colors::text_primary())
                                                     .truncate()
@@ -308,7 +324,7 @@ impl Render for QuickSearchModal {
                                             .when(!item.genres.is_empty(), |col| {
                                                 col.child(
                                                     div()
-                                                        .text_size(px(11.))
+                                                        .text_size(px(crate::ui::theme::ft(11.)))
                                                         .text_color(colors::text_muted())
                                                         .truncate()
                                                         .child(ellipsis(item.genres.join(" • "))),
@@ -334,7 +350,7 @@ impl Render for QuickSearchModal {
                                                     .flex()
                                                     .items_center()
                                                     .gap(px(5.))
-                                                    .text_size(px(11.))
+                                                    .text_size(px(crate::ui::theme::ft(11.)))
                                                     .font_weight(gpui::FontWeight::EXTRA_BOLD)
                                                     .text_color(colors::on_accent())
                                                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -362,11 +378,10 @@ impl Render for QuickSearchModal {
                             .flex()
                             .items_center()
                             .gap(px(16.))
-                            .text_size(px(11.))
+                            .text_size(px(crate::ui::theme::ft(11.)))
                             .text_color(colors::text_muted())
                             .child("↑↓ Navigate")
-                            .child("↵ Open Details")
-                            .child("ESC Close"),
+                            .child("↵ Open Details"),
                     )
                     .with_animation(
                         "qs-fade-in",

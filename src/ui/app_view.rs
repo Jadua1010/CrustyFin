@@ -9,7 +9,7 @@ use gpui::{
 };
 
 use crate::backend::models::HomeSectionKind;
-use crate::ui::app_state::{ActiveModal, CrustyFinState, SettingsTab, ViewCategory};
+use crate::ui::app_state::{ActiveModal, CrustyFinState, SettingsTab, ToastAction, ViewCategory};
 use crate::ui::components::{
     catalog_live_tv::render_live_tv_catalog,
     catalog_movies::{render_custom_collection_catalog, render_movies_catalog},
@@ -17,7 +17,7 @@ use crate::ui::components::{
     catalog_shows::render_shows_catalog,
     catalog_youtube::render_youtube_catalog,
     context_menu::{render_context_menu, render_text_input_context_menu},
-    continue_watching::render_continue_watching,
+    continue_watching::{render_continue_watching, render_next_up},
     details_page::render_details_page,
     hero_banner::{render_hero_backdrop, render_hero_banner, render_hero_foreground_sized},
     inbuilt_player_view::bounds_fraction_x,
@@ -45,6 +45,10 @@ use crate::ui::theme::{
 use crate::ui::transitions;
 use crate::ui::widgets::media_card::render_poster_card_scaled;
 use crate::ui::widgets::text_input::{self, TextInput, TextInputEvent};
+
+/// Base text sizes (before font scaling) of the session-long search inputs.
+const SEARCH_INPUT_TEXT_PX: f32 = 12.0;
+const EPISODE_SEARCH_TEXT_PX: f32 = 11.5;
 
 enum MountedModal {
     StartupWizard(Entity<StartupWizardModal>),
@@ -115,17 +119,17 @@ impl CrustyFinApp {
         let youtube_search_input = cx.new(|cx| {
             TextInput::new(cx)
                 .with_placeholder("Search archive...")
-                .text_size(px(12.))
+                .text_size(px(crate::ui::theme::ft(SEARCH_INPUT_TEXT_PX)))
         });
         let music_search_input = cx.new(|cx| {
             TextInput::new(cx)
                 .with_placeholder("Search music...")
-                .text_size(px(12.))
+                .text_size(px(crate::ui::theme::ft(SEARCH_INPUT_TEXT_PX)))
         });
         let details_episode_search_input = cx.new(|cx| {
             TextInput::new(cx)
                 .with_placeholder("Find episode...")
-                .text_size(px(11.5))
+                .text_size(px(crate::ui::theme::ft(EPISODE_SEARCH_TEXT_PX)))
         });
 
         let sub_state = cx.observe(&state, |this, state_entity, cx| {
@@ -156,6 +160,13 @@ impl CrustyFinApp {
             if music_active && !this.music_poll_running {
                 this.start_music_poll_loop(cx);
             }
+            // These inputs live for the whole session, so follow font-scale changes here.
+            let search_px = px(crate::ui::theme::ft(SEARCH_INPUT_TEXT_PX));
+            let episode_px = px(crate::ui::theme::ft(EPISODE_SEARCH_TEXT_PX));
+            this.youtube_search_input.update(cx, |i, cx| i.set_text_size(search_px, cx));
+            this.music_search_input.update(cx, |i, cx| i.set_text_size(search_px, cx));
+            this.details_episode_search_input
+                .update(cx, |i, cx| i.set_text_size(episode_px, cx));
             if cur_gen != this.last_content_generation {
                 this.last_content_generation = cur_gen;
                 this.youtube_search_input.update(cx, |i, cx| i.clear(cx));
@@ -386,12 +397,9 @@ impl CrustyFinApp {
                 ActiveModal::StartupWizard => {
                     MountedModal::StartupWizard(cx.new(|cx| StartupWizardModal::new(st, cx)))
                 }
-                ActiveModal::ProfileSwitcher {
-                    initial_tab_servers,
-                    initial_server_url,
-                } => MountedModal::ProfileSwitcher(cx.new(|cx| {
-                    ProfileSwitcherModal::new(st, initial_tab_servers, initial_server_url, cx)
-                })),
+                ActiveModal::ProfileSwitcher { sign_in_to } => MountedModal::ProfileSwitcher(
+                    cx.new(|cx| ProfileSwitcherModal::new(st, sign_in_to, cx)),
+                ),
                 ActiveModal::Settings(tab) => {
                     MountedModal::Settings(cx.new(|cx| SettingsModal::new(st, tab, cx)))
                 }
@@ -404,20 +412,22 @@ impl CrustyFinApp {
                 ActiveModal::EditImages {
                     item_id,
                     item_name,
+                    origin,
                     ..
                 } => MountedModal::EditImages(
-                    cx.new(|cx| EditImagesModal::new(st, item_id, item_name, cx)),
+                    cx.new(|cx| EditImagesModal::new(st, item_id, item_name, origin, cx)),
                 ),
                 ActiveModal::EditMetadata {
                     item_id,
                     item_name,
                     item_type,
                     initial_identify,
+                    origin,
                 } => MountedModal::EditMetadata(cx.new(|cx| {
-                    EditMetadataModal::new(st, item_id, item_name, item_type, initial_identify, cx)
+                    EditMetadataModal::new(st, item_id, item_name, item_type, initial_identify, origin, cx)
                 })),
-                ActiveModal::MediaInfo(item_id) => {
-                    MountedModal::MediaInfo(cx.new(|cx| MediaInfoModal::new(st, item_id, cx)))
+                ActiveModal::MediaInfo(item_id, origin) => {
+                    MountedModal::MediaInfo(cx.new(|cx| MediaInfoModal::new(st, item_id, origin, cx)))
                 }
             }
         });
@@ -436,7 +446,7 @@ impl CrustyFinApp {
         cx: &mut Context<Self>,
     ) {
         self.state.update(cx, |s, cx| {
-            if s.active_session.is_some() {
+            if s.active_session.is_some() && s.active_modal.is_none() {
                 s.active_modal = Some(ActiveModal::QuickSearch);
                 cx.notify();
             }
@@ -460,7 +470,7 @@ impl CrustyFinApp {
         cx: &mut Context<Self>,
     ) {
         self.state.update(cx, |s, cx| {
-            if s.active_session.is_some() {
+            if s.active_session.is_some() && s.active_modal.is_none() {
                 s.active_modal = Some(ActiveModal::Settings(SettingsTab::HomeLayout));
                 cx.notify();
             }
@@ -487,10 +497,64 @@ impl CrustyFinApp {
         cx: &mut Context<Self>,
     ) {
         self.state.update(cx, |s, cx| {
-            if s.active_modal.is_none() && s.selected_media_for_details.is_some() {
-                s.close_details(cx);
+            if s.active_modal.is_none() {
+                s.navigate_back(cx);
             }
         });
+    }
+
+    fn on_go_forward(
+        &mut self,
+        _: &crate::GoForward,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.state.update(cx, |s, cx| {
+            if s.active_modal.is_none() {
+                s.navigate_forward(cx);
+            }
+        });
+    }
+
+    /// Escape and mouse Back can dismiss a text menu above a dialog, but only
+    /// the dialog's X can dismiss the dialog itself.
+    fn dismiss_active_overlay(s: &mut CrustyFinState, cx: &mut Context<CrustyFinState>) -> bool {
+        if s.text_input_menu.is_some() {
+            s.text_input_menu = None;
+            cx.notify();
+            return true;
+        }
+        if s.active_modal.is_some() {
+            return false;
+        }
+        if s.context_menu.is_some() {
+            s.context_menu = None;
+            cx.notify();
+            return true;
+        }
+        if s.details_more_menu_open {
+            s.details_more_menu_open = false;
+            cx.notify();
+            return true;
+        }
+        if s.details_season_dropdown_open {
+            s.details_season_dropdown_open = false;
+            cx.notify();
+            return true;
+        }
+        if s.open_sort_dropdown.take().is_some() {
+            cx.notify();
+            return true;
+        }
+        if let Some(mp) = s.music_player.as_mut()
+            && (mp.art_expanded || mp.queue_open)
+        {
+            mp.art_expanded = false;
+            mp.queue_open = false;
+            cx.notify();
+            return true;
+        }
+        false
     }
 
     fn on_escape(
@@ -499,7 +563,9 @@ impl CrustyFinApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(player) = self.state.read(cx).active_inbuilt_player.clone() {
+        if self.state.read(cx).active_modal.is_none()
+            && let Some(player) = self.state.read(cx).active_inbuilt_player.clone()
+        {
             player.update(cx, |v, cx| v.handle_escape(window, cx));
             return;
         }
@@ -509,64 +575,18 @@ impl CrustyFinApp {
         }
         let mut closed_something = false;
         self.state.update(cx, |s, cx| {
-            if s.text_input_menu.is_some() {
-                s.text_input_menu = None;
-                closed_something = true;
-                cx.notify();
-                return;
-            }
-            if s.context_menu.is_some() {
-                s.context_menu = None;
-                closed_something = true;
-                cx.notify();
-                return;
-            }
-            if s.details_more_menu_open {
-                s.details_more_menu_open = false;
-                closed_something = true;
-                cx.notify();
-                return;
-            }
-            if s.details_season_dropdown_open {
-                s.details_season_dropdown_open = false;
-                closed_something = true;
-                cx.notify();
-                return;
-            }
-            if let Some(m) = &s.active_modal {
-                let can_dismiss = match m {
-                    ActiveModal::StartupWizard => false,
-                    ActiveModal::ProfileSwitcher { .. } => s.active_session.is_some(),
-                    _ => true,
-                };
-                if can_dismiss {
-                    if matches!(m, ActiveModal::Settings(_)) {
-                        s.dismiss_settings_modal(cx);
-                    } else {
-                        s.active_modal = None;
-                        cx.notify();
-                    }
-                    closed_something = true;
-                    return;
-                }
-            }
-            if let Some(mp) = s.music_player.as_mut()
-                && (mp.art_expanded || mp.queue_open) {
-                    mp.art_expanded = false;
-                    mp.queue_open = false;
-                    closed_something = true;
-                    cx.notify();
-                    return;
-                }
-            if s.selected_media_for_details.is_some() {
-                s.close_details(cx);
+            if Self::dismiss_active_overlay(s, cx) {
                 closed_something = true;
                 return;
             }
-            if s.music_drill_title.is_some() {
-                s.clear_music_drill();
+            if s.active_modal.is_some() {
+                return;
+            }
+            // Escape closes a details page or music drill-down; it never hops between top-level
+            // tabs. Mouse Back, Alt+Left and Backspace walk the full history.
+            let in_subpage = s.selected_media_for_details.is_some() || s.music_drill_title.is_some();
+            if in_subpage && s.navigate_back(cx) {
                 closed_something = true;
-                cx.notify();
             }
         });
         if closed_something && self.state.read(cx).active_modal.is_none() {
@@ -618,16 +638,14 @@ impl CrustyFinApp {
                 cx.stop_propagation();
             }
             "backspace" => {
-                if show_details {
-                    self.state.update(cx, |s, cx| s.close_details(cx));
-                    cx.stop_propagation();
-                } else if self.state.read(cx).active_view_category() == ViewCategory::Music
-                    && self.state.read(cx).music_drill_title.is_some()
-                {
-                    self.state.update(cx, |s, cx| {
-                        s.clear_music_drill();
-                        cx.notify();
-                    });
+                let handled = self.state.update(cx, |s, cx| {
+                    if s.active_modal.is_none() {
+                        s.navigate_back(cx)
+                    } else {
+                        false
+                    }
+                });
+                if handled {
                     cx.stop_propagation();
                 }
             }
@@ -678,7 +696,8 @@ impl CrustyFinApp {
                         it.media_type.as_deref(),
                     ) {
                         self.state.update(cx, |s, cx| {
-                            s.active_modal = Some(ActiveModal::MediaInfo(it.id));
+                            let (origin, id) = s.admin_target(&it);
+                            s.active_modal = Some(ActiveModal::MediaInfo(id, origin));
                             cx.notify();
                         });
                         cx.stop_propagation();
@@ -775,8 +794,13 @@ impl Render for CrustyFinApp {
 
         if self.pending_modal_focus {
             self.pending_modal_focus = false;
+            // A dialog that takes focus outranks an older request to focus the page behind it;
+            // left set, that request would pull focus back out of the dialog on the next frame
+            // (the first-run wizard's address field lost its caret this way).
+            self.needs_root_focus = false;
             match &self.mounted_modal {
                 Some(MountedModal::StartupWizard(w)) => w.read(cx).focus_initial(window, cx),
+                Some(MountedModal::ProfileSwitcher(p)) => p.read(cx).focus_initial(window, cx),
                 Some(MountedModal::QuickSearch(q)) => q.read(cx).focus_input(window, cx),
                 _ => {}
             }
@@ -811,8 +835,10 @@ impl Render for CrustyFinApp {
             self.main_scroll.set_offset(point(px(0.), px(0.)));
             self.cast_scroll.set_offset(point(px(0.), px(0.)));
             transitions::cancel_horizontal_scroll("det-cast-scroll");
-            self.needs_root_focus = true;
-            self.focus_handle.focus(window);
+            if self.mounted_modal.is_none() {
+                self.needs_root_focus = true;
+                self.focus_handle.focus(window);
+            }
         }
 
         let details_ambient_source = {
@@ -881,10 +907,10 @@ impl Render for CrustyFinApp {
         }
         let state = self.state.read(cx);
         let vp = window.viewport_size();
-        let metrics = DisplayMetrics::compute(
+        let metrics = DisplayMetrics::compute_for(
             vp.width.into(),
             vp.height.into(),
-            state.home_prefs.ui_scale,
+            &state.home_prefs,
         );
         let show_details = state.selected_media_for_details.is_some();
         let active_cat = state.active_view_category();
@@ -955,7 +981,43 @@ impl Render for CrustyFinApp {
                     .on_action(cx.listener(Self::on_open_settings))
                     .on_action(cx.listener(Self::on_refresh_view))
                     .on_action(cx.listener(Self::on_go_back))
+                    .on_action(cx.listener(Self::on_go_forward))
                     .on_key_down(cx.listener(Self::handle_root_key_down))
+                    .on_mouse_down(
+                        MouseButton::Navigate(gpui::NavigationDirection::Back),
+                        cx.listener(|this, _, window, cx| {
+                            if this.state.read(cx).active_modal.is_none()
+                                && let Some(player) = this.state.read(cx).active_inbuilt_player.clone()
+                            {
+                                player.update(cx, |v, cx| v.handle_escape(window, cx));
+                                cx.stop_propagation();
+                                return;
+                            }
+                            this.state.update(cx, |s, cx| {
+                                if !Self::dismiss_active_overlay(s, cx) && s.active_modal.is_none() {
+                                    s.navigate_back(cx);
+                                }
+                            });
+                            cx.stop_propagation();
+                        }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Navigate(gpui::NavigationDirection::Forward),
+                        cx.listener(|this, _, _, cx| {
+                            if this.state.read(cx).active_inbuilt_player.is_some() {
+                                return;
+                            }
+                            this.state.update(cx, |s, cx| {
+                                if s.active_modal.is_none()
+                                    && s.context_menu.is_none()
+                                    && s.text_input_menu.is_none()
+                                {
+                                    s.navigate_forward(cx);
+                                }
+                            });
+                            cx.stop_propagation();
+                        }),
+                    )
                     .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, _, cx| {
                         if this.music_dragging_seek {
                             this.apply_music_seek_x(ev.position.x, cx);
@@ -986,6 +1048,9 @@ impl Render for CrustyFinApp {
                             }
                             if s.details_season_dropdown_open {
                                 s.details_season_dropdown_open = false;
+                                changed = true;
+                            }
+                            if s.open_sort_dropdown.take().is_some() {
                                 changed = true;
                             }
                             if let Some(mp) = s.music_player.as_mut()
@@ -1076,14 +1141,14 @@ impl Render for CrustyFinApp {
                                     .child(icon(IconName::ShieldCheck, 40., colors::amber_light()))
                                     .child(
                                         div()
-                                            .text_size(px(22.))
+                                            .text_size(px(crate::ui::theme::ft(22.)))
                                             .font_weight(gpui::FontWeight::BLACK)
                                             .text_color(colors::text_primary())
                                             .child("Session Expired or Revoked"),
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(13.))
+                                            .text_size(px(crate::ui::theme::ft(13.)))
                                             .text_color(colors::text_muted())
                                             .child("Re-authenticate your Jellyfin profile to resume browsing."),
                                     )
@@ -1098,7 +1163,7 @@ impl Render for CrustyFinApp {
                                             .flex()
                                             .items_center()
                                             .justify_center()
-                                            .text_size(px(13.))
+                                            .text_size(px(crate::ui::theme::ft(13.)))
                                             .font_weight(gpui::FontWeight::EXTRA_BOLD)
                                             .text_color(colors::on_accent())
                                             .on_hover(|hovered, window, cx| {
@@ -1112,7 +1177,7 @@ impl Render for CrustyFinApp {
                                             })
                                             .on_click(move |_, _, cx| {
                                                 st_reauth.update(cx, |s, cx| {
-                                                    s.open_profile_switcher(false, None, cx);
+                                                    s.open_profile_switcher(None, cx);
                                                 });
                                             })
                                             .child(hover_pill_layer(
@@ -1128,7 +1193,7 @@ impl Render for CrustyFinApp {
                                                 colors::hover_glow(),
                                                 0.36,
                                             ))
-                                            .child("Switch Profile / Sign In")
+                                            .child("Sign In Again")
                                     }),
                             );
                         }
@@ -1158,7 +1223,7 @@ impl Render for CrustyFinApp {
                                         ),
                                     );
                                 }
-                                let fg_h = (metrics.hero_height - metrics.s(28.0)).max(metrics.s(460.0));
+                                let fg_h = (metrics.hero_height - metrics.s(28.0)).max(metrics.s(290.0));
                                 let next_blend_tail = if !state.continue_watching.is_empty() {
                                     metrics.cw_card_h + metrics.s(104.0)
                                 } else {
@@ -1246,17 +1311,13 @@ impl Render for CrustyFinApp {
                                             )
                                             .into_any_element()
                                         }
-                                        HomeSectionKind::NextUpEpisodes => {
-                                            render_recently_added_feed(
-                                                "Next Up",
-                                                "rec-nextup",
-                                                &state.next_up_shows,
-                                                entity.clone(),
-                                                &self.rec_nextup_scroll,
-                                                &metrics,
-                                            )
-                                            .into_any_element()
-                                        }
+                                        HomeSectionKind::NextUpEpisodes => render_next_up(
+                                            state,
+                                            entity.clone(),
+                                            &self.rec_nextup_scroll,
+                                            &metrics,
+                                        )
+                                        .into_any_element(),
                                     };
                                     let top_pad = if hero_is_top && sec_idx == 0 {
                                         0.0
@@ -1433,8 +1494,12 @@ impl Render for CrustyFinApp {
             })
             // Bottom-right Toast Banner
             .when_some(toast, |root, t| {
+                let action_t = transitions::is_hover_animated("toast-action");
+                let st_action = entity.clone();
                 root.child(
                     div()
+                        .id("app-toast")
+                        .occlude()
                         .absolute()
                         .bottom(px(if has_music_bar { bar_h + 18.0 } else { 24.0 }))
                         .right(px(24.))
@@ -1453,7 +1518,7 @@ impl Render for CrustyFinApp {
                         .items_center()
                         .gap(px(9.))
                         .font_family(theme::FONT_MONO)
-                        .text_size(px(12.))
+                        .text_size(px(crate::ui::theme::ft(12.)))
                         .text_color(if t.is_error {
                             colors::red_light()
                         } else {
@@ -1473,6 +1538,46 @@ impl Render for CrustyFinApp {
                             },
                         ))
                         .child(t.message)
+                        .when_some(t.action, |el, action| {
+                            el.child(
+                                div()
+                                    .id("toast-action")
+                                    .cursor(CursorStyle::PointingHand)
+                                    .ml(px(4.))
+                                    .px(px(10.))
+                                    .py(px(3.))
+                                    .rounded(radii::pill())
+                                    .border_1()
+                                    .border_color(lerp_hsla(
+                                        colors::border_medium(),
+                                        colors::accent(),
+                                        action_t,
+                                    ))
+                                    .bg(lerp_hsla(
+                                        gpui::rgba(0x00000000).into(),
+                                        colors::pill_hover(),
+                                        action_t,
+                                    ))
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_color(colors::text_primary())
+                                    .on_hover(|hovered, window, cx| {
+                                        transitions::set_target(
+                                            "toast-action",
+                                            if *hovered { 1.0 } else { 0.0 },
+                                            150,
+                                            window,
+                                            cx,
+                                        );
+                                    })
+                                    .on_click(move |_, _, cx| {
+                                        cx.stop_propagation();
+                                        st_action.update(cx, |s, cx| match action {
+                                            ToastAction::UndoRemoval(id) => s.undo_row_removal(id, cx),
+                                        });
+                                    })
+                                    .child(action.label()),
+                            )
+                        })
                         .with_animation(
                             "toast-slide-in",
                             Animation::new(Duration::from_millis(160)).with_easing(gpui::ease_out_quint()),
@@ -1524,7 +1629,7 @@ fn render_playlists_view(
         .round();
     let pad_x = metrics.page_pad_x;
     let top_pad = metrics.nav_height + metrics.s(16.0);
-    let title_px = metrics.section_title_px + metrics.s(4.0);
+    let title_px = metrics.section_title_px + metrics.t(4.0);
     let card_title_px = metrics.card_title_px;
     let card_sub_px = metrics.card_sub_px;
     let st_ref = entity.clone();
@@ -1556,7 +1661,7 @@ fn render_playlists_view(
                         )
                         .child(
                             div()
-                                .text_size(px(metrics.s(13.)))
+                                .text_size(px(metrics.t(13.)))
                                 .font_weight(gpui::FontWeight::MEDIUM)
                                 .text_color(colors::text_muted())
                                 .child(format!("{} items", state.playlists_catalog.len())),
@@ -1638,7 +1743,7 @@ fn render_playlists_view(
                         .child(icon(IconName::Layers, 32., colors::text_subtle()))
                         .child(
                             div()
-                                .text_size(px(15.))
+                                .text_size(px(crate::ui::theme::ft(15.)))
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .text_color(colors::text_secondary())
                                 .child("No playlists found on server"),

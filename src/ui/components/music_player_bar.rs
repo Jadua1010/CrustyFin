@@ -211,7 +211,7 @@ pub fn render_music_player_bar(
                         .gap(px(2.))
                         .child(
                             div()
-                                .text_size(px(metrics.s(13.5)))
+                                .text_size(px(metrics.t(13.5)))
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .text_color(colors::text_primary())
                                 .truncate()
@@ -219,7 +219,7 @@ pub fn render_music_player_bar(
                         )
                         .child(
                             div()
-                                .text_size(px(metrics.s(11.5)))
+                                .text_size(px(metrics.t(11.5)))
                                 .text_color(colors::text_muted())
                                 .truncate()
                                 .child(ellipsis(artist_txt)),
@@ -387,7 +387,7 @@ pub fn render_music_player_bar(
                                 .w(px(metrics.s(42.0)))
                                 .text_right()
                                 .font_family(theme::FONT_MONO)
-                                .text_size(px(metrics.s(11.0)))
+                                .text_size(px(metrics.t(11.0)))
                                 .text_color(colors::text_muted())
                                 .child(format_duration_colon(pos_secs.round() as i64)),
                         )
@@ -458,7 +458,7 @@ pub fn render_music_player_bar(
                             div()
                                 .w(px(metrics.s(42.0)))
                                 .font_family(theme::FONT_MONO)
-                                .text_size(px(metrics.s(11.0)))
+                                .text_size(px(metrics.t(11.0)))
                                 .text_color(colors::text_muted())
                                 .child(format_duration_colon(dur_secs.round() as i64)),
                         ),
@@ -746,7 +746,7 @@ pub fn render_music_queue_overlay(
                 .justify_between()
                 .child(
                     div()
-                        .text_size(px(metrics.s(13.0)))
+                        .text_size(px(metrics.t(13.0)))
                         .font_weight(gpui::FontWeight::BOLD)
                         .text_color(colors::text_primary())
                         .child(format!("Queue ({})", mp.queue.len())),
@@ -820,7 +820,7 @@ pub fn render_music_queue_overlay(
                                 div()
                                     .w(px(metrics.s(20.0)))
                                     .font_family(theme::FONT_MONO)
-                                    .text_size(px(metrics.s(11.0)))
+                                    .text_size(px(metrics.t(11.0)))
                                     .text_color(if active {
                                         colors::accent()
                                     } else {
@@ -836,7 +836,7 @@ pub fn render_music_queue_overlay(
                                     .flex_col()
                                     .child(
                                         div()
-                                            .text_size(px(metrics.s(12.5)))
+                                            .text_size(px(metrics.t(12.5)))
                                             .font_weight(if active {
                                                 gpui::FontWeight::BOLD
                                             } else {
@@ -853,7 +853,7 @@ pub fn render_music_queue_overlay(
                                     .when(!artist.is_empty(), |col| {
                                         col.child(
                                             div()
-                                                .text_size(px(metrics.s(11.0)))
+                                                .text_size(px(metrics.t(11.0)))
                                                 .text_color(colors::text_muted())
                                                 .truncate()
                                                 .child(ellipsis(artist)),

@@ -63,36 +63,37 @@ pub fn validate_and_normalize_server_url(raw: &str) -> Result<String, String> {
     Ok(out)
 }
 
-/// Validates and classifies optional LAN + Remote Jellyfin URLs from dual-endpoint server forms.
+/// Validates a server form's two addresses and sorts them into `(home, away)`: either may be
+/// left empty, and they may come in either order. A lone address goes where its host says (a
+/// private IP or `.local` name is home); of two, the home-network one is tried first.
 pub fn validate_dual_endpoints(
-    raw_primary_or_local: &str,
-    raw_remote: &str,
+    raw_address: &str,
+    raw_other: &str,
 ) -> Result<(Option<String>, Option<String>), String> {
-    let p_trim = raw_primary_or_local.trim();
-    let r_trim = raw_remote.trim();
-    if p_trim.is_empty() && r_trim.is_empty() {
-        return Err("Enter at least a Local LAN or Remote HTTPS server URL".to_string());
-    }
-    let clean_primary = if p_trim.is_empty() {
-        String::new()
-    } else {
-        validate_and_normalize_server_url(p_trim)?
-    };
-    let clean_remote = if r_trim.is_empty() {
-        String::new()
-    } else {
-        validate_and_normalize_server_url(r_trim)?
-    };
-    let (local_ep, mut remote_ep) = if !clean_primary.is_empty() && !clean_remote.is_empty() {
-        (Some(clean_primary), Some(clean_remote))
-    } else if !clean_primary.is_empty() {
-        if is_probable_local_url(&clean_primary) {
-            (Some(clean_primary), None)
+    let clean = |raw: &str| {
+        let raw = raw.trim();
+        if raw.is_empty() {
+            Ok(String::new())
         } else {
-            (None, Some(clean_primary))
+            validate_and_normalize_server_url(raw)
         }
+    };
+    let (mut first, mut second) = (clean(raw_address)?, clean(raw_other)?);
+    if first.is_empty() {
+        std::mem::swap(&mut first, &mut second);
+    }
+    if first.is_empty() {
+        return Err("Enter the server's address".to_string());
+    }
+    if !second.is_empty() && !is_probable_local_url(&first) && is_probable_local_url(&second) {
+        std::mem::swap(&mut first, &mut second);
+    }
+    let (local_ep, mut remote_ep) = if !second.is_empty() {
+        (Some(first), Some(second))
+    } else if is_probable_local_url(&first) {
+        (Some(first), None)
     } else {
-        (None, Some(clean_remote))
+        (None, Some(first))
     };
     if let (Some(l), Some(r)) = (&local_ep, &remote_ep)
         && server_urls_equal(l, r) {
@@ -494,6 +495,8 @@ pub fn normalize_live_tv_channel(v: &Value, server_url: &str) -> Option<LiveTvCh
         logo_url,
         program,
         id,
+        origin_server_id: None,
+        origin_server_name: None,
     })
 }
 
@@ -981,6 +984,7 @@ pub fn normalize_jellyfin_item(item: &Value, server_url: &str) -> MediaItem {
             }
 
             media_sources.push(MediaSourceItem {
+                origin_user_id: None,
                 id: src_id,
                 name: src_name,
                 path: src_path,
@@ -989,6 +993,10 @@ pub fn normalize_jellyfin_item(item: &Value, server_url: &str) -> MediaItem {
                 bitrate: src_bitrate,
                 video_type: src_video_type,
                 media_streams: src_streams,
+                origin_server_id: None,
+                origin_server_name: None,
+                origin_item_id: None,
+                origin_item_title: None,
             });
         }
     }
@@ -1063,6 +1071,7 @@ pub fn normalize_jellyfin_item(item: &Value, server_url: &str) -> MediaItem {
     });
 
     MediaItem {
+        origin_user_id: None,
         id,
         title: name,
         series_title: series_name,
@@ -1109,7 +1118,30 @@ pub fn normalize_jellyfin_item(item: &Value, server_url: &str) -> MediaItem {
                 .collect()
         }),
         child_count: item["ChildCount"].as_i64().map(|c| c as i32),
+        origin_server_id: None,
+        origin_server_name: None,
+        provider_ids: parse_provider_ids(item),
+        merged_origins: Vec::new(),
+        last_played_date: user_data["LastPlayedDate"].as_str().map(|s| s.to_string()),
     }
+}
+
+/// An item's `ProviderIds` (`{"Tmdb": "603", "Imdb": "tt0133093"}`), without empty values.
+/// Keys keep the server's spelling; `MediaItem::provider_id` matches them case-insensitively.
+pub fn parse_provider_ids(item: &Value) -> Option<std::collections::BTreeMap<String, String>> {
+    let obj = item.get("ProviderIds")?.as_object()?;
+    let ids: std::collections::BTreeMap<String, String> = obj
+        .iter()
+        .filter_map(|(k, v)| {
+            let val = match v {
+                Value::String(s) => s.trim().to_string(),
+                Value::Number(n) => n.to_string(),
+                _ => return None,
+            };
+            (!val.is_empty()).then(|| (k.clone(), val))
+        })
+        .collect();
+    (!ids.is_empty()).then_some(ids)
 }
 
 pub fn normalize_season_item(season: &Value, server_url: &str) -> SeasonItem {
@@ -1118,7 +1150,8 @@ pub fn normalize_season_item(season: &Value, server_url: &str) -> SeasonItem {
     let name = season["Name"].as_str().unwrap_or("Season").to_string();
     let series_id = season["SeriesId"].as_str().unwrap_or_default().to_string();
     let series_name = season["SeriesName"].as_str().map(|s| s.to_string());
-    let season_number = season["IndexNumber"].as_i64().unwrap_or(1) as i32;
+    // Unknown seasons must never be merged with Season 1 or specials (0).
+    let season_number = season["IndexNumber"].as_i64().and_then(|n| i32::try_from(n).ok()).unwrap_or(-1);
     let overview = season["Overview"].as_str().map(plain_text_overview);
     let is_played = season["UserData"]["Played"].as_bool();
     let primary_image_tag = season["ImageTags"]["Primary"].as_str().map(|s| s.to_string());
@@ -1126,6 +1159,7 @@ pub fn normalize_season_item(season: &Value, server_url: &str) -> SeasonItem {
     let backdrop_url = Some(build_image_url(&clean, &series_id, "Backdrop/0", None, Some(1920), Some(85)));
 
     SeasonItem {
+        origin_user_id: None,
         id,
         name,
         series_id,
@@ -1137,6 +1171,8 @@ pub fn normalize_season_item(season: &Value, server_url: &str) -> SeasonItem {
         is_played,
         episode_count: None,
         primary_image_tag,
+        origin_server_id: None,
+        merged_origins: Vec::new(),
     }
 }
 
@@ -1346,5 +1382,26 @@ mod tests {
         // Not tags: comparisons and stray brackets survive.
         assert_eq!(plain_text_overview("x < y and 3<4 > 2"), "x < y and 3<4 > 2");
         assert_eq!(plain_text_overview("  plain text  "), "plain text");
+    }
+
+    fn eps(a: &str, b: &str) -> (Option<String>, Option<String>) {
+        validate_dual_endpoints(a, b).unwrap()
+    }
+
+    #[test]
+    fn server_addresses_sort_into_home_and_away_in_either_order() {
+        let home = normalize_server_url("http://192.168.1.20:8096");
+        let away = normalize_server_url("https://jellyfin.example.com");
+        assert_eq!(eps("http://192.168.1.20:8096", ""), (Some(home.clone()), None));
+        assert_eq!(eps("https://jellyfin.example.com", ""), (None, Some(away.clone())));
+        // Only the second box filled in.
+        assert_eq!(eps("", "http://192.168.1.20:8096"), (Some(home.clone()), None));
+        // Both, either way round.
+        let both = (Some(home.clone()), Some(away.clone()));
+        assert_eq!(eps("http://192.168.1.20:8096", "https://jellyfin.example.com"), both);
+        assert_eq!(eps("https://jellyfin.example.com", "http://192.168.1.20:8096"), both);
+        // The same address twice is one address.
+        assert_eq!(eps("http://192.168.1.20:8096", "http://192.168.1.20:8096/"), (Some(home), None));
+        assert!(validate_dual_endpoints("  ", "").is_err());
     }
 }

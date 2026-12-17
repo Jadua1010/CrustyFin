@@ -5,7 +5,86 @@ All notable changes to CrustyFin are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.1.3] - 2026-12-13
+## [Unreleased]
+
+## [0.9.1] - 2026-12-17
+
+### Added
+- **Unified Library** in **Profiles & Servers** combines libraries for the current primary profile.
+  - Choose one saved profile per server, or sign in with a password or Quick Connect. The linked account and connection status appear beside each server. Switching primary profiles loads a separate set of links.
+  - If you tried an earlier build with a shared list of servers, choose the linked profiles again. Your saved accounts remain available.
+  - Matching titles share a card with selectable **Video Versions**, including separate items on the same server. Conflicting provider IDs stay separate. Playback, subtitles, progress and editing use the selected copy and account.
+  - Libraries with the same name and type share a tab. Shows can span servers, including split seasons. Home, search, Live TV, music and playlists use the linked libraries.
+  - Each server loads independently. An offline primary server no longer blocks the others. A rejected primary sign-in requires reauthentication. Removing a profile removes its links.
+  - CrustyFin checks the Jellyfin instance before reusing a sign-in at a local or remote address. Admin actions require confirmed rights on the target server.
+- **Watched and favorite sync** in **Settings → Audio & Subtitles** have separate per-profile switches, both on by default. Turning a switch off limits those changes to the selected server. Copies on the same server still sync. Each version keeps its own resume position. CrustyFin reports partial failures.
+- **Quick Connect sign-in**: **Use Quick Connect** on a sign-in page shows a code to approve from a device already signed in, so no password is typed.
+- **Seek-bar previews** in the inbuilt player: hovering over or dragging the seek bar shows the frame at that point, above the time, when the server has generated trickplay images for the version playing (Jellyfin 10.9 or later). Times past the frames the server generated show the time only.
+- **Remove from Continue Watching / Next Up**: hover a card on either row and press **×**, or right-click a title and choose the matching option. Each removal shows an **Undo** button for a few seconds.
+  - Removing a title from **Continue Watching** clears its resume point on the server, so other Jellyfin apps also stop listing it. Playing it again starts from the beginning. Requires Jellyfin 10.9 or later.
+  - Removing a show from **Next Up** hides it on this device for the current profile, because Jellyfin can't hide shows from Next Up. The show returns when you watch another episode in any app.
+
+### Changed
+- **Profiles & Servers** replaces the profile switcher, its **Manage Servers** mode and the **Settings → Servers** tab. Open it from the server or profile name in the top bar, or from the button at the top of Settings.
+  - One page lists the profiles saved on this device (the signed-in one first), your servers and the Unified Library. Switching to a saved profile takes one click. Signing in, adding a server and editing one open as pages with a Back button.
+  - Adding a server goes straight to its sign-in page, which says whether signing in switches CrustyFin to that server or adds it to your Unified Library, with a button for the other choice.
+  - The server form asks for one address plus an optional other address, in either order; CrustyFin works out which one is the home address.
+  - **Sign out** and **Forget** ask for a second click. Adding, editing or removing a server you aren't using no longer reloads Home.
+  - Admins open the server dashboard from **Dashboard** on the server's row. The server name in the top bar now opens Profiles & Servers for everyone.
+- Episode details and Home banners now separate the show, season and episode with chevrons. Choose the show to open its overview or the season to see its episodes. Music pages link back to their lists and identifiable album artists.
+- Use the **×** button to dismiss a dialog. Clicking outside, releasing a text selection outside, pressing Escape or using mouse Back keeps the dialog open. Quick Search now has its own **×** button.
+- **Escape** closes a details page or music drill-down but no longer moves between top-level tabs. Mouse Back/Forward, `Alt+Left` / `Alt+Right` and `Backspace` still walk the full history.
+- Removed the **View Series** pill from episode details pages; the clickable show name and the **Go to Series** context-menu action remain.
+- The inbuilt player's software renderer (always used on macOS and Linux) renders at up to 1080p again and hands each frame over without copying it. The Windows GPU path still renders at up to 4K.
+- Going Back to **Live TV** refreshes the guide when it is more than a minute old.
+- External players: VLC's HTTP password now comes from the OS random number generator, VLC / MPC-HC polling uses `reqwest` (no proxy, short timeouts), and Linux MPRIS polling reuses one D-Bus connection per playback.
+
+### Fixed
+- The top bar no longer flashes **Offline** while switching profiles, and the first-run setup's address field takes typing without a click first.
+- **macOS:** music and the inbuilt player work without Homebrew, and no longer fail with "Failed loading libmpv from /Applications/IINA.app/…" when IINA is installed.
+  - The Mac app now includes libmpv (mpv 0.36 from [media-kit/libmpv-darwin-build](https://github.com/media-kit/libmpv-darwin-build), macOS 11 or later). When Homebrew's `mpv` is installed, CrustyFin uses that newer libmpv instead. **Settings → MPV Engine & Hardware** can install it.
+  - CrustyFin no longer uses IINA's libmpv, which can only load inside IINA.
+  - If a libmpv copy won't load, CrustyFin tries the next one it found. If none load, the message names the file, gives the reason and says how to reinstall it.
+  - When Homebrew is missing, the libmpv installer links to brew.sh instead of failing with a generic error.
+- **Windows:** the zip release includes libmpv, so music and the inbuilt player work on first launch instead of asking you to install the engine. A copy installed from **Settings → MPV Engine & Hardware** still takes priority.
+- **Linux:** CrustyFin finds the libmpv that Fedora and openSUSE install in `/usr/lib64`. **Settings → MPV Engine & Hardware** shows how to install libmpv with your package manager. It no longer shows "No compatible official MPV archive found", which appeared even when libmpv was installed.
+- The inbuilt player and Picture-in-Picture no longer redraw 20 times a second while paused, buffering or opening a stream.
+- The archive, music and episode search boxes follow **Font Size Scaling** immediately instead of after a restart.
+
+### Removed
+- Unused custom-player branches for `.app` bundles and bare command names (Settings only accepts executable files).
+
+## [0.9.0] - 2026-12-15
+
+### Fixed
+- **Home Next Up Thumbnail Cards**:
+  - Updated the Home **Next Up** carousel to render 16:9 landscape thumbnail cards matching **Continue Watching** (preferring episode/backdrop landscape artwork over series poster crops and displaying `Series • SxxExx` metadata).
+  - Suppressed progress bar and remaining-time overlays on unstarted cards with `0` playback position.
+
+## [0.8.0] - 2026-12-15
+
+### Added
+- **External Player Progress & Completion Sync**:
+  - **VLC** (Windows, macOS, Linux): Launches via `--extraintf=http` with an ephemeral loopback port (`127.0.0.1`) and per-launch HTTP Basic Auth password, handles VLC's `stopped` state after playback without overwriting saved progress to `0`, and detects near-end completion.
+  - **IINA** (macOS) & **Celluloid** (Linux): Uses `iina-cli --keep-running --mpv-input-ipc-server` and `--mpv-input-ipc-server` (with Linux MPRIS2 fallback).
+  - **SMPlayer / Linux MPRIS2**: Monitors `org.mpris.MediaPlayer2.Player` over session D-Bus (`zbus`) matched by child PID.
+  - **MPC-HC** & **PotPlayer** (Windows): Polls MPC-HC `/variables.html` (detecting `EnableWebServer` / `WebServerPort` from portable `.ini` or registry) and PotPlayer windows via `WM_USER` `SendMessageTimeoutW`.
+  - Routes custom external player binaries by executable name with `ApiKey` query preservation for non-mpv players.
+- **Independent Height & Typography Controls** (**Settings → Homepage Layout**):
+  - Added two independent height sliders (**Home hero height** and **Details backdrop height**, `45%–100%`) with live preview, reset buttons, and responsive compact scrim/foreground spacing.
+  - Added **FONT SIZE SCALING** (`Default 100%`, `Medium 112%`, `Large 125%`, `Extra Large 140%`) scaling typography across views, details, player HUD, and modals without enlarging card grids, navigation height, or layout padding.
+- **Navigation & Sort Improvements**:
+  - Unified Back/Forward history stack supporting **mouse Back/Forward side buttons**, `Alt+Left` / `Alt+Right`, `Backspace`, TopNav Back, player close/PiP expand on Back, and multi-hop drilldowns (`Episode → Series`).
+  - Added explicit **View Series** pill on episode details pages, resting link underline/chevron on series headers, and a **Go to Series** context-menu action on episodes.
+  - Replaced click-to-cycle catalog sort buttons on Movies, Shows, and Custom collections with dropdown menus displaying all sort modes.
+
+### Fixed
+- **Inbuilt Player Sharpness & Frame Pacing**:
+  - Lifted render target clamp from `1920x1080` to `3840x2160` (4K), enabled high-quality `vo=libmpv` scalers (`spline36` / `mitchell`, `dither-depth=auto`, `rgba16f` D3D11 intermediate FBO, SW `lanczos`), removed `BLOCK_FOR_TARGET_TIME` readback stalls and per-frame buffer zero-fills, switched active video redraws to VSync-locked `window.request_animation_frame()`, gated stream stat polling on Info (`I`) panel visibility, and snapped contain bounds to 1:1 physical device pixels across DPI scales.
+- **Picture-in-Picture Bottom-Right Placement**:
+  - Captures the main window's active display and places PiP cleanly at the bottom-right work area across monitors, DPI scales, Windows DWM invisible borders (`rcWork` + `DWMWA_EXTENDED_FRAME_BOUNDS`), macOS `visibleFrame` + floating level, and Linux (`WindowKind::Normal` to avoid WM dialog centering).
+
+## [0.7.0] - 2026-12-13
 
 ### Added
 - **Live TV Support**:
@@ -40,7 +119,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Embedded Track Numbering with External Subtitles**: Excluded external tracks when calculating embedded `mpv` audio and subtitle track IDs so external subtitles listed first by Jellyfin no longer shift embedded track selection.
 - **Untagged Subtitle Selection in "Always On" Mode**: When subtitle mode is set to **Always On** and no track matches the preferred language, falls back to selecting a non-forced subtitle without a language tag.
 
-## [1.1.2] - 2026-12-09
+## [0.6.0] - 2026-12-09
 
 ### Security
 - Self-updater fails closed without a `SHA256SUMS.txt` entry, restricts downloads to trusted HTTPS GitHub release hosts, and caps download size.
@@ -52,24 +131,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Paginated library queries instead of hard-capping results, added a panic hook, poison-tolerant SQLite access with in-memory cache fallback, connectivity monitoring with an offline badge, and automatic reload of failed images/pages once reconnected.
 - Added ellipsis truncation, plain-text rendering of HTML/BBCode overviews, readable error messages, hidden admin-only actions for non-admin users, two-click sign-out, opaque music queue, stable Settings height, and caret placement fixes.
 
-## [1.1.0] - 2026-12-06
+## [0.5.0] - 2026-12-06
 
 ### Added
 - Theming engine with **System**, **Light**, and **Dark** modes, six built-in presets, custom hex theme editor, contrast/glass sliders, selectable interface fonts, and ambient backdrop color inheritance.
 - Inbuilt music mini-player and updated brand logo assets.
 
-## [1.0.0] - 2026-12-04
+## [0.4.0] - 2026-12-04
 
 ### Added
 - Security hardening, dynamic hardware decoding (`hwdec`), public GitHub release updater, and cross-platform CI builds (Windows, macOS arm64/x64, Linux).
 
-## [0.9.0] - 2026-12-01
+## [0.3.0] - 2026-12-01
 
 ### Added
 - Inbuilt `libmpv` player, redesigned series layout, Picture-in-Picture mode, and UI polish.
 
-[1.1.3]: https://github.com/denindavis01/CrustyFin/compare/v1.1.2...v1.1.3
-[1.1.2]: https://github.com/denindavis01/CrustyFin/compare/v1.1.0...v1.1.2
-[1.1.0]: https://github.com/denindavis01/CrustyFin/compare/v1.0.0...v1.1.0
-[1.0.0]: https://github.com/denindavis01/CrustyFin/compare/v0.9.0...v1.0.0
-[0.9.0]: https://github.com/denindavis01/CrustyFin/compare/v0.2.1...v0.9.0
+[Unreleased]: https://github.com/denindavis01/CrustyFin/compare/v0.9.1...HEAD
+[0.9.1]: https://github.com/denindavis01/CrustyFin/compare/v0.9.0...v0.9.1
+[0.9.0]: https://github.com/denindavis01/CrustyFin/compare/v0.8.0...v0.9.0
+[0.8.0]: https://github.com/denindavis01/CrustyFin/compare/v0.7.0...v0.8.0
+[0.7.0]: https://github.com/denindavis01/CrustyFin/compare/v0.6.0...v0.7.0
+[0.6.0]: https://github.com/denindavis01/CrustyFin/compare/v0.5.0...v0.6.0
+[0.5.0]: https://github.com/denindavis01/CrustyFin/compare/v0.4.0...v0.5.0
+[0.4.0]: https://github.com/denindavis01/CrustyFin/compare/v0.3.0...v0.4.0
+[0.3.0]: https://github.com/denindavis01/CrustyFin/compare/v0.2.1...v0.3.0

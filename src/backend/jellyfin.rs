@@ -31,6 +31,37 @@ pub struct JellyfinAuthResponse {
     pub user: JellyfinUser,
 }
 
+impl JellyfinAuthResponse {
+    pub fn bind_server(&mut self, instance: &str) -> Result<()> {
+        anyhow::ensure!(
+            !instance.trim().is_empty()
+                && self
+                    .server_id
+                    .as_deref()
+                    .is_none_or(|id| id.eq_ignore_ascii_case(instance)),
+            "Sign-in returned a different server identity"
+        );
+        anyhow::ensure!(
+            !self.user.id.trim().is_empty() && !self.access_token.trim().is_empty(),
+            "Sign-in returned an incomplete session"
+        );
+        self.server_id = Some(instance.to_string());
+        Ok(())
+    }
+}
+
+/// A Quick Connect sign-in in progress: `code` is shown to the user to approve on a device that
+/// is already signed in; `secret` is polled and then exchanged for a session.
+#[derive(Debug, Clone, Deserialize)]
+pub struct QuickConnectState {
+    #[serde(rename = "Secret")]
+    pub secret: String,
+    #[serde(rename = "Code")]
+    pub code: String,
+    #[serde(rename = "Authenticated", default)]
+    pub authenticated: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JellyfinUser {
     #[serde(rename = "Id")]
@@ -577,9 +608,8 @@ fn describe_net_error(err: &anyhow::Error) -> String {
 }
 
 /// Message to show in the UI for `err`: the outermost (our own) message plus a short network
-/// reason, never serde/reqwest internals or request URLs. The full chain is logged instead.
+/// reason, never serde/reqwest internals or request URLs. Log the sanitized message only.
 pub fn user_facing_error(err: &anyhow::Error) -> String {
-    log::warn!("{:#}", err);
     let net = err.chain().find_map(|e| e.downcast_ref::<reqwest::Error>());
     let top_is_net = err
         .chain()
@@ -593,6 +623,7 @@ pub fn user_facing_error(err: &anyhow::Error) -> String {
         Some(_) if !top.contains("unexpected response") => format!("{} ({})", top, describe_net_error(err)),
         _ => top,
     };
+    log::warn!("{msg}");
     if msg.chars().count() > 200 {
         format!("{}…", msg.chars().take(200).collect::<String>())
     } else {
@@ -675,7 +706,8 @@ impl JellyfinService {
             env!("CARGO_PKG_VERSION"),
             token_part
         );
-        if let Ok(val) = HeaderValue::from_str(&auth_str) {
+        if let Ok(mut val) = HeaderValue::from_str(&auth_str) {
+            val.set_sensitive(token.is_some());
             headers.insert("Authorization", val.clone());
             headers.insert("X-Emby-Authorization", val);
         }
@@ -710,69 +742,53 @@ impl JellyfinService {
         Ok((res, ms))
     }
 
-    /// Resolve the best reachable endpoint for a server: always tries the Local LAN URL
-    /// first with a snappy 1.4s timeout, then falls back cleanly to the Remote HTTPS URL.
-    pub async fn resolve_best_endpoint(
+    /// Check the public instance ID before reusing a sign-in at either address. An address
+    /// that answers with a different identity is skipped, just like an unreachable address.
+    pub async fn resolve_verified_endpoint(
         &self,
-        local_url: Option<&str>,
-        remote_url: Option<&str>,
+        local: Option<&str>,
+        remote: Option<&str>,
+        expected: Option<&str>,
     ) -> Result<ResolvedServerEndpoint> {
-        let local = local_url
-            .map(normalize_server_url)
-            .filter(|u| !u.is_empty());
-        let remote = remote_url
-            .map(normalize_server_url)
-            .filter(|u| !u.is_empty());
-
-        let mut errors = Vec::new();
-        if let Some(ref l) = local {
-            match self
-                .ping_server_with_timeout(l, Duration::from_millis(1400))
-                .await
+        let mut mismatch = false;
+        let mut last_error = None;
+        for (lan, url) in [(true, local), (false, remote)] {
+            let Some(url) = url.filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let timeout = if lan {
+                Duration::from_millis(1400)
+            } else {
+                Duration::from_secs(8)
+            };
+            if !lan && local.is_some_and(|l| crate::backend::normalizer::server_urls_equal(l, url))
             {
+                continue;
+            }
+            match self.ping_server_with_timeout(url, timeout).await {
                 Ok((info, ping_ms)) => {
+                    if info.id.trim().is_empty()
+                        || expected.is_some_and(|id| !info.id.eq_ignore_ascii_case(id))
+                    {
+                        mismatch = true;
+                        continue;
+                    }
                     return Ok(ResolvedServerEndpoint {
-                        url: l.clone(),
+                        url: normalize_server_url(url),
                         info,
                         ping_ms,
-                        is_local: true,
+                        is_local: lan || crate::backend::normalizer::is_probable_local_url(url),
                     });
                 }
-                Err(e) => {
-                    log::warn!("Local endpoint {} unreachable: {:#}", l, e);
-                    errors.push(format!("local {} ({})", l, describe_net_error(&e)));
-                }
+                Err(e) => last_error = Some(e),
             }
         }
-        if let Some(ref r) = remote {
-            let skip_dup = local
-                .as_deref()
-                .map(|l| crate::backend::normalizer::server_urls_equal(l, r))
-                .unwrap_or(false);
-            if !skip_dup {
-                match self
-                    .ping_server_with_timeout(r, Duration::from_secs(8))
-                    .await
-                {
-                    Ok((info, ping_ms)) => {
-                        return Ok(ResolvedServerEndpoint {
-                            url: r.clone(),
-                            info,
-                            ping_ms,
-                            is_local: crate::backend::normalizer::is_probable_local_url(r),
-                        });
-                    }
-                    Err(e) => {
-                        log::warn!("Remote endpoint {} unreachable: {:#}", r, e);
-                        errors.push(format!("remote {} ({})", r, describe_net_error(&e)));
-                    }
-                }
-            }
+        if mismatch {
+            anyhow::bail!(
+                "Jellyfin server identity changed. Check its addresses and sign in again."
+            );
         }
-        if errors.is_empty() {
-            anyhow::bail!("No Local or Remote URL configured for server.");
-        }
-        anyhow::bail!("Can't reach the server: {}.", errors.join("; "));
+        Err(last_error.unwrap_or_else(|| anyhow::anyhow!("No server address configured")))
     }
 
     /// Ping Jellyfin public info to verify server is reachable
@@ -908,12 +924,93 @@ impl JellyfinService {
             anyhow::bail!("Invalid username or password.");
         } else if !resp.status().is_success() {
             let status = resp.status();
-            let err_text = resp.text().await.unwrap_or_default();
-            anyhow::bail!("Jellyfin server error ({}): {}", status, err_text);
+            anyhow::bail!("Jellyfin sign-in failed (HTTP {})", status);
         }
 
         let res: JellyfinAuthResponse = resp.json().await?;
         Ok(res)
+    }
+
+    /// Start a Quick Connect sign-in. The server ties it to this device's id, so the same
+    /// headers must be sent when polling and signing in.
+    pub async fn quick_connect_initiate(&self, server_url: &str) -> Result<QuickConnectState> {
+        let url = format!("{}/QuickConnect/Initiate", server_url.trim_end_matches('/'));
+        // Jellyfin 10.9+ takes POST; 10.8 took GET.
+        let mut resp = self
+            .client
+            .post(&url)
+            .headers(Self::auth_headers(server_url, None))
+            .send_tracked()
+            .await?;
+        if matches!(
+            resp.status(),
+            reqwest::StatusCode::METHOD_NOT_ALLOWED | reqwest::StatusCode::NOT_FOUND
+        ) {
+            resp = self
+                .client
+                .get(&url)
+                .headers(Self::auth_headers(server_url, None))
+                .send_tracked()
+                .await?;
+        }
+        if matches!(
+            resp.status(),
+            reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN
+        ) {
+            anyhow::bail!("Quick Connect is turned off on this server.");
+        }
+        Self::send_json(resp, "Start Quick Connect").await
+    }
+
+    /// Whether the Quick Connect code behind `secret` has been approved yet.
+    pub async fn quick_connect_status(
+        &self,
+        server_url: &str,
+        secret: &str,
+    ) -> Result<QuickConnectState> {
+        let url = format!("{}/QuickConnect/Connect", server_url.trim_end_matches('/'));
+        let resp = self
+            .client
+            .get(&url)
+            .query(&[("secret", secret)])
+            .headers(Self::auth_headers(server_url, None))
+            .send_tracked()
+            .await
+            .map_err(reqwest::Error::without_url)?;
+        if resp.status() == reqwest::StatusCode::NOT_FOUND {
+            anyhow::bail!("The Quick Connect code expired. Start again for a new one.");
+        }
+        // Never include the polling URL, a response body, or the secret in diagnostics.
+        if !resp.status().is_success() {
+            anyhow::bail!("Quick Connect failed (HTTP {})", resp.status());
+        }
+        Ok(resp.json().await.map_err(reqwest::Error::without_url)?)
+    }
+
+    /// Exchange an approved Quick Connect secret for a session.
+    pub async fn authenticate_with_quick_connect(
+        &self,
+        server_url: &str,
+        secret: &str,
+    ) -> Result<JellyfinAuthResponse> {
+        let url = format!(
+            "{}/Users/AuthenticateWithQuickConnect",
+            server_url.trim_end_matches('/')
+        );
+        let resp = self
+            .client
+            .post(&url)
+            .headers(Self::auth_headers(server_url, None))
+            .json(&serde_json::json!({ "Secret": secret }))
+            .send_tracked()
+            .await?;
+        if resp.status() == reqwest::StatusCode::UNAUTHORIZED {
+            anyhow::bail!("Quick Connect wasn't approved. Start again for a new code.");
+        }
+        if !resp.status().is_success() {
+            anyhow::bail!("Quick Connect sign-in failed (HTTP {})", resp.status());
+        }
+        Ok(resp.json().await?)
     }
 
     /// Fetch all enabled libraries (Views) for this user
@@ -946,7 +1043,7 @@ impl JellyfinService {
         token: &str,
     ) -> Result<Vec<JellyfinItem>> {
         let url = format!(
-            "{}/Users/{}/Items/Resume?Limit=12&MediaTypes=Video&Fields=Overview,Genres,PrimaryImageAspectRatio,MediaStreams,MediaSources,ProductionLocations,OriginalTitle,CommunityRating,OfficialRating,ParentThumbItemId,ParentThumbImageTag,SeriesThumbImageTag,BackdropImageTags,ParentBackdropItemId,ParentBackdropImageTags,ParentLogoItemId,ParentLogoImageTag,ImageTags",
+            "{}/Users/{}/Items/Resume?Limit=12&MediaTypes=Video&Fields=Overview,Genres,PrimaryImageAspectRatio,MediaStreams,MediaSources,ProductionLocations,OriginalTitle,CommunityRating,OfficialRating,ParentThumbItemId,ParentThumbImageTag,SeriesThumbImageTag,BackdropImageTags,ParentBackdropItemId,ParentBackdropImageTags,ParentLogoItemId,ParentLogoImageTag,ImageTags,ProviderIds",
             server_url.trim_end_matches('/'),
             crate::backend::normalizer::encode_path_segment(user_id)
         );
@@ -968,7 +1065,7 @@ impl JellyfinService {
         token: &str,
     ) -> Result<Vec<JellyfinItem>> {
         let url = format!(
-            "{}/Shows/NextUp?userId={}&Limit=12&Fields=Overview,Genres,PrimaryImageAspectRatio,MediaStreams,MediaSources,ProductionLocations,OriginalTitle,CommunityRating,OfficialRating,ParentThumbItemId,ParentThumbImageTag,SeriesThumbImageTag,BackdropImageTags,ParentBackdropItemId,ParentBackdropImageTags,ParentLogoItemId,ParentLogoImageTag,ImageTags",
+            "{}/Shows/NextUp?userId={}&Limit=12&Fields=Overview,Genres,PrimaryImageAspectRatio,MediaStreams,MediaSources,ProductionLocations,OriginalTitle,CommunityRating,OfficialRating,ParentThumbItemId,ParentThumbImageTag,SeriesThumbImageTag,BackdropImageTags,ParentBackdropItemId,ParentBackdropImageTags,ParentLogoItemId,ParentLogoImageTag,ImageTags,ProviderIds",
             server_url.trim_end_matches('/'),
             urlencoding::encode(user_id)
         );
@@ -997,7 +1094,7 @@ impl JellyfinService {
         let mut query_params = vec![
             ("Recursive", "true".to_string()),
             ("Limit", limit.unwrap_or(500).to_string()),
-            ("Fields", "Overview,Genres,MediaStreams,MediaSources,ProductionLocations,OriginalTitle,CommunityRating,OfficialRating,PrimaryImageAspectRatio,UserData,AlbumArtist,DateCreated,BackdropImageTags,ParentBackdropItemId,ParentBackdropImageTags,ParentLogoItemId,ParentLogoImageTag,ParentThumbItemId,ParentThumbImageTag,SeriesThumbImageTag,ImageTags".to_string()),
+            ("Fields", "Overview,Genres,MediaStreams,MediaSources,ProductionLocations,OriginalTitle,CommunityRating,OfficialRating,PrimaryImageAspectRatio,UserData,AlbumArtist,DateCreated,BackdropImageTags,ParentBackdropItemId,ParentBackdropImageTags,ParentLogoItemId,ParentLogoImageTag,ParentThumbItemId,ParentThumbImageTag,SeriesThumbImageTag,ImageTags,ProviderIds".to_string()),
         ];
 
         if let Some(pid) = parent_id {
@@ -1098,7 +1195,7 @@ impl JellyfinService {
         token: &str,
     ) -> Result<Vec<JellyfinItem>> {
         let url = format!(
-            "{}/Shows/{}/Episodes?userId={}&Fields=Overview,Genres,MediaStreams,MediaSources,ProductionLocations,OriginalTitle,CommunityRating,OfficialRating,PrimaryImageAspectRatio,UserData,DateCreated,PremiereDate,BackdropImageTags,ParentBackdropItemId,ParentBackdropImageTags,ParentLogoItemId,ParentLogoImageTag,ParentThumbItemId,ParentThumbImageTag,SeriesThumbImageTag,ImageTags",
+            "{}/Shows/{}/Episodes?userId={}&Fields=Overview,Genres,MediaStreams,MediaSources,ProductionLocations,OriginalTitle,CommunityRating,OfficialRating,PrimaryImageAspectRatio,UserData,DateCreated,PremiereDate,BackdropImageTags,ParentBackdropItemId,ParentBackdropImageTags,ParentLogoItemId,ParentLogoImageTag,ParentThumbItemId,ParentThumbImageTag,SeriesThumbImageTag,ImageTags,ProviderIds",
             server_url.trim_end_matches('/'),
             crate::backend::normalizer::encode_path_segment(series_id),
             urlencoding::encode(user_id)
@@ -1124,7 +1221,7 @@ impl JellyfinService {
     ) -> Result<Vec<serde_json::Value>> {
         let lim = limit.unwrap_or(10);
         let url = format!(
-            "{}/Shows/{}/Episodes?userId={}&Limit={}&Fields=Overview,Genres,MediaStreams,MediaSources,ProductionLocations,OriginalTitle,CommunityRating,OfficialRating,PrimaryImageAspectRatio,UserData,BackdropImageTags,ParentBackdropItemId,ParentBackdropImageTags,ParentLogoItemId,ParentLogoImageTag,ParentThumbItemId,ParentThumbImageTag,SeriesThumbImageTag,ImageTags",
+            "{}/Shows/{}/Episodes?userId={}&Limit={}&Fields=Overview,Genres,MediaStreams,MediaSources,ProductionLocations,OriginalTitle,CommunityRating,OfficialRating,PrimaryImageAspectRatio,UserData,BackdropImageTags,ParentBackdropItemId,ParentBackdropImageTags,ParentLogoItemId,ParentLogoImageTag,ParentThumbItemId,ParentThumbImageTag,SeriesThumbImageTag,ImageTags,ProviderIds",
             server_url.trim_end_matches('/'),
             crate::backend::normalizer::encode_path_segment(series_id),
             urlencoding::encode(user_id),
@@ -1190,6 +1287,43 @@ impl JellyfinService {
             .await?;
         if !resp.status().is_success() {
             anyhow::bail!("Failed to mark item unplayed: HTTP {}", resp.status());
+        }
+        Ok(())
+    }
+
+    /// Set where an item resumes for this user; 0 takes it off Continue Watching. Only the
+    /// position is sent, so the watched state, play count and favorite stay as they are.
+    /// Jellyfin 10.9 added this endpoint.
+    pub async fn set_resume_position(
+        &self,
+        server_url: &str,
+        user_id: &str,
+        item_id: &str,
+        position_ticks: i64,
+        token: &str,
+    ) -> Result<()> {
+        let url = format!(
+            "{}/UserItems/{}/UserData?userId={}",
+            normalize_server_url(server_url),
+            crate::backend::normalizer::encode_path_segment(item_id),
+            urlencoding::encode(user_id)
+        );
+        let resp = self
+            .client
+            .post(&url)
+            .timeout(Duration::from_secs(60))
+            .headers(Self::auth_headers(server_url, Some(token)))
+            .json(&serde_json::json!({ "PlaybackPositionTicks": position_ticks.max(0) }))
+            .send_tracked()
+            .await?;
+        let status = resp.status();
+        if status == reqwest::StatusCode::NOT_FOUND {
+            anyhow::bail!(
+                "the server can't change resume points (it needs Jellyfin 10.9 or later)"
+            );
+        }
+        if !status.is_success() {
+            anyhow::bail!("HTTP {status}");
         }
         Ok(())
     }
@@ -1297,7 +1431,7 @@ impl JellyfinService {
         token: &str,
     ) -> Result<serde_json::Value> {
         let url = format!(
-            "{}/Users/{}/Items/{}?Fields=Overview,Genres,MediaStreams,MediaSources,ProductionLocations,OriginalTitle,CommunityRating,OfficialRating,PrimaryImageAspectRatio,UserData,AlbumArtist,DateCreated,PremiereDate,People,Studios,Taglines,Chapters,BackdropImageTags,ParentBackdropItemId,ParentBackdropImageTags,ParentLogoItemId,ParentLogoImageTag,ParentThumbItemId,ParentThumbImageTag,SeriesThumbImageTag,ImageTags",
+            "{}/Users/{}/Items/{}?Fields=Overview,Genres,MediaStreams,MediaSources,ProductionLocations,OriginalTitle,CommunityRating,OfficialRating,PrimaryImageAspectRatio,UserData,AlbumArtist,DateCreated,PremiereDate,People,Studios,Taglines,Chapters,BackdropImageTags,ParentBackdropItemId,ParentBackdropImageTags,ParentLogoItemId,ParentLogoImageTag,ParentThumbItemId,ParentThumbImageTag,SeriesThumbImageTag,ImageTags,ProviderIds",
             server_url.trim_end_matches('/'),
             user_id,
             item_id
@@ -1353,7 +1487,7 @@ impl JellyfinService {
         token: &str,
     ) -> Result<Vec<serde_json::Value>> {
         let url = format!(
-            "{}/Shows/{}/Episodes?seasonId={}&userId={}&Fields=Overview,Genres,MediaStreams,MediaSources,ProductionLocations,OriginalTitle,CommunityRating,OfficialRating,PrimaryImageAspectRatio,UserData,DateCreated,PremiereDate,BackdropImageTags,ParentBackdropItemId,ParentBackdropImageTags,ParentLogoItemId,ParentLogoImageTag,ParentThumbItemId,ParentThumbImageTag,SeriesThumbImageTag,ImageTags",
+            "{}/Shows/{}/Episodes?seasonId={}&userId={}&Fields=Overview,Genres,MediaStreams,MediaSources,ProductionLocations,OriginalTitle,CommunityRating,OfficialRating,PrimaryImageAspectRatio,UserData,DateCreated,PremiereDate,BackdropImageTags,ParentBackdropItemId,ParentBackdropImageTags,ParentLogoItemId,ParentLogoImageTag,ParentThumbItemId,ParentThumbImageTag,SeriesThumbImageTag,ImageTags,ProviderIds",
             server_url.trim_end_matches('/'),
             series_id,
             season_id,
@@ -1920,7 +2054,7 @@ impl JellyfinService {
         Ok(())
     }
 
-    const RICH_FIELDS: &'static str = "Overview,Genres,MediaStreams,MediaSources,ProductionLocations,OriginalTitle,CommunityRating,OfficialRating,PrimaryImageAspectRatio,UserData,Album,AlbumId,Artists,AlbumArtist,ChildCount,DateCreated,BackdropImageTags,ParentBackdropItemId,ParentBackdropImageTags,ParentLogoItemId,ParentLogoImageTag,ParentThumbItemId,ParentThumbImageTag,SeriesThumbImageTag,ImageTags";
+    const RICH_FIELDS: &'static str = "Overview,Genres,MediaStreams,MediaSources,ProductionLocations,OriginalTitle,CommunityRating,OfficialRating,PrimaryImageAspectRatio,UserData,Album,AlbumId,Artists,AlbumArtist,ChildCount,DateCreated,BackdropImageTags,ParentBackdropItemId,ParentBackdropImageTags,ParentLogoItemId,ParentLogoImageTag,ParentThumbItemId,ParentThumbImageTag,SeriesThumbImageTag,ImageTags,ProviderIds";
 
     /// Normalized Continue Watching / Resume items
     pub async fn fetch_continue_watching(
@@ -1954,18 +2088,20 @@ impl JellyfinService {
         Ok(items)
     }
 
-    /// Normalized Next Up episodes
+    /// Normalized Next Up episodes, `limit` at most.
     pub async fn fetch_next_up(
         &self,
         server_url: &str,
         user_id: &str,
         token: &str,
+        limit: usize,
     ) -> Result<Vec<MediaItem>> {
         let clean = normalize_server_url(server_url);
         let url = format!(
-            "{}/Shows/NextUp?userId={}&Limit=16&Fields={}",
+            "{}/Shows/NextUp?userId={}&Limit={}&Fields={}",
             clean,
             urlencoding::encode(user_id),
+            limit,
             Self::RICH_FIELDS
         );
         let resp = self
@@ -2446,64 +2582,34 @@ impl JellyfinService {
         token: &str,
         artist_id: &str,
         artist_name: &str,
+        library: &str,
     ) -> Result<Vec<MediaItem>> {
-        let mut tracks = self
-            .query_user_items(
-                server_url,
-                user_id,
-                token,
-                &[("ArtistIds", artist_id), ("IncludeItemTypes", "Audio")],
-                500,
-            )
-            .await
-            .unwrap_or_default();
-
-        if tracks.is_empty() {
-            tracks = self
-                .query_user_items(
-                    server_url,
-                    user_id,
-                    token,
-                    &[("AlbumArtistIds", artist_id), ("IncludeItemTypes", "Audio")],
-                    500,
-                )
-                .await
-                .unwrap_or_default();
-        }
-
-        if tracks.is_empty() {
-            tracks = self
-                .query_user_items(
-                    server_url,
-                    user_id,
-                    token,
-                    &[("ParentId", artist_id), ("IncludeItemTypes", "Audio")],
-                    500,
-                )
-                .await
-                .unwrap_or_default();
-        }
-
-        if tracks.is_empty() && !artist_name.trim().is_empty()
-            && let Ok(candidates) = self
-                .query_user_items(
-                    server_url,
-                    user_id,
-                    token,
-                    &[
-                        ("SearchTerm", artist_name.trim()),
-                        ("IncludeItemTypes", "Audio"),
-                    ],
-                    300,
-                )
-                .await
-            {
-                tracks = candidates
-                    .into_iter()
-                    .filter(|t| track_matches_artist(t, artist_name))
-                    .collect();
+        let mut tracks = Vec::new();
+        for field in ["ArtistIds", "AlbumArtistIds", "SearchTerm"] {
+            if field == "SearchTerm" && artist_name.trim().is_empty() {
+                continue;
             }
-
+            let value = if field == "SearchTerm" {
+                artist_name.trim()
+            } else {
+                artist_id
+            };
+            let query = [
+                (field, value),
+                ("IncludeItemTypes", "Audio"),
+                ("ParentId", library),
+            ];
+            tracks = self
+                .query_user_items(server_url, user_id, token, &query, 500)
+                .await
+                .unwrap_or_default();
+            if field == "SearchTerm" {
+                tracks.retain(|t| track_matches_artist(t, artist_name));
+            }
+            if !tracks.is_empty() {
+                break;
+            }
+        }
         Ok(tracks)
     }
 
@@ -2564,6 +2670,9 @@ impl JellyfinService {
                     poster_url,
                     backdrop_url,
                     albums_count: v["AlbumCount"].as_u64().map(|n| n as u32),
+                    origin_server_id: None,
+                    origin_server_name: None,
+                    merged_origins: Vec::new(),
                 }
             })
             .collect();
@@ -2736,6 +2845,88 @@ impl JellyfinService {
         }
         let data: serde_json::Value = Self::send_json(resp, "Loading media segments").await?;
         Ok(super::models::parse_media_segments(&data))
+    }
+
+    /// The trickplay frames generated for `source_id` (the version being played) of `item_id`,
+    /// at the resolution closest to `target_width`. `None` when the server made none for it,
+    /// including servers older than Jellyfin 10.9, which ignore the field.
+    pub async fn fetch_trickplay_info(
+        &self,
+        server_url: &str,
+        user_id: &str,
+        item_id: &str,
+        source_id: Option<&str>,
+        target_width: u32,
+        token: &str,
+    ) -> Result<Option<super::models::TrickplayInfo>> {
+        let clean = normalize_server_url(server_url);
+        let url = format!(
+            "{}/Items?ids={}&userId={}&Fields=Trickplay&enableImages=false&enableUserData=false",
+            clean,
+            urlencoding::encode(item_id),
+            urlencoding::encode(user_id)
+        );
+        let resp = self
+            .client
+            .get(&url)
+            .headers(Self::auth_headers(&clean, Some(token)))
+            .send_tracked()
+            .await?;
+        let data: serde_json::Value = Self::send_json(resp, "Loading trickplay info").await?;
+        let item = data["Items"]
+            .as_array()
+            .and_then(|items| items.iter().find(|it| it["Id"].as_str() == Some(item_id)));
+        Ok(item.and_then(|it| super::models::parse_trickplay(it, source_id, target_width)))
+    }
+
+    /// One trickplay sheet of `item_id` at `width`: a JPEG grid of frames.
+    pub async fn fetch_trickplay_sheet(
+        &self,
+        server_url: &str,
+        item_id: &str,
+        source_id: Option<&str>,
+        width: u32,
+        index: u32,
+        token: &str,
+    ) -> Result<Vec<u8>> {
+        /// Jellyfin's 10 × 10 sheets of 320-pixel frames are about 1 MB.
+        const MAX_SHEET_BYTES: usize = 32 * 1024 * 1024;
+        let clean = normalize_server_url(server_url);
+        let mut url = format!(
+            "{}/Videos/{}/Trickplay/{}/{}.jpg",
+            clean,
+            crate::backend::normalizer::encode_path_segment(item_id),
+            width,
+            index
+        );
+        if let Some(source) = source_id {
+            url.push_str("?MediaSourceId=");
+            url.push_str(&urlencoding::encode(source));
+        }
+        let mut resp = self
+            .client
+            .get(&url)
+            .headers(Self::auth_headers(&clean, Some(token)))
+            .send_tracked()
+            .await?;
+        let status = resp.status();
+        if !status.is_success() {
+            anyhow::bail!("Loading trickplay sheet {} failed (HTTP {})", index, status);
+        }
+        let declared = resp.content_length().unwrap_or(0);
+        if declared > MAX_SHEET_BYTES as u64 {
+            anyhow::bail!("Trickplay sheet {} is too large", index);
+        }
+        // Read in chunks so the limit also holds for a body sent without a length.
+        let mut body = Vec::with_capacity(declared as usize);
+        while let Some(chunk) = resp.chunk().await? {
+            if body.len() + chunk.len() > MAX_SHEET_BYTES {
+                anyhow::bail!("Trickplay sheet {} is too large", index);
+            }
+            body.extend_from_slice(&chunk);
+        }
+        crate::http::note_server_reachable();
+        Ok(body)
     }
 
     pub async fn fetch_typed_item_images(
@@ -3289,6 +3480,235 @@ mod tests {
         (format!("http://{}", addr), handle)
     }
 
+    #[tokio::test]
+    async fn quick_connect_initiates_polls_and_signs_in_with_the_secret() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen = std::sync::Arc::new(tokio::sync::Mutex::new(Vec::<String>::new()));
+        let seen_srv = seen.clone();
+        let srv = tokio::spawn(async move {
+            let mut polls = 0;
+            for _ in 0..5 {
+                let Ok((mut sock, _)) = listener.accept().await else { break };
+                let mut buf = [0u8; 8192];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let line = req.lines().next().unwrap_or("").to_string();
+                seen_srv.lock().await.push(line.clone());
+                let (status, body) = if line.starts_with("POST /QuickConnect/Initiate") {
+                    ("200 OK", r#"{"Secret":"s3cret","Code":"123456","Authenticated":false}"#.to_string())
+                } else if line.starts_with("GET /QuickConnect/Connect?secret=s3cret") {
+                    polls += 1;
+                    let ok = if polls > 1 { "true" } else { "false" };
+                    ("200 OK", format!(r#"{{"Secret":"s3cret","Code":"123456","Authenticated":{ok}}}"#))
+                } else if line.starts_with("POST /Users/AuthenticateWithQuickConnect")
+                    && req.contains(r#""Secret":"s3cret""#)
+                {
+                    (
+                        "200 OK",
+                        r#"{"AccessToken":"tok-qc","ServerId":"srv1","User":{"Id":"u1","Name":"viewer"}}"#.to_string(),
+                    )
+                } else {
+                    ("404 Not Found", String::new())
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let base = format!("http://{addr}");
+        let jf = JellyfinService::new();
+        let started = jf.quick_connect_initiate(&base).await.expect("initiate");
+        assert_eq!(started.code, "123456");
+        assert!(!jf.quick_connect_status(&base, &started.secret).await.unwrap().authenticated);
+        assert!(jf.quick_connect_status(&base, &started.secret).await.unwrap().authenticated);
+        let auth = jf
+            .authenticate_with_quick_connect(&base, &started.secret)
+            .await
+            .expect("sign in");
+        assert_eq!(auth.access_token, "tok-qc");
+        assert_eq!(auth.user.name, "viewer");
+        assert!(jf.quick_connect_status(&base, "expired").await.is_err());
+        srv.abort();
+    }
+
+    #[tokio::test]
+    async fn clearing_a_resume_point_sends_only_the_position_to_the_items_user_data() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let mut seen = Vec::new();
+            for _ in 0..2 {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut req = Vec::new();
+                let mut buf = [0u8; 4096];
+                // Headers, then as much body as Content-Length says.
+                loop {
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    req.extend_from_slice(&buf[..n]);
+                    let text = String::from_utf8_lossy(&req).to_string();
+                    let Some((head, body)) = text.split_once("\r\n\r\n") else {
+                        if n == 0 { break } else { continue }
+                    };
+                    let len = head
+                        .lines()
+                        .find_map(|l| {
+                            l.to_ascii_lowercase()
+                                .strip_prefix("content-length:")
+                                .map(|v| v.trim().parse::<usize>().unwrap_or(0))
+                        })
+                        .unwrap_or(0);
+                    if body.len() >= len || n == 0 {
+                        break;
+                    }
+                }
+                let text = String::from_utf8_lossy(&req).to_string();
+                let line = text.lines().next().unwrap_or("").to_string();
+                let body = text
+                    .split_once("\r\n\r\n")
+                    .map(|(_, b)| b.to_string())
+                    .unwrap_or_default();
+                let status = if line.contains("/UserItems/old-server/") {
+                    "404 Not Found"
+                } else {
+                    "200 OK"
+                };
+                seen.push((line, text.contains(r#"Token="tok-a""#), body));
+                let _ = sock
+                    .write_all(format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes())
+                    .await;
+            }
+            seen
+        });
+
+        let base = format!("http://{addr}");
+        let jf = JellyfinService::new();
+        jf.set_resume_position(&base, "u 1", "movie-1", 0, "tok-a")
+            .await
+            .expect("cleared");
+        let err = jf
+            .set_resume_position(&base, "u 1", "old-server", 0, "tok-a")
+            .await
+            .expect_err("a server without the endpoint says so");
+        assert!(err.to_string().contains("10.9"), "{err}");
+
+        let seen = srv.await.unwrap();
+        assert!(
+            seen[0]
+                .0
+                .starts_with("POST /UserItems/movie-1/UserData?userId=u%201 "),
+            "{:?}",
+            seen[0].0
+        );
+        assert!(seen[0].1, "the user's own token is sent");
+        let body: serde_json::Value = serde_json::from_str(&seen[0].2).unwrap();
+        assert_eq!(body, serde_json::json!({ "PlaybackPositionTicks": 0 }));
+    }
+
+    #[tokio::test]
+    async fn trickplay_requests_use_the_played_version_the_token_and_a_size_limit() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen = std::sync::Arc::new(tokio::sync::Mutex::new(Vec::<String>::new()));
+        let seen_srv = seen.clone();
+        let srv = tokio::spawn(async move {
+            for _ in 0..4 {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = [0u8; 8192];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let line = req.lines().next().unwrap_or("").to_string();
+                seen_srv.lock().await.push(line.clone());
+                let info = |count: u32| {
+                    format!(
+                        r#"{{"320":{{"Width":320,"Height":180,"TileWidth":10,"TileHeight":10,"ThumbnailCount":{count},"Interval":10000}}}}"#
+                    )
+                };
+                let head = |status: &str, ctype: &str, len: usize| {
+                    format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n"
+                    )
+                };
+                let resp: Vec<u8> = if !req.contains(r#"Token="tok-a""#) {
+                    head("401 Unauthorized", "text/plain", 0).into_bytes()
+                } else if line.starts_with("GET /Items?ids=item1&userId=u1&Fields=Trickplay") {
+                    let body = format!(
+                        r#"{{"Items":[{{"Id":"item1","Trickplay":{{"src-a":{},"src-b":{}}}}}]}}"#,
+                        info(300),
+                        info(450)
+                    );
+                    [
+                        head("200 OK", "application/json", body.len()).into_bytes(),
+                        body.into_bytes(),
+                    ]
+                    .concat()
+                } else if line
+                    .starts_with("GET /Videos/item1/Trickplay/320/3.jpg?MediaSourceId=src-b ")
+                {
+                    let body = b"\xFF\xD8sheet-three".to_vec();
+                    [head("200 OK", "image/jpeg", body.len()).into_bytes(), body].concat()
+                } else if line.starts_with("GET /Videos/item1/Trickplay/320/4.jpg") {
+                    head("200 OK", "image/jpeg", 64 * 1024 * 1024).into_bytes()
+                } else {
+                    head("404 Not Found", "text/plain", 0).into_bytes()
+                };
+                let _ = sock.write_all(&resp).await;
+            }
+        });
+
+        let base = format!("http://{addr}");
+        let jf = JellyfinService::new();
+        let info = jf
+            .fetch_trickplay_info(&base, "u1", "item1", Some("src-b"), 320, "tok-a")
+            .await
+            .expect("trickplay info")
+            .expect("the played version has trickplay");
+        assert_eq!(
+            (info.width, info.height, info.thumbnail_count),
+            (320, 180, 450)
+        );
+        assert_eq!(
+            jf.fetch_trickplay_info(&base, "u1", "item1", Some("src-c"), 320, "tok-a")
+                .await
+                .unwrap(),
+            None,
+            "another version's frames are never used"
+        );
+        let sheet = jf
+            .fetch_trickplay_sheet(&base, "item1", Some("src-b"), 320, 3, "tok-a")
+            .await
+            .expect("sheet");
+        assert_eq!(sheet, b"\xFF\xD8sheet-three");
+        let err = jf
+            .fetch_trickplay_sheet(&base, "item1", Some("src-b"), 320, 4, "tok-a")
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("too large"));
+        assert_eq!(seen.lock().await.len(), 4);
+        srv.abort();
+    }
+
+    #[tokio::test]
+    async fn quick_connect_network_errors_do_not_retain_the_secret() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        drop(listener);
+        let secret = "sensitive-polling-code";
+        let error = JellyfinService::new()
+            .quick_connect_status(&url, secret)
+            .await
+            .unwrap_err();
+        assert!(!format!("{error:#}").contains(secret));
+        assert!(!user_facing_error(&error).contains(secret));
+    }
+
     #[test]
     fn user_facing_errors_hide_urls_and_parser_internals() {
         // Bare transport error: reqwest's Display includes the URL; the UI text must not.
@@ -3394,14 +3814,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn resolve_best_endpoint_prioritizes_local_and_fails_over_to_remote() {
+    async fn verified_endpoint_prioritizes_local_and_fails_over_to_remote() {
         let jf = JellyfinService::new();
         let (local_url, h_loc) = spawn_mock_info_server("CreamPi", "srv-1").await;
         let (remote_url, h_rem) = spawn_mock_info_server("CreamPi", "srv-1").await;
 
         // 1. Both reachable -> prioritizes Local
         let res_both = jf
-            .resolve_best_endpoint(Some(&local_url), Some(&remote_url))
+            .resolve_verified_endpoint(Some(&local_url), Some(&remote_url), None)
             .await
             .expect("should pick local");
         assert_eq!(res_both.url, local_url);
@@ -3414,7 +3834,7 @@ mod tests {
         let dead_local = format!("http://{}", closed_addr);
 
         let res_failover = jf
-            .resolve_best_endpoint(Some(&dead_local), Some(&remote_url))
+            .resolve_verified_endpoint(Some(&dead_local), Some(&remote_url), None)
             .await
             .expect("should fall back to remote");
         assert_eq!(res_failover.url, remote_url);

@@ -23,6 +23,7 @@ actions!(
         OpenSettings,
         RefreshView,
         GoBack,
+        GoForward,
     ]
 );
 
@@ -77,6 +78,7 @@ fn main() {
                 gpui::KeyBinding::new("secondary-r", RefreshView, None),
                 gpui::KeyBinding::new("f5", RefreshView, None),
                 gpui::KeyBinding::new("alt-left", GoBack, None),
+                gpui::KeyBinding::new("alt-right", GoForward, None),
             ]);
 
             let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);

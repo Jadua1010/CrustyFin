@@ -9,13 +9,20 @@ use crate::ui::theme::{self, colors, format_bytes, format_kbps, radii};
 pub struct MediaInfoModal {
     app_state: Entity<CrustyFinState>,
     item_id: String,
+    /// The server the item is on; `None` for the signed-in server.
+    origin: Option<String>,
     details: Option<MediaItem>,
     loading: bool,
     error_msg: Option<String>,
 }
 
 impl MediaInfoModal {
-    pub fn new(app_state: Entity<CrustyFinState>, item_id: String, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        app_state: Entity<CrustyFinState>,
+        item_id: String,
+        origin: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let preloaded = {
             let st = app_state.read(cx);
             st.selected_media_for_details
@@ -27,6 +34,7 @@ impl MediaInfoModal {
         let mut this = Self {
             app_state,
             item_id: item_id.clone(),
+            origin,
             details: preloaded.clone(),
             loading: preloaded.is_none(),
             error_msg: None,
@@ -39,7 +47,7 @@ impl MediaInfoModal {
     }
 
     fn fetch_details(&mut self, cx: &mut Context<Self>) {
-        let Some(sess) = self.app_state.read(cx).active_session.clone() else {
+        let Some(sess) = self.app_state.read(cx).session_for_origin(self.origin.as_deref()) else {
             self.loading = false;
             return;
         };
@@ -73,23 +81,9 @@ impl MediaInfoModal {
 
 impl Render for MediaInfoModal {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .id("mi-backdrop")
-            .occlude()
-            .absolute()
-            .inset_0()
-            .bg(colors::overlay_backdrop())
-            .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
-            .flex()
+        super::modal_backdrop("mi-backdrop")
             .items_center()
-            .justify_center()
             .p(px(24.))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.app_state.update(cx, |s, cx| {
-                    s.active_modal = None;
-                    cx.notify();
-                });
-            }))
             .child(
                 div()
                     .id("mi-panel")
@@ -103,7 +97,6 @@ impl Render for MediaInfoModal {
                     .border_color(colors::border_subtle())
                     .shadow_2xl()
                     .overflow_hidden()
-                    .on_click(|_, _, cx| cx.stop_propagation())
                     .flex()
                     .flex_col()
                     .child(
@@ -128,7 +121,7 @@ impl Render for MediaInfoModal {
                                         div()
                                             .min_w(px(0.))
                                             .truncate()
-                                            .text_size(px(16.))
+                                            .text_size(px(crate::ui::theme::ft(16.)))
                                             .font_weight(gpui::FontWeight::BLACK)
                                             .text_color(colors::text_primary())
                                             .child(
@@ -174,7 +167,7 @@ impl Render for MediaInfoModal {
                                             .items_center()
                                             .justify_center()
                                             .gap(px(8.))
-                                            .text_size(px(13.))
+                                            .text_size(px(crate::ui::theme::ft(13.)))
                                             .text_color(colors::text_muted())
                                             .child(icon(IconName::Loader2, 16., colors::blue_light()))
                                             .child("Reading media containers & streams..."),
@@ -185,7 +178,7 @@ impl Render for MediaInfoModal {
                                         div()
                                             .py(px(48.))
                                             .text_center()
-                                            .text_size(px(13.))
+                                            .text_size(px(crate::ui::theme::ft(13.)))
                                             .text_color(if self.error_msg.is_some() {
                                                 colors::red_light()
                                             } else {
@@ -202,12 +195,12 @@ impl Render for MediaInfoModal {
                                 let selected_src_id = self
                                     .app_state
                                     .read(cx)
-                                    .selected_media_source_id
+                                    .selected_source
                                     .clone();
                                 let src = item.media_sources.as_ref().and_then(|v| {
                                     selected_src_id
-                                        .as_deref()
-                                        .and_then(|sid| v.iter().find(|s| s.id == sid))
+                                        .as_ref()
+                                        .and_then(|sid| v.iter().find(|s| s.id == sid.source_id && sid.server_id == self.origin && sid.item_id.as_deref() == Some(item.id.as_str())))
                                         .or_else(|| v.first())
                                 });
                                 let streams = src
@@ -249,7 +242,7 @@ impl Render for MediaInfoModal {
                                             .gap(px(12.))
                                             .child(
                                                 div()
-                                                    .text_size(px(12.))
+                                                    .text_size(px(crate::ui::theme::ft(12.)))
                                                     .font_weight(gpui::FontWeight::BOLD)
                                                     .text_color(colors::text_muted())
                                                     .child("FILE SPECIFICATIONS"),
@@ -291,7 +284,7 @@ impl Render for MediaInfoModal {
                                                             .flex_1()
                                                             .min_w_0()
                                                             .font_family(theme::FONT_MONO)
-                                                            .text_size(px(11.))
+                                                            .text_size(px(crate::ui::theme::ft(11.)))
                                                             .text_color(colors::text_secondary())
                                                             .truncate()
                                                             .child(ellipsis(path_str)),
@@ -330,7 +323,7 @@ impl Render for MediaInfoModal {
                                                 .gap(px(8.))
                                                 .child(
                                                     div()
-                                                        .text_size(px(12.))
+                                                        .text_size(px(crate::ui::theme::ft(12.)))
                                                         .font_weight(gpui::FontWeight::BOLD)
                                                         .text_color(colors::text_muted())
                                                         .child("VIDEO STREAMS"),
@@ -355,7 +348,7 @@ impl Render for MediaInfoModal {
                                                                 .flex_1()
                                                                 .min_w_0()
                                                                 .truncate()
-                                                                .text_size(px(13.))
+                                                                .text_size(px(crate::ui::theme::ft(13.)))
                                                                 .font_weight(gpui::FontWeight::BOLD)
                                                                 .text_color(colors::text_primary())
                                                                 .child(
@@ -368,7 +361,7 @@ impl Render for MediaInfoModal {
                                                             div()
                                                                 .flex_shrink_0()
                                                                 .font_family(theme::FONT_MONO)
-                                                                .text_size(px(11.))
+                                                                .text_size(px(crate::ui::theme::ft(11.)))
                                                                 .text_color(colors::text_muted())
                                                                 .child(format!(
                                                                     "{} • {} • {}",
@@ -389,7 +382,7 @@ impl Render for MediaInfoModal {
                                                 .gap(px(8.))
                                                 .child(
                                                     div()
-                                                        .text_size(px(12.))
+                                                        .text_size(px(crate::ui::theme::ft(12.)))
                                                         .font_weight(gpui::FontWeight::BOLD)
                                                         .text_color(colors::text_muted())
                                                         .child(format!("AUDIO TRACKS ({})", audios.len())),
@@ -411,7 +404,7 @@ impl Render for MediaInfoModal {
                                                                 .gap(px(4.))
                                                                 .child(
                                                                     div()
-                                                                        .text_size(px(12.))
+                                                                        .text_size(px(crate::ui::theme::ft(12.)))
                                                                         .font_weight(gpui::FontWeight::SEMIBOLD)
                                                                         .text_color(colors::text_primary())
                                                                         .truncate()
@@ -424,7 +417,7 @@ impl Render for MediaInfoModal {
                                                                 .child(
                                                                     div()
                                                                         .font_family(theme::FONT_MONO)
-                                                                        .text_size(px(10.))
+                                                                        .text_size(px(crate::ui::theme::ft(10.)))
                                                                         .text_color(colors::text_muted())
                                                                         .child(format!(
                                                                             "{} • {}ch • {}",
@@ -446,7 +439,7 @@ impl Render for MediaInfoModal {
                                                 .gap(px(8.))
                                                 .child(
                                                     div()
-                                                        .text_size(px(12.))
+                                                        .text_size(px(crate::ui::theme::ft(12.)))
                                                         .font_weight(gpui::FontWeight::BOLD)
                                                         .text_color(colors::text_muted())
                                                         .child(format!("SUBTITLES ({})", subs.len())),
@@ -468,7 +461,7 @@ impl Render for MediaInfoModal {
                                                                 .gap(px(2.))
                                                                 .child(
                                                                     div()
-                                                                        .text_size(px(12.))
+                                                                        .text_size(px(crate::ui::theme::ft(12.)))
                                                                         .font_weight(gpui::FontWeight::SEMIBOLD)
                                                                         .text_color(colors::text_primary())
                                                                         .truncate()
@@ -482,7 +475,7 @@ impl Render for MediaInfoModal {
                                                                 .child(
                                                                     div()
                                                                         .font_family(theme::FONT_MONO)
-                                                                        .text_size(px(10.))
+                                                                        .text_size(px(crate::ui::theme::ft(10.)))
                                                                         .text_color(colors::text_muted())
                                                                         .child(format!(
                                                                             "{}{}",
@@ -514,14 +507,14 @@ fn mi_cell(label: &'static str, val: String) -> impl IntoElement {
         .child(
             div()
                 .font_family(theme::FONT_MONO)
-                .text_size(px(10.))
+                .text_size(px(crate::ui::theme::ft(10.)))
                 .text_color(colors::text_muted())
                 .child(label),
         )
         .child(
             div()
                 .font_family(theme::FONT_MONO)
-                .text_size(px(12.))
+                .text_size(px(crate::ui::theme::ft(12.)))
                 .font_weight(gpui::FontWeight::BOLD)
                 .text_color(colors::text_primary())
                 .child(val),

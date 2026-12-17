@@ -6,6 +6,7 @@ use gpui::{
     linear_gradient, prelude::*, px,
 };
 
+use crate::backend::federation;
 use crate::backend::metadata::artist_to_media_item;
 use crate::backend::models::{MediaItem, MusicArtist};
 use crate::ui::app_state::{ContextMenuState, CrustyFinState, MusicSubView};
@@ -15,6 +16,7 @@ use crate::ui::theme::{
     hover_pill_layer, lerp_hsla, radii, with_alpha,
 };
 use crate::ui::transitions;
+use crate::ui::widgets::breadcrumbs::{Crumb, TrailSurface, breadcrumbs};
 use crate::ui::widgets::cover_image::{circle_avatar_img, cover_img};
 use crate::ui::widgets::text_input::TextInput;
 
@@ -32,7 +34,7 @@ pub fn render_music_catalog(
 
     let pad_x = metrics.page_pad_x;
     let top_pad = metrics.nav_height + 16.0;
-    let title_px = metrics.section_title_px + metrics.s(8.0);
+    let title_px = metrics.section_title_px + metrics.t(8.0);
     let cols_square = metrics.poster_cols;
     let gap = metrics.s(18.0);
     let usable_w = (metrics.vw - pad_x * 2.0).max(720.0);
@@ -83,7 +85,7 @@ pub fn render_music_catalog(
                         .child(
                             div()
                                 .w(px(240.))
-                                .h(px(36.))
+                                .min_h(px(36.))
                                 .px(px(12.))
                                 .rounded(radii::pill())
                                 .bg(colors::surface())
@@ -156,7 +158,7 @@ pub fn render_music_catalog(
                         .flex()
                         .items_center()
                         .justify_center()
-                        .text_size(px(12.))
+                        .text_size(px(crate::ui::theme::ft(12.)))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(if active {
                             colors::on_accent()
@@ -302,13 +304,13 @@ pub fn render_music_catalog(
                     let active_id = state
                         .music_player
                         .as_ref()
-                        .map(|mp| mp.current_item.id.as_str());
+                        .map(|mp| mp.current_item.ui_key());
                     col.child(render_songs_table(
                         &list,
                         true,
                         true,
                         colors::surface(),
-                        active_id,
+                        active_id.as_deref(),
                         entity,
                     ))
                 }
@@ -357,9 +359,9 @@ fn render_album_grid(
             let item_click = item.clone();
             let item_play = item.clone();
             let item_ctx = item.clone();
-            let card_id_str = format!("mus-card-{}-{}", prefix, item.id);
+            let card_id_str = format!("mus-card-{}-{}", prefix, item.ui_key());
             let card_key_h = card_id_str.clone();
-            let play_key = format!("mus-play-{}-{}", prefix, item.id);
+            let play_key = format!("mus-play-{}-{}", prefix, item.ui_key());
             let play_key_h = play_key.clone();
             let card_hover_t = transitions::is_hover_animated(&card_id_str);
             let play_hover_t = transitions::is_hover_animated(&play_key);
@@ -382,7 +384,7 @@ fn render_album_grid(
                 });
 
             div()
-                .id(SharedString::from(format!("mus-wrap-{}-{}", prefix, item.id)))
+                .id(SharedString::from(format!("mus-wrap-{}-{}", prefix, item.ui_key())))
                 .flex()
                 .flex_col()
                 .gap(px(10.))
@@ -436,7 +438,7 @@ fn render_album_grid(
                                             cover_img(
                                                 SharedString::from(format!(
                                                     "mus-img-{}-{}",
-                                                    prefix, item.id
+                                                    prefix, item.ui_key()
                                                 )),
                                                 item.poster_url.clone(),
                                             )
@@ -514,7 +516,7 @@ fn render_album_grid(
                         .gap(px(2.))
                         .child(
                             div()
-                                .text_size(px(13.))
+                                .text_size(px(crate::ui::theme::ft(13.)))
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .text_color(colors::text_primary())
                                 .truncate()
@@ -522,7 +524,7 @@ fn render_album_grid(
                         )
                         .child(
                             div()
-                                .text_size(px(11.))
+                                .text_size(px(crate::ui::theme::ft(11.)))
                                 .text_color(colors::text_muted())
                                 .truncate()
                                 .child(ellipsis(subtitle)),
@@ -625,7 +627,7 @@ fn render_artist_grid(
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .text_size(px(28.))
+                                    .text_size(px(crate::ui::theme::ft(28.)))
                                     .font_weight(gpui::FontWeight::BOLD)
                                     .text_color(colors::text_muted())
                                     .child(init.clone())
@@ -637,7 +639,7 @@ fn render_artist_grid(
                     div()
                         .w_full()
                         .text_center()
-                        .text_size(px(13.))
+                        .text_size(px(crate::ui::theme::ft(13.)))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(colors::text_primary())
                         .truncate()
@@ -703,7 +705,7 @@ fn render_genres_grid(
                 .child(icon(IconName::Disc3, 20., colors::accent()))
                 .child(
                     div()
-                        .text_size(px(15.))
+                        .text_size(px(crate::ui::theme::ft(15.)))
                         .font_weight(gpui::FontWeight::BOLD)
                         .text_color(colors::text_primary())
                         .truncate()
@@ -711,7 +713,7 @@ fn render_genres_grid(
                 )
                 .child(
                     div()
-                        .text_size(px(11.))
+                        .text_size(px(crate::ui::theme::ft(11.)))
                         .text_color(colors::text_muted())
                         .child(sub),
                 )
@@ -752,7 +754,7 @@ fn render_songs_table(
                 .flex()
                 .items_center()
                 .gap(px(12.))
-                .text_size(px(11.))
+                .text_size(px(crate::ui::theme::ft(11.)))
                 .font_weight(gpui::FontWeight::BOLD)
                 .text_color(colors::text_muted())
                 .child(div().w(px(34.)).child("#"))
@@ -770,7 +772,7 @@ fn render_songs_table(
             let st_ctx = entity.clone();
             let queue_click = queue_arc.clone();
             let tr_ctx = track.clone();
-            let is_playing_row = active_track_id == Some(track.id.as_str());
+            let is_playing_row = active_track_id.is_some_and(|id|id==track.ui_key());
             let artist_txt = track
                 .album_artist
                 .clone()
@@ -833,7 +835,7 @@ fn render_songs_table(
                     div()
                         .w(px(34.))
                         .font_family(crate::ui::theme::FONT_MONO)
-                        .text_size(px(12.))
+                        .text_size(px(crate::ui::theme::ft(12.)))
                         .text_color(if is_playing_row {
                             colors::accent()
                         } else {
@@ -851,7 +853,7 @@ fn render_songs_table(
                         .child(icon(IconName::PlayFilled, 11., colors::accent()))
                         .child(
                             div()
-                                .text_size(px(13.))
+                                .text_size(px(crate::ui::theme::ft(13.)))
                                 .font_weight(if is_playing_row {
                                     gpui::FontWeight::BOLD
                                 } else {
@@ -870,7 +872,7 @@ fn render_songs_table(
                     row.child(
                         div()
                             .w(px(220.))
-                            .text_size(px(12.))
+                            .text_size(px(crate::ui::theme::ft(12.)))
                             .text_color(colors::text_secondary())
                             .truncate()
                             .child(ellipsis(album_txt)),
@@ -880,7 +882,7 @@ fn render_songs_table(
                     row.child(
                         div()
                             .w(px(180.))
-                            .text_size(px(12.))
+                            .text_size(px(crate::ui::theme::ft(12.)))
                             .text_color(colors::text_muted())
                             .truncate()
                             .child(ellipsis(artist_txt)),
@@ -891,7 +893,7 @@ fn render_songs_table(
                         .w(px(64.))
                         .text_right()
                         .font_family(crate::ui::theme::FONT_MONO)
-                        .text_size(px(12.))
+                        .text_size(px(crate::ui::theme::ft(12.)))
                         .text_color(colors::text_muted())
                         .child(time_txt),
                 )
@@ -910,7 +912,7 @@ fn empty_music_box(msg: &str) -> impl IntoElement {
         .child(icon(IconName::ListMusic, 32., colors::text_subtle()))
         .child(
             div()
-                .text_size(px(14.))
+                .text_size(px(crate::ui::theme::ft(14.)))
                 .text_color(colors::text_muted())
                 .child(msg.to_string()),
         )
@@ -953,14 +955,7 @@ fn render_music_drilldown_view(
     let kind_lc = media_kind.to_ascii_lowercase();
     let is_artist = kind_lc == "musicartist";
     let is_single_album = kind_lc == "musicalbum";
-    let kind_badge = match kind_lc.as_str() {
-        "musicalbum" => "ALBUM",
-        "musicartist" => "ARTIST",
-        "playlist" => "PLAYLIST",
-        "boxset" => "COLLECTION",
-        "audio" => "TRACK",
-        _ => "COLLECTION",
-    };
+    let trail = music_trail(state, &entity, drill_title);
 
     let show_album_col = !is_single_album;
     let show_artist_col = if is_artist {
@@ -1070,7 +1065,7 @@ fn render_music_drilldown_view(
     let active_track_id = state
         .music_player
         .as_ref()
-        .map(|mp| mp.current_item.id.clone());
+        .map(|mp| mp.current_item.ui_key());
 
     div()
         .w_full()
@@ -1197,17 +1192,16 @@ fn render_music_drilldown_view(
                                 .flex()
                                 .flex_col()
                                 .gap(px(metrics.s(10.0)))
+                                .child(breadcrumbs(
+                                    "music-drill-trail",
+                                    trail,
+                                    metrics.t(11.5),
+                                    TrailSurface::Page,
+                                ))
                                 .child(
                                     div()
-                                        .text_size(px(metrics.s(11.5)))
-                                        .font_weight(gpui::FontWeight::BOLD)
-                                        .text_color(colors::accent())
-                                        .child(kind_badge),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(metrics.s(44.0)))
-                                        .line_height(px(metrics.s(48.0)))
+                                        .text_size(px(metrics.t(44.0)))
+                                        .line_height(px(metrics.lh(48.0)))
                                         .font_weight(gpui::FontWeight::BLACK)
                                         .text_color(colors::text_primary())
                                         .child(drill_title.to_string()),
@@ -1215,7 +1209,7 @@ fn render_music_drilldown_view(
                                 .when_some(state.music_drill_subtitle.clone(), |d, sub| {
                                     d.child(
                                         div()
-                                            .text_size(px(metrics.s(18.0)))
+                                            .text_size(px(metrics.t(18.0)))
                                             .font_weight(gpui::FontWeight::BOLD)
                                             .text_color(colors::text_secondary())
                                             .child(sub),
@@ -1228,7 +1222,7 @@ fn render_music_drilldown_view(
                                         .flex_wrap()
                                         .items_center()
                                         .gap(px(8.))
-                                        .text_size(px(metrics.s(13.0)))
+                                        .text_size(px(metrics.t(13.0)))
                                         .text_color(colors::text_muted())
                                         .child(meta_parts.join(" • "))
                                         .children(genres.into_iter().map(|g| {
@@ -1239,7 +1233,7 @@ fn render_music_drilldown_view(
                                                 .bg(pill_bg)
                                                 .border_1()
                                                 .border_color(colors::border_subtle())
-                                                .text_size(px(11.5))
+                                                .text_size(px(crate::ui::theme::ft(11.5)))
                                                 .text_color(colors::text_secondary())
                                                 .child(g)
                                         })),
@@ -1261,7 +1255,7 @@ fn render_music_drilldown_view(
                                                     .flex()
                                                     .items_center()
                                                     .gap(px(8.))
-                                                    .text_size(px(metrics.s(13.5)))
+                                                    .text_size(px(metrics.t(13.5)))
                                                     .font_weight(gpui::FontWeight::BOLD)
                                                     .text_color(colors::on_accent())
                                                     .on_hover(move |hovered, window, cx| {
@@ -1312,7 +1306,7 @@ fn render_music_drilldown_view(
                                                         .flex()
                                                         .items_center()
                                                         .gap(px(7.))
-                                                        .text_size(px(metrics.s(13.0)))
+                                                        .text_size(px(metrics.t(13.0)))
                                                         .font_weight(gpui::FontWeight::SEMIBOLD)
                                                         .text_color(colors::text_primary())
                                                         .on_hover(move |hovered, window, cx| {
@@ -1397,10 +1391,81 @@ fn render_music_drilldown_view(
         )
 }
 
-fn drill_into_container(entity: Entity<CrustyFinState>, item: MediaItem, cx: &mut gpui::App) {
-    let Some(sess) = entity.read(cx).active_session.clone() else {
-        return;
+/// The trail above a music drill-down: the Music list it belongs to, the album's artist when
+/// that artist is in the loaded lists, then the page itself.
+fn music_trail(
+    state: &CrustyFinState,
+    entity: &Entity<CrustyFinState>,
+    drill_title: &str,
+) -> Vec<Crumb> {
+    let list = |view: MusicSubView| {
+        let st = entity.clone();
+        Crumb::link(view.label(), move |_, cx| {
+            st.update(cx, |s, cx| s.open_music_list(view, cx))
+        })
     };
+    let artists_list = if state.music_sub_view == MusicSubView::Artists {
+        MusicSubView::Artists
+    } else {
+        MusicSubView::AlbumArtists
+    };
+    let container = state.music_drill_item.as_ref();
+    let kind = container
+        .and_then(|c| c.media_type.as_deref())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let mut crumbs = match kind.as_str() {
+        // Genre pages have no container item.
+        _ if container.is_none() => vec![list(MusicSubView::Genres)],
+        "musicalbum" => {
+            let artist = container.and_then(|album| loaded_artist(state, album));
+            match artist {
+                Some(artist) => {
+                    let st = entity.clone();
+                    let name = artist.name.clone();
+                    vec![
+                        list(artists_list),
+                        Crumb::link(name, move |_, cx| {
+                            drill_into_artist(st.clone(), artist.clone(), cx)
+                        }),
+                    ]
+                }
+                None => vec![list(MusicSubView::Albums)],
+            }
+        }
+        "musicartist" => vec![list(artists_list)],
+        "playlist" => vec![list(MusicSubView::Playlists)],
+        "boxset" => vec![list(MusicSubView::Collections)],
+        "audio" => vec![list(MusicSubView::Songs)],
+        _ => Vec::new(),
+    };
+    crumbs.push(Crumb::text(drill_title.to_string()));
+    crumbs
+}
+
+/// Link only an unambiguous artist from the album's server.
+fn loaded_artist(state: &CrustyFinState, album: &MediaItem) -> Option<MusicArtist> {
+    let name = album.album_artist.as_deref()?.trim();
+    if name.is_empty() {
+        return None;
+    }
+    let mut matches = state
+        .music_album_artists
+        .iter()
+        .chain(state.music_artists.iter())
+        .filter(|a| {
+            a.origin_server_id == album.origin_server_id
+                && a.name.trim().eq_ignore_ascii_case(name)
+        });
+    let artist = matches.next()?;
+    matches.all(|other| other.id == artist.id).then(|| artist.clone())
+}
+
+fn drill_into_container(entity: Entity<CrustyFinState>, item: MediaItem, cx: &mut gpui::App) {
+    let pool = entity.read(cx).pool_view();
+    if pool.members().is_empty() {
+        return;
+    }
     let jf = entity.read(cx).jellyfin.clone();
     let local_songs = entity.read(cx).music_songs.clone();
     let title = item.title.clone();
@@ -1412,9 +1477,10 @@ fn drill_into_container(entity: Entity<CrustyFinState>, item: MediaItem, cx: &mu
     let item_for_fallback = item.clone();
 
     let title_check = title.clone();
-    let req_gen = entity.read(cx).content_generation;
+    let req_gen = entity.read(cx).view_epoch;
 
     entity.update(cx, |s, cx| {
+        s.push_nav_history();
         s.music_loading = true;
         s.music_drill_title = Some(title);
         s.music_drill_subtitle = sub;
@@ -1424,12 +1490,7 @@ fn drill_into_container(entity: Entity<CrustyFinState>, item: MediaItem, cx: &mu
     });
 
     cx.spawn(async move |cx| {
-        let mut items = crate::tokio_rt::run_tokio(async move {
-            jf.fetch_container_tracks(&sess.server_url, &sess.user_id, &sess.token, &item_for_req)
-                .await
-                .unwrap_or_default()
-        })
-        .await;
+        let mut items = crate::tokio_rt::run_tokio(container_tracks(jf, pool, item_for_req)).await;
 
         if items.is_empty() {
             items = local_songs
@@ -1440,7 +1501,7 @@ fn drill_into_container(entity: Entity<CrustyFinState>, item: MediaItem, cx: &mu
         }
 
         let _ = entity.update(cx, |s, cx| {
-            if s.content_generation != req_gen {
+            if s.view_epoch != req_gen {
                 return;
             }
             s.music_loading = false;
@@ -1453,22 +1514,24 @@ fn drill_into_container(entity: Entity<CrustyFinState>, item: MediaItem, cx: &mu
     .detach();
 }
 
-fn drill_into_artist(
-    entity: Entity<CrustyFinState>,
-    artist: MusicArtist,
-    cx: &mut gpui::App,
-) {
-    let Some(sess) = entity.read(cx).active_session.clone() else {
+fn drill_into_artist(entity: Entity<CrustyFinState>, artist: MusicArtist, cx: &mut gpui::App) {
+    let pool = entity.read(cx).pool_view();
+    if pool.members().is_empty() {
         return;
-    };
+    }
     let jf = entity.read(cx).jellyfin.clone();
     let local_songs = entity.read(cx).music_songs.clone();
-    let artist_id = artist.id.clone();
+    let Some(view) = entity.read(cx).active_library_view() else {
+        return;
+    };
+    let libraries = view.targets();
+    let origins = federation::artist_origins(&artist);
     let artist_name = artist.name.clone();
     let artist_media = artist_to_media_item(&artist);
     let name_check = artist_name.clone();
-    let req_gen = entity.read(cx).content_generation;
+    let req_gen = entity.read(cx).view_epoch;
     entity.update(cx, |s, cx| {
+        s.push_nav_history();
         s.music_loading = true;
         s.music_drill_title = Some(artist_name);
         s.music_drill_subtitle = None;
@@ -1481,15 +1544,34 @@ fn drill_into_artist(
     let name_fb = name_check.clone();
     cx.spawn(async move |cx| {
         let mut items = crate::tokio_rt::run_tokio(async move {
-            jf.fetch_artist_tracks(
-                &sess.server_url,
-                &sess.user_id,
-                &sess.token,
-                &artist_id,
-                &name_req,
-            )
-            .await
-            .unwrap_or_default()
+            let targets = origins
+                .into_iter()
+                .map(|o| (o.server_id, o.item_id))
+                .collect();
+            let per_server = pool
+                .fan_out(targets, |tag, s, id| {
+                    let parent = libraries
+                        .iter()
+                        .find(|(server, _)| server == &tag.server_id)
+                        .map(|(_, view_id)| view_id.clone());
+                    let (jf, name) = (jf.clone(), name_req.clone());
+                    async move {
+                        let Some(parent) = parent else {
+                            return Ok(Vec::new());
+                        };
+                        jf.fetch_artist_tracks(
+                            &s.server_url,
+                            &s.user_id,
+                            &s.token,
+                            &id,
+                            &name,
+                            &parent,
+                        )
+                        .await
+                    }
+                })
+                .await;
+            federation::merge_tracks(per_server)
         })
         .await;
 
@@ -1502,7 +1584,7 @@ fn drill_into_artist(
         }
 
         let _ = entity.update(cx, |s, cx| {
-            if s.content_generation != req_gen {
+            if s.view_epoch != req_gen {
                 return;
             }
             s.music_loading = false;
@@ -1517,13 +1599,19 @@ fn drill_into_artist(
 }
 
 fn drill_into_genre(entity: Entity<CrustyFinState>, genre_name: String, cx: &mut gpui::App) {
-    let Some(sess) = entity.read(cx).active_session.clone() else {
+    let pool = entity.read(cx).pool_view();
+    if pool.members().is_empty() {
+        return;
+    }
+    let jf = entity.read(cx).jellyfin.clone();
+    let req_gen = entity.read(cx).view_epoch;
+    let Some(view) = entity.read(cx).active_library_view() else {
         return;
     };
-    let jf = entity.read(cx).jellyfin.clone();
-    let req_gen = entity.read(cx).content_generation;
+    let targets = view.targets();
     let g_check = genre_name.clone();
     entity.update(cx, |s, cx| {
+        s.push_nav_history();
         s.music_loading = true;
         s.music_drill_title = Some(genre_name);
         s.music_drill_subtitle = None;
@@ -1535,23 +1623,30 @@ fn drill_into_genre(entity: Entity<CrustyFinState>, genre_name: String, cx: &mut
     let g_clone = g_check.clone();
     cx.spawn(async move |cx| {
         let items = crate::tokio_rt::run_tokio(async move {
-            jf.fetch_child_items(
-                &sess.server_url,
-                &sess.user_id,
-                &sess.token,
-                None,
-                None,
-                Some(&g_clone),
-                Some("Audio"),
-                300,
-            )
-            .await
-            .unwrap_or_default()
+            let per_server = pool
+                .fan_out(targets, |_, s, parent| {
+                    let (jf, genre) = (jf.clone(), g_clone.clone());
+                    async move {
+                        jf.fetch_child_items(
+                            &s.server_url,
+                            &s.user_id,
+                            &s.token,
+                            Some(&parent),
+                            None,
+                            Some(&genre),
+                            Some("Audio"),
+                            300,
+                        )
+                        .await
+                    }
+                })
+                .await;
+            federation::merge_tracks(per_server)
         })
         .await;
 
         let _ = entity.update(cx, |s, cx| {
-            if s.content_generation != req_gen {
+            if s.view_epoch != req_gen {
                 return;
             }
             s.music_loading = false;
@@ -1566,20 +1661,17 @@ fn drill_into_genre(entity: Entity<CrustyFinState>, genre_name: String, cx: &mut
 }
 
 fn play_container_first_track(entity: Entity<CrustyFinState>, item: MediaItem, cx: &mut gpui::App) {
-    let Some(sess) = entity.read(cx).active_session.clone() else {
+    let req_gen = entity.read(cx).view_epoch;
+    let pool = entity.read(cx).pool_view();
+    if pool.members().is_empty() {
         return;
-    };
+    }
     let jf = entity.read(cx).jellyfin.clone();
     let local_songs = entity.read(cx).music_songs.clone();
     let item_fb = item.clone();
 
     cx.spawn(async move |cx| {
-        let mut tracks = crate::tokio_rt::run_tokio(async move {
-            jf.fetch_container_tracks(&sess.server_url, &sess.user_id, &sess.token, &item)
-                .await
-                .unwrap_or_default()
-        })
-        .await;
+        let mut tracks = crate::tokio_rt::run_tokio(container_tracks(jf, pool, item)).await;
         if tracks.is_empty() {
             tracks = local_songs
                 .into_iter()
@@ -1590,11 +1682,41 @@ fn play_container_first_track(entity: Entity<CrustyFinState>, item: MediaItem, c
 
         if !tracks.is_empty() {
             let _ = entity.update(cx, |s, cx| {
-                s.play_music_queue(tracks, 0, false, cx);
+                if s.view_epoch == req_gen {
+                    s.play_music_queue(tracks, 0, false, cx);
+                }
             });
         }
     })
     .detach();
+}
+
+/// An album's or playlist's tracks, from the first of its servers that lists any. Every copy
+/// of an album holds the same tracks, so one server is enough.
+async fn container_tracks(
+    jf: std::sync::Arc<crate::backend::jellyfin::JellyfinService>,
+    pool: crate::ui::app_state::PoolView,
+    item: MediaItem,
+) -> Vec<MediaItem> {
+    for origin in federation::item_origins(&item) {
+        let Some((tag, sess)) = pool.get(Some(&origin.server_id)) else {
+            continue;
+        };
+        let mut copy = item.clone();
+        copy.id = origin.item_id.clone();
+        copy.merged_origins.clear();
+        let Ok(mut tracks) = jf
+            .fetch_container_tracks(&sess.server_url, &sess.user_id, &sess.token, &copy)
+            .await
+        else {
+            continue;
+        };
+        if !tracks.is_empty() {
+            federation::tag_items(&mut tracks, tag);
+            return tracks;
+        }
+    }
+    Vec::new()
 }
 
 #[cfg(test)]

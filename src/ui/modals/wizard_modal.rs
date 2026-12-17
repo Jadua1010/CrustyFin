@@ -62,36 +62,36 @@ impl StartupWizardModal {
             TextInput::new(cx)
                 .with_placeholder("http://192.168.1.100:8096")
                 .monospace(true)
-                .text_size(px(13.))
+                .text_size(px(crate::ui::theme::ft(13.)))
         });
         let remote_url_input = cx.new(|cx| {
             TextInput::new(cx)
                 .with_placeholder("https://jellyfin.example.com (optional)")
                 .monospace(true)
-                .text_size(px(13.))
+                .text_size(px(crate::ui::theme::ft(13.)))
         });
         let name_input = cx.new(|cx| {
             TextInput::new(cx)
                 .with_placeholder("Home Media Server (optional)")
-                .text_size(px(13.))
+                .text_size(px(crate::ui::theme::ft(13.)))
         });
         let manual_user_input = cx.new(|cx| {
             TextInput::new(cx)
                 .with_placeholder("Username")
-                .text_size(px(13.))
+                .text_size(px(crate::ui::theme::ft(13.)))
         });
         let manual_pass_input = cx.new(|cx| {
             TextInput::new(cx)
                 .with_placeholder("Password")
                 .password(true)
-                .text_size(px(13.))
+                .text_size(px(crate::ui::theme::ft(13.)))
         });
         let unlock_pass_input = cx.new(|cx| {
             TextInput::new(cx)
                 .with_placeholder("Enter password...")
                 .password(true)
                 .centered(true)
-                .text_size(px(14.))
+                .text_size(px(crate::ui::theme::ft(14.)))
         });
 
         let sub1 = cx.subscribe(&url_input, |this, _, ev: &TextInputEvent, cx| {
@@ -174,6 +174,7 @@ impl StartupWizardModal {
         let custom_name = self.name_input.read(cx).text().trim().to_string();
         let jf = self.app_state.read(cx).jellyfin.clone();
 
+        let cache = self.app_state.read(cx).cache.clone();
         self.is_testing = true;
         self.test_error = None;
         self.test_ok = None;
@@ -183,8 +184,13 @@ impl StartupWizardModal {
             let l_req = local_ep.clone();
             let r_req = remote_ep.clone();
             let res = crate::tokio_rt::run_tokio(async move {
+                let expected = cache.expected_identity(l_req.as_deref(), r_req.as_deref())?;
                 let ep = jf
-                    .resolve_best_endpoint(l_req.as_deref(), r_req.as_deref())
+                    .resolve_verified_endpoint(
+                        l_req.as_deref(),
+                        r_req.as_deref(),
+                        expected.as_deref(),
+                    )
                     .await?;
                 let users = jf.get_public_users(&ep.url).await.unwrap_or_default();
                 anyhow::Ok((ep, users))
@@ -208,7 +214,8 @@ impl StartupWizardModal {
                             || (!this.verified_url.is_empty()
                                 && !server_urls_equal(&this.verified_url, &ep.url))
                         {
-                            this.name_input.update(cx, |i, cx| i.set_text(sname.clone(), cx));
+                            this.name_input
+                                .update(cx, |i, cx| i.set_text(sname.clone(), cx));
                         }
                         this.verified_url = ep.url;
                         this.verified_local_url = local_ep;
@@ -232,12 +239,7 @@ impl StartupWizardModal {
         .detach();
     }
 
-    fn authenticate_user(
-        &mut self,
-        username: String,
-        password: String,
-        cx: &mut Context<Self>,
-    ) {
+    fn authenticate_user(&mut self, username: String, password: String, cx: &mut Context<Self>) {
         if self.is_logging_in {
             return;
         }
@@ -255,22 +257,35 @@ impl StartupWizardModal {
 
         cx.spawn(async move |this, cx| {
             let url_c = url.clone();
-            let u_c = username.clone();
-            let p_c = password.clone();
+            let expected = server_info.as_ref().map(|s| s.id.clone());
             let res = crate::tokio_rt::run_tokio(async move {
-                jf.authenticate(&url_c, &u_c, &p_c).await
+                let identity =
+                    expected.ok_or_else(|| anyhow::anyhow!("Test the server before signing in"))?;
+                jf.resolve_verified_endpoint(None, Some(&url_c), Some(&identity))
+                    .await?;
+                jf.authenticate(&url_c, &username, &password).await
             })
             .await;
 
             let _ = this.update(cx, |this, cx| {
                 this.is_logging_in = false;
                 match res {
-                    Ok(auth) => {
+                    Ok(mut auth) => {
+                        if let Err(e) = auth.bind_server(
+                            server_info
+                                .as_ref()
+                                .map(|s| s.id.as_str())
+                                .unwrap_or_default(),
+                        ) {
+                            this.auth_error = Some(e.to_string());
+                            cx.notify();
+                            return;
+                        }
                         let resolved_sid = auth
                             .server_id
                             .clone()
                             .or_else(|| server_info.as_ref().map(|i| i.id.clone()));
-                        if let Err(err) = cache.upsert_server_endpoints(
+                        if let Err(_err) = cache.upsert_server_endpoints(
                             &JellyfinServer {
                                 id: resolved_sid.clone().unwrap_or_else(|| url.clone()),
                                 name: sname.clone(),
@@ -286,7 +301,11 @@ impl StartupWizardModal {
                             resolved_sid.as_deref(),
                             false,
                         ) {
-                            log::warn!("Failed persisting verified server: {err:#}");
+                            this.auth_error = Some(
+                                "Could not save the verified server. Check its addresses.".into(),
+                            );
+                            cx.notify();
+                            return;
                         }
                         this.app_state.update(cx, |s, _| {
                             s.server_ping_ms = ping_ms;
@@ -347,17 +366,9 @@ impl StartupWizardModal {
 
 impl Render for StartupWizardModal {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .id("wizard-overlay")
-            .occlude()
-            .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
-            .absolute()
-            .inset_0()
-            .bg(colors::overlay_backdrop())
+        super::modal_backdrop("wizard-overlay")
             .font_family(theme::interface_font())
-            .flex()
             .items_center()
-            .justify_center()
             .p(px(24.))
             .child(
                 div()
@@ -443,7 +454,7 @@ impl Render for StartupWizardModal {
                                                             .gap(px(8.))
                                                             .child(
                                                                 div()
-                                                                    .text_size(px(16.))
+                                                                    .text_size(px(crate::ui::theme::ft(16.)))
                                                                     .font_weight(gpui::FontWeight::BLACK)
                                                                     .text_color(colors::text_primary())
                                                                     .child("CrustyFin Setup"),
@@ -457,7 +468,7 @@ impl Render for StartupWizardModal {
                                                                     .border_1()
                                                                     .border_color(colors::emerald_border())
                                                                     .font_family(theme::FONT_MONO)
-                                                                    .text_size(px(9.))
+                                                                    .text_size(px(crate::ui::theme::ft(9.)))
                                                                     .font_weight(gpui::FontWeight::BOLD)
                                                                     .text_color(colors::emerald_light())
                                                                     .child("WIZARD"),
@@ -465,7 +476,7 @@ impl Render for StartupWizardModal {
                                                     )
                                                     .child(
                                                         div()
-                                                            .text_size(px(11.))
+                                                            .text_size(px(crate::ui::theme::ft(11.)))
                                                             .text_color(colors::text_muted())
                                                             .child("First-time configuration & profile setup"),
                                                     ),
@@ -524,17 +535,17 @@ impl StartupWizardModal {
                     .gap(px(4.))
                     .child(
                         div()
-                            .text_size(px(22.))
+                            .text_size(px(crate::ui::theme::ft(22.)))
                             .font_weight(gpui::FontWeight::BLACK)
                             .text_color(colors::text_primary())
                             .child("Connect your Jellyfin Server"),
                     )
                     .child(
                         div()
-                            .text_size(px(13.))
-                            .line_height(px(19.))
+                            .text_size(px(crate::ui::theme::ft(13.)))
+                            .line_height(px(crate::ui::theme::flh(19.)))
                             .text_color(colors::text_muted())
-                            .child("Enter your local network URL (prioritized) and optional Remote HTTPS URL for automatic failover away from home."),
+                            .child("Enter the address you use to reach Jellyfin. If you reach it differently at home and away, add the other address too; CrustyFin uses the home one when it can."),
                     ),
             )
             .child(
@@ -548,11 +559,11 @@ impl StartupWizardModal {
                             .items_center()
                             .gap(px(6.))
                             .font_family(theme::FONT_MONO)
-                            .text_size(px(11.))
+                            .text_size(px(crate::ui::theme::ft(11.)))
                             .font_weight(gpui::FontWeight::BOLD)
                             .text_color(colors::text_muted())
                             .child(icon(IconName::Wifi, 12., colors::emerald_light()))
-                            .child("LOCAL URL (LAN — PRIORITIZED)"),
+                            .child("SERVER ADDRESS"),
                     )
                     .child(
                         div()
@@ -586,7 +597,7 @@ impl StartupWizardModal {
                                     .flex()
                                     .items_center()
                                     .gap(px(8.))
-                                    .text_size(px(12.))
+                                    .text_size(px(crate::ui::theme::ft(12.)))
                                     .font_weight(gpui::FontWeight::BOLD)
                                     .text_color(colors::text_primary())
                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -611,11 +622,11 @@ impl StartupWizardModal {
                             .items_center()
                             .gap(px(6.))
                             .font_family(theme::FONT_MONO)
-                            .text_size(px(11.))
+                            .text_size(px(crate::ui::theme::ft(11.)))
                             .font_weight(gpui::FontWeight::BOLD)
                             .text_color(colors::text_muted())
                             .child(icon(IconName::ShieldCheck, 12., colors::emerald_light()))
-                            .child("REMOTE HTTPS URL (OPTIONAL FALLBACK)"),
+                            .child("OTHER ADDRESS (OPTIONAL)"),
                     )
                     .child(
                         div()
@@ -653,9 +664,9 @@ impl StartupWizardModal {
                                     .bg(colors::amber_tint())
                                     .border_1()
                                     .border_color(colors::amber_border())
-                                    .text_size(px(11.))
+                                    .text_size(px(crate::ui::theme::ft(11.)))
                                     .text_color(colors::amber_light())
-                                    .child("Remote URL uses unencrypted HTTP — HTTPS (e.g. Cloudflare Tunnel) is recommended."),
+                                    .child("An address outside your home network starts with http://, so passwords would travel unencrypted. Use https:// if your server has it."),
                             )
                         },
                     ),
@@ -678,7 +689,7 @@ impl StartupWizardModal {
                                 .flex()
                                 .items_center()
                                 .gap(px(8.))
-                                .text_size(px(12.))
+                                .text_size(px(crate::ui::theme::ft(12.)))
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .text_color(colors::emerald_light())
                                 .child(icon(IconName::CheckCircle2, 15., colors::emerald_light()))
@@ -688,7 +699,7 @@ impl StartupWizardModal {
                             r.child(
                                 div()
                                     .font_family(theme::FONT_MONO)
-                                    .text_size(px(11.))
+                                    .text_size(px(crate::ui::theme::ft(11.)))
                                     .text_color(colors::emerald_light())
                                     .child(format!("{}ms", ms)),
                             )
@@ -708,7 +719,7 @@ impl StartupWizardModal {
                         .flex()
                         .items_center()
                         .gap(px(8.))
-                        .text_size(px(12.))
+                        .text_size(px(crate::ui::theme::ft(12.)))
                         .text_color(colors::red_light())
                         .child(
                             div()
@@ -726,10 +737,10 @@ impl StartupWizardModal {
                     .child(
                         div()
                             .font_family(theme::FONT_MONO)
-                            .text_size(px(11.))
+                            .text_size(px(crate::ui::theme::ft(11.)))
                             .font_weight(gpui::FontWeight::BOLD)
                             .text_color(colors::text_muted())
-                            .child("FRIENDLY SERVER NAME (OPTIONAL)"),
+                            .child("NAME (OPTIONAL)"),
                     )
                     .child(
                         div()
@@ -757,7 +768,7 @@ impl StartupWizardModal {
                     .gap(px(6.))
                     .child(
                         div()
-                            .text_size(px(11.))
+                            .text_size(px(crate::ui::theme::ft(11.)))
                             .font_weight(gpui::FontWeight::BOLD)
                             .text_color(colors::text_primary())
                             .child("Quick Tips:"),
@@ -789,7 +800,7 @@ impl StartupWizardModal {
                             .items_center()
                             .gap(px(8.))
                             .font_family(theme::FONT_MONO)
-                            .text_size(px(12.))
+                            .text_size(px(crate::ui::theme::ft(12.)))
                             .font_weight(gpui::FontWeight::EXTRA_BOLD)
                             .text_color(colors::on_accent())
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -859,7 +870,7 @@ impl StartupWizardModal {
                                     .flex_col()
                                     .child(
                                         div()
-                                            .text_size(px(16.))
+                                            .text_size(px(crate::ui::theme::ft(16.)))
                                             .font_weight(gpui::FontWeight::BOLD)
                                             .text_color(colors::text_primary())
                                             .child(format!("Sign in to {}", self.server_name)),
@@ -867,7 +878,7 @@ impl StartupWizardModal {
                                     .child(
                                         div()
                                             .font_family(theme::FONT_MONO)
-                                            .text_size(px(11.))
+                                            .text_size(px(crate::ui::theme::ft(11.)))
                                             .text_color(colors::text_muted())
                                             .child(self.verified_url.clone()),
                                     ),
@@ -886,7 +897,7 @@ impl StartupWizardModal {
                                 .border_1()
                                 .border_color(colors::border_subtle())
                                 .hover(|s| s.bg(colors::pill_hover()))
-                                .text_size(px(12.))
+                                .text_size(px(crate::ui::theme::ft(12.)))
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .text_color(colors::text_secondary())
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -895,7 +906,7 @@ impl StartupWizardModal {
                                     this.auth_error = None;
                                     cx.notify();
                                 }))
-                                .child(if is_man { "Select Profile" } else { "Manual Login" }),
+                                .child(if is_man { "Choose a profile" } else { "Use username & password" }),
                         )
                     }),
             )
@@ -912,7 +923,7 @@ impl StartupWizardModal {
                         .flex()
                         .items_center()
                         .gap(px(8.))
-                        .text_size(px(12.))
+                        .text_size(px(crate::ui::theme::ft(12.)))
                         .text_color(colors::red_light())
                         .child(
                             div()
@@ -974,7 +985,7 @@ impl StartupWizardModal {
                                             .flex()
                                             .items_center()
                                             .gap(px(8.))
-                                            .text_size(px(13.))
+                                            .text_size(px(crate::ui::theme::ft(13.)))
                                             .font_weight(gpui::FontWeight::EXTRA_BOLD)
                                             .text_color(colors::on_accent())
                                             .on_click(cx.listener(|this, _, _, cx| {
@@ -1024,7 +1035,7 @@ impl StartupWizardModal {
                                                 .flex()
                                                 .items_center()
                                                 .justify_center()
-                                                .text_size(px(28.))
+                                                .text_size(px(crate::ui::theme::ft(28.)))
                                                 .font_weight(gpui::FontWeight::BOLD)
                                                 .text_color(colors::text_primary())
                                                 .child(init.clone())
@@ -1034,7 +1045,7 @@ impl StartupWizardModal {
                             )
                             .child(
                                 div()
-                                    .text_size(px(18.))
+                                    .text_size(px(crate::ui::theme::ft(18.)))
                                     .font_weight(gpui::FontWeight::BOLD)
                                     .text_color(colors::text_primary())
                                     .child(sel.name.clone()),
@@ -1070,7 +1081,7 @@ impl StartupWizardModal {
                                             .hover(|s| s.bg(colors::pill_hover()))
                                             .flex()
                                             .items_center()
-                                            .text_size(px(12.))
+                                            .text_size(px(crate::ui::theme::ft(12.)))
                                             .font_weight(gpui::FontWeight::SEMIBOLD)
                                             .text_color(colors::text_secondary())
                                             .on_click(cx.listener(|this, _, _, cx| {
@@ -1092,7 +1103,7 @@ impl StartupWizardModal {
                                             .flex()
                                             .items_center()
                                             .gap(px(8.))
-                                            .text_size(px(13.))
+                                            .text_size(px(crate::ui::theme::ft(13.)))
                                             .font_weight(gpui::FontWeight::EXTRA_BOLD)
                                             .text_color(colors::on_accent())
                                             .on_click(cx.listener(|this, _, _, cx| {
@@ -1169,7 +1180,7 @@ impl StartupWizardModal {
                                                                     .flex()
                                                                     .items_center()
                                                                     .justify_center()
-                                                                    .text_size(px(26.))
+                                                                    .text_size(px(crate::ui::theme::ft(26.)))
                                                                     .font_weight(gpui::FontWeight::BOLD)
                                                                     .text_color(colors::text_primary())
                                                                     .child(init.clone())
@@ -1198,7 +1209,7 @@ impl StartupWizardModal {
                                     })
                                     .child(
                                         div()
-                                            .text_size(px(13.))
+                                            .text_size(px(crate::ui::theme::ft(13.)))
                                             .font_weight(gpui::FontWeight::SEMIBOLD)
                                             .text_color(colors::text_primary())
                                             .truncate()
@@ -1237,7 +1248,7 @@ impl StartupWizardModal {
             )
             .child(
                 div()
-                    .text_size(px(22.))
+                    .text_size(px(crate::ui::theme::ft(22.)))
                     .font_weight(gpui::FontWeight::BLACK)
                     .text_color(colors::text_primary())
                     .child("You're All Set!"),
@@ -1260,7 +1271,7 @@ impl StartupWizardModal {
                             .gap(px(2.))
                             .child(
                                 div()
-                                    .text_size(px(14.))
+                                    .text_size(px(crate::ui::theme::ft(14.)))
                                     .font_weight(gpui::FontWeight::BOLD)
                                     .text_color(colors::text_primary())
                                     .child(self.server_name.clone()),
@@ -1268,7 +1279,7 @@ impl StartupWizardModal {
                             .child(
                                 div()
                                     .font_family(theme::FONT_MONO)
-                                    .text_size(px(11.))
+                                    .text_size(px(crate::ui::theme::ft(11.)))
                                     .text_color(colors::text_muted())
                                     .child(self.verified_url.clone()),
                             ),
@@ -1281,7 +1292,7 @@ impl StartupWizardModal {
                             .bg(colors::emerald_tint())
                             .border_1()
                             .border_color(colors::emerald_border())
-                            .text_size(px(12.))
+                            .text_size(px(crate::ui::theme::ft(12.)))
                             .font_weight(gpui::FontWeight::BOLD)
                             .text_color(colors::emerald_light())
                             .child(username),
@@ -1299,7 +1310,7 @@ impl StartupWizardModal {
                     .flex()
                     .items_center()
                     .gap(px(10.))
-                    .text_size(px(14.))
+                    .text_size(px(crate::ui::theme::ft(14.)))
                     .font_weight(gpui::FontWeight::EXTRA_BOLD)
                     .text_color(colors::on_accent())
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -1316,7 +1327,7 @@ fn tip_row(prefix: &'static str, code: &'static str) -> impl IntoElement {
         .flex()
         .items_center()
         .gap(px(6.))
-        .text_size(px(11.))
+        .text_size(px(crate::ui::theme::ft(11.)))
         .text_color(colors::text_muted())
         .child("•")
         .child(prefix)
@@ -1355,7 +1366,7 @@ fn step_pill(num: usize, label: &'static str, active_step: WizardStep) -> impl I
         .flex()
         .items_center()
         .gap(px(5.))
-        .text_size(px(11.))
+        .text_size(px(crate::ui::theme::ft(11.)))
         .font_weight(gpui::FontWeight::BOLD)
         .text_color(if is_active {
             colors::on_accent()

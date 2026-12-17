@@ -49,8 +49,7 @@ pub fn build_reqwest_client_with_redirect(
 
 /// Client for credentialed Jellyfin API calls.
 ///
-/// Redirects are followed only within the same host (an `http`→`https` upgrade is fine) and never
-/// from `https` down to `http`. reqwest strips the standard `Authorization` header on cross-host
+/// Redirects are followed only within the same origin, including scheme and port. reqwest strips the standard `Authorization` header on cross-host
 /// redirects but not custom headers such as `X-Emby-Authorization`, which also carries the token,
 /// so cross-host hops are refused outright.
 pub fn build_api_client(request_timeout: Option<Duration>) -> reqwest::Client {
@@ -62,12 +61,7 @@ pub fn build_api_client(request_timeout: Option<Duration>) -> reqwest::Client {
             return attempt.follow();
         };
         let next = attempt.url();
-        let same_host = match (next.host_str(), prev.host_str()) {
-            (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
-            _ => false,
-        };
-        let downgrade = prev.scheme() == "https" && next.scheme() != "https";
-        if same_host && !downgrade {
+        if next.origin() == prev.origin() {
             attempt.follow()
         } else {
             attempt.error("refusing cross-origin redirect for an authenticated request")
@@ -91,10 +85,9 @@ pub fn build_reqwest_client_with_policy(
     if let Some(t) = request_timeout {
         builder = builder.timeout(t);
     }
-    builder.build().unwrap_or_else(|err| {
-        log::error!("Failed constructing hardened reqwest client ({err:#}); falling back");
-        reqwest::Client::new()
-    })
+    builder
+        .build()
+        .expect("Could not construct the HTTP client with the specified redirect policy")
 }
 
 // --- Transient image failure tracking ---------------------------------------------------------
@@ -312,8 +305,11 @@ mod tests {
     const OK_RESPONSE: &str = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";
 
     #[test]
-    fn api_client_follows_same_host_but_refuses_cross_host_redirects() {
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    fn api_client_refuses_cross_origin_redirects() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
         let send = |url: String| {
             rt.block_on(async {
                 build_api_client(Some(Duration::from_secs(5)))
@@ -324,17 +320,21 @@ mod tests {
             })
         };
 
-        // Same host (different port): followed, and the target sees the request.
+        // Different ports on one host may belong to different servers.
         let (b_port, b_rx) = one_shot_server(OK_RESPONSE.to_string());
-        let (a_port, _a_rx) = one_shot_server(redirect_to(&format!("http://127.0.0.1:{b_port}/next")));
-        let resp = send(format!("http://127.0.0.1:{a_port}/start")).expect("same-host redirect followed");
-        assert_eq!(resp.status().as_u16(), 200);
-        assert!(b_rx.recv_timeout(Duration::from_secs(2)).is_ok());
+        let (a_port, _a_rx) =
+            one_shot_server(redirect_to(&format!("http://127.0.0.1:{b_port}/next")));
+        assert!(send(format!("http://127.0.0.1:{a_port}/start")).is_err());
+        assert!(b_rx.recv_timeout(Duration::from_millis(500)).is_err());
 
         // Different host name: refused before the token header can reach the other host.
         let (c_port, c_rx) = one_shot_server(OK_RESPONSE.to_string());
-        let (d_port, _d_rx) = one_shot_server(redirect_to(&format!("http://localhost:{c_port}/steal")));
+        let (d_port, _d_rx) =
+            one_shot_server(redirect_to(&format!("http://localhost:{c_port}/steal")));
         assert!(send(format!("http://127.0.0.1:{d_port}/start")).is_err());
-        assert!(c_rx.recv_timeout(Duration::from_millis(500)).is_err(), "cross-host target was contacted");
+        assert!(
+            c_rx.recv_timeout(Duration::from_millis(500)).is_err(),
+            "cross-host target was contacted"
+        );
     }
 }

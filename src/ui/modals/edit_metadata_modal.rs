@@ -27,6 +27,8 @@ pub struct EditMetadataModal {
     item_id: String,
     item_name: String,
     item_type: String,
+    /// The server the item is on; `None` for the signed-in server.
+    origin: Option<String>,
     tab: EditMetadataTab,
 
     loading: bool,
@@ -83,6 +85,7 @@ impl EditMetadataModal {
         item_name: String,
         item_type: Option<String>,
         initial_identify: bool,
+        origin: Option<String>,
         cx: &mut Context<Self>,
     ) -> Self {
         let resolved_type = item_type.unwrap_or_else(|| "Movie".to_string());
@@ -198,6 +201,7 @@ impl EditMetadataModal {
             item_id,
             item_name,
             item_type: resolved_type,
+            origin,
             tab: if initial_identify {
                 EditMetadataTab::Identify
             } else {
@@ -250,7 +254,7 @@ impl EditMetadataModal {
     }
 
     fn load_editable_metadata(&mut self, auto_search_identify: bool, cx: &mut Context<Self>) {
-        let Some(sess) = self.app_state.read(cx).active_session.clone() else {
+        let Some(sess) = self.app_state.read(cx).admin_session(self.origin.as_deref()) else {
             self.loading = false;
             self.error_message = Some("No active Jellyfin session".to_string());
             return;
@@ -404,7 +408,7 @@ impl EditMetadataModal {
             cx.notify();
             return;
         }
-        let Some(sess) = self.app_state.read(cx).active_session.clone() else {
+        let Some(sess) = self.app_state.read(cx).admin_session(self.origin.as_deref()) else {
             self.error_message = Some("No active Jellyfin session".to_string());
             cx.notify();
             return;
@@ -461,7 +465,7 @@ impl EditMetadataModal {
             return;
         }
         self.confirm_refresh = false;
-        let Some(sess) = self.app_state.read(cx).active_session.clone() else {
+        let Some(sess) = self.app_state.read(cx).admin_session(self.origin.as_deref()) else {
             return;
         };
         self.error_message = None;
@@ -503,7 +507,7 @@ impl EditMetadataModal {
             return;
         }
         self.confirm_apply_idx = None;
-        let Some(sess) = self.app_state.read(cx).active_session.clone() else {
+        let Some(sess) = self.app_state.read(cx).admin_session(self.origin.as_deref()) else {
             return;
         };
         let name = self.identify_name_input.read(cx).text().trim().to_string();
@@ -597,7 +601,7 @@ impl EditMetadataModal {
         let Some(result) = self.search_results.get(idx).cloned() else {
             return;
         };
-        let Some(sess) = self.app_state.read(cx).active_session.clone() else {
+        let Some(sess) = self.app_state.read(cx).admin_session(self.origin.as_deref()) else {
             return;
         };
         let target_id = self
@@ -677,23 +681,9 @@ impl Render for EditMetadataModal {
             self.item_type.clone()
         };
 
-        div()
-            .id("edit-meta-backdrop")
-            .occlude()
-            .absolute()
-            .inset_0()
-            .bg(colors::overlay_backdrop())
-            .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
-            .flex()
+        super::modal_backdrop("edit-meta-backdrop")
             .items_center()
-            .justify_center()
             .p(px(24.))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.app_state.update(cx, |s, cx| {
-                    s.active_modal = None;
-                    cx.notify();
-                });
-            }))
             .child(
                 div()
                     .id("edit-meta-panel")
@@ -707,7 +697,6 @@ impl Render for EditMetadataModal {
                     .border_color(colors::border_subtle())
                     .shadow_2xl()
                     .overflow_hidden()
-                    .on_click(|_, _, cx| cx.stop_propagation())
                     .flex()
                     .flex_col()
                     // Header
@@ -750,7 +739,7 @@ impl Render for EditMetadataModal {
                                                 div()
                                                     .min_w(px(0.))
                                                     .truncate()
-                                                    .text_size(px(16.))
+                                                    .text_size(px(crate::ui::theme::ft(16.)))
                                                     .font_weight(gpui::FontWeight::BLACK)
                                                     .text_color(colors::text_primary())
                                                     .child(ellipsis(self.item_name.clone())),
@@ -765,7 +754,7 @@ impl Render for EditMetadataModal {
                                                     .border_1()
                                                     .border_color(colors::border_subtle())
                                                     .font_family(theme::FONT_MONO)
-                                                    .text_size(px(10.))
+                                                    .text_size(px(crate::ui::theme::ft(10.)))
                                                     .font_weight(gpui::FontWeight::BOLD)
                                                     .text_color(colors::text_muted())
                                                     .child(header_type.to_uppercase()),
@@ -831,7 +820,7 @@ impl Render for EditMetadataModal {
                                             .flex()
                                             .items_center()
                                             .gap(px(6.))
-                                            .text_size(px(12.))
+                                            .text_size(px(crate::ui::theme::ft(12.)))
                                             .font_weight(gpui::FontWeight::SEMIBOLD)
                                             .text_color(colors::text_secondary())
                                             .on_click(cx.listener(|this, _, _, cx| {
@@ -843,6 +832,7 @@ impl Render for EditMetadataModal {
                                                         item_id: iid,
                                                         item_name: iname,
                                                         item_type: itype,
+                                                        origin: this.origin.clone(),
                                                     });
                                                     cx.notify();
                                                 });
@@ -907,7 +897,7 @@ impl EditMetadataModal {
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(px(13.))
+                .text_size(px(crate::ui::theme::ft(13.)))
                 .text_color(colors::text_muted())
                 .child("Loading Jellyfin item metadata...")
                 .into_any_element();
@@ -973,8 +963,8 @@ impl EditMetadataModal {
                                 .bg(colors::pill_surface())
                                 .border_1()
                                 .border_color(colors::border_faint())
-                                .text_size(px(12.))
-                                .line_height(px(18.))
+                                .text_size(px(crate::ui::theme::ft(12.)))
+                                .line_height(px(crate::ui::theme::flh(18.)))
                                 .text_color(colors::text_muted())
                                 .child(self.overview_input.read(cx).text().to_string()),
                         )
@@ -1059,14 +1049,14 @@ impl EditMetadataModal {
                                     .gap(px(2.))
                                     .child(
                                         div()
-                                            .text_size(px(13.))
+                                            .text_size(px(crate::ui::theme::ft(13.)))
                                             .font_weight(gpui::FontWeight::BOLD)
                                             .text_color(colors::text_primary())
                                             .child("Lock metadata against future automatic refreshes"),
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(11.))
+                                            .text_size(px(crate::ui::theme::ft(11.)))
                                             .text_color(colors::text_muted())
                                             .child("Prevents Jellyfin scheduled scans from overwriting manual edits"),
                                     ),
@@ -1082,7 +1072,7 @@ impl EditMetadataModal {
                             } else {
                                 colors::pill_surface()
                             })
-                            .text_size(px(11.))
+                            .text_size(px(crate::ui::theme::ft(11.)))
                             .font_weight(gpui::FontWeight::BOLD)
                             .text_color(if lock {
                                 colors::canvas()
@@ -1123,7 +1113,7 @@ impl EditMetadataModal {
                     .flex()
                     .items_center()
                     .gap(px(7.))
-                    .text_size(px(12.))
+                    .text_size(px(crate::ui::theme::ft(12.)))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(colors::text_secondary())
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -1138,68 +1128,43 @@ impl EditMetadataModal {
             )
             .child(
                 div()
+                    .id("em-save")
+                    .cursor(CursorStyle::PointingHand)
+                    .px(px(18.))
+                    .py(px(8.))
+                    .rounded(radii::pill())
+                    .bg(if busy {
+                        colors::pill_surface()
+                    } else {
+                        colors::accent()
+                    })
                     .flex()
                     .items_center()
-                    .gap(px(10.))
-                    .child(
-                        div()
-                            .id("em-cancel")
-                            .cursor(CursorStyle::PointingHand)
-                            .px(px(14.))
-                            .py(px(8.))
-                            .rounded(radii::pill())
-                            .text_size(px(12.))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(colors::text_muted())
-                            .hover(|s| s.text_color(colors::text_primary()))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.app_state.update(cx, |s, cx| {
-                                    s.active_modal = None;
-                                    cx.notify();
-                                });
-                            }))
-                            .child("Cancel"),
-                    )
-                    .child(
-                        div()
-                            .id("em-save")
-                            .cursor(CursorStyle::PointingHand)
-                            .px(px(18.))
-                            .py(px(8.))
-                            .rounded(radii::pill())
-                            .bg(if busy {
-                                colors::pill_surface()
-                            } else {
-                                colors::accent()
-                            })
-                            .flex()
-                            .items_center()
-                            .gap(px(7.))
-                            .text_size(px(12.))
-                            .font_weight(gpui::FontWeight::EXTRA_BOLD)
-                            .text_color(if busy {
-                                colors::text_muted()
-                            } else {
-                                colors::on_accent()
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.save_metadata(cx);
-                            }))
-                            .child(icon(
-                                IconName::Check,
-                                13.,
-                                if busy {
-                                    colors::text_muted()
-                                } else {
-                                    colors::on_accent()
-                                },
-                            ))
-                            .child(if self.saving {
-                                "Saving..."
-                            } else {
-                                "Save Metadata"
-                            }),
-                    ),
+                    .gap(px(7.))
+                    .text_size(px(crate::ui::theme::ft(12.)))
+                    .font_weight(gpui::FontWeight::EXTRA_BOLD)
+                    .text_color(if busy {
+                        colors::text_muted()
+                    } else {
+                        colors::on_accent()
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.save_metadata(cx);
+                    }))
+                    .child(icon(
+                        IconName::Check,
+                        13.,
+                        if busy {
+                            colors::text_muted()
+                        } else {
+                            colors::on_accent()
+                        },
+                    ))
+                    .child(if self.saving {
+                        "Saving..."
+                    } else {
+                        "Save Metadata"
+                    }),
             )
     }
 
@@ -1235,7 +1200,7 @@ impl EditMetadataModal {
                         .flex()
                         .items_start()
                         .gap(px(9.))
-                        .text_size(px(12.))
+                        .text_size(px(crate::ui::theme::ft(12.)))
                         .text_color(colors::text_secondary())
                         .child(div().flex_shrink_0().pt(px(2.)).child(icon(IconName::Info, 14., colors::emerald_light())))
                         .child(div().flex_1().min_w(px(0.)).child(hint)),
@@ -1270,7 +1235,7 @@ impl EditMetadataModal {
                                     .flex()
                                     .items_center()
                                     .gap(px(7.))
-                                    .text_size(px(12.))
+                                    .text_size(px(crate::ui::theme::ft(12.)))
                                     .font_weight(gpui::FontWeight::EXTRA_BOLD)
                                     .text_color(colors::on_accent())
                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -1309,7 +1274,7 @@ impl EditMetadataModal {
                                     .flex()
                                     .items_center()
                                     .gap(px(7.))
-                                    .text_size(px(11.5))
+                                    .text_size(px(crate::ui::theme::ft(11.5)))
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(if replace_imgs {
                                         colors::emerald_light()
@@ -1344,7 +1309,7 @@ impl EditMetadataModal {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_size(px(13.))
+                    .text_size(px(crate::ui::theme::ft(13.)))
                     .text_color(colors::text_muted())
                     .child("Searching Jellyfin remote metadata providers...")
                     .into_any_element()
@@ -1354,7 +1319,7 @@ impl EditMetadataModal {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_size(px(13.))
+                    .text_size(px(crate::ui::theme::ft(13.)))
                     .text_color(colors::text_muted())
                     .child("Enter a title or Provider ID and click Search to browse matches.")
                     .into_any_element()
@@ -1364,7 +1329,7 @@ impl EditMetadataModal {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_size(px(13.))
+                    .text_size(px(crate::ui::theme::ft(13.)))
                     .text_color(colors::text_muted())
                     .child("No matches found. Try simplifying the title or clearing the year.")
                     .into_any_element()
@@ -1445,7 +1410,7 @@ impl EditMetadataModal {
                                             .gap(px(8.))
                                             .child(
                                                 div()
-                                                    .text_size(px(14.))
+                                                    .text_size(px(crate::ui::theme::ft(14.)))
                                                     .font_weight(gpui::FontWeight::BOLD)
                                                     .text_color(colors::text_primary())
                                                     .child(r.name.clone()),
@@ -1458,7 +1423,7 @@ impl EditMetadataModal {
                                                         .rounded(radii::small())
                                                         .bg(colors::pill_surface())
                                                         .font_family(theme::FONT_MONO)
-                                                        .text_size(px(11.))
+                                                        .text_size(px(crate::ui::theme::ft(11.)))
                                                         .text_color(colors::text_secondary())
                                                         .child(y.to_string()),
                                                 )
@@ -1473,7 +1438,7 @@ impl EditMetadataModal {
                                                         .border_1()
                                                         .border_color(colors::emerald_border())
                                                         .font_family(theme::FONT_MONO)
-                                                        .text_size(px(10.))
+                                                        .text_size(px(crate::ui::theme::ft(10.)))
                                                         .font_weight(gpui::FontWeight::BOLD)
                                                         .text_color(colors::emerald_light())
                                                         .child(prov),
@@ -1489,7 +1454,7 @@ impl EditMetadataModal {
                                                 .children(id_chips.into_iter().map(|chip| {
                                                     div()
                                                         .font_family(theme::FONT_MONO)
-                                                        .text_size(px(10.5))
+                                                        .text_size(px(crate::ui::theme::ft(10.5)))
                                                         .text_color(colors::text_muted())
                                                         .child(chip)
                                                 })),
@@ -1498,8 +1463,8 @@ impl EditMetadataModal {
                                     .when_some(r.overview.clone().filter(|o| !o.trim().is_empty()), |col, ov| {
                                         col.child(
                                             div()
-                                                .text_size(px(12.))
-                                                .line_height(px(17.))
+                                                .text_size(px(crate::ui::theme::ft(12.)))
+                                                .line_height(px(crate::ui::theme::flh(17.)))
                                                 .max_h(px(34.))
                                                 .overflow_hidden()
                                                 .text_color(colors::text_muted())
@@ -1523,7 +1488,7 @@ impl EditMetadataModal {
                                     .flex()
                                     .items_center()
                                     .gap(px(6.))
-                                    .text_size(px(12.))
+                                    .text_size(px(crate::ui::theme::ft(12.)))
                                     .font_weight(gpui::FontWeight::EXTRA_BOLD)
                                     .text_color(if is_applying {
                                         colors::text_muted()
@@ -1578,7 +1543,7 @@ fn tab_pill(
         .flex()
         .items_center()
         .gap(px(6.))
-        .text_size(px(12.))
+        .text_size(px(crate::ui::theme::ft(12.)))
         .font_weight(if active {
             gpui::FontWeight::EXTRA_BOLD
         } else {
@@ -1604,7 +1569,7 @@ fn tab_pill(
 
 fn section_label(label: &str) -> impl IntoElement {
     div()
-        .text_size(px(11.))
+        .text_size(px(crate::ui::theme::ft(11.)))
         .font_weight(gpui::FontWeight::BOLD)
         .text_color(colors::text_muted())
         .child(label.to_string())
@@ -1617,7 +1582,7 @@ fn labeled_field(label: &str, input: &Entity<TextInput>) -> impl IntoElement {
         .gap(px(5.))
         .child(
             div()
-                .text_size(px(11.5))
+                .text_size(px(crate::ui::theme::ft(11.5)))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .text_color(colors::text_secondary())
                 .child(label.to_string()),
@@ -1647,7 +1612,7 @@ fn error_banner(msg: &str) -> impl IntoElement {
         .flex()
         .items_center()
         .gap(px(9.))
-        .text_size(px(12.))
+        .text_size(px(crate::ui::theme::ft(12.)))
         .font_weight(gpui::FontWeight::MEDIUM)
         .text_color(colors::red_light())
         .child(icon(IconName::AlertCircle, 14., colors::red_light()))

@@ -45,7 +45,7 @@ pub fn render_live_tv_catalog(
                     .bg(colors::pill_surface())
                     .border_1()
                     .border_color(colors::border_subtle())
-                    .text_size(px(11.))
+                    .text_size(px(crate::ui::theme::ft(11.)))
                     .text_color(colors::text_muted())
                     .child(format!("{} channels", channels.len())),
             )
@@ -71,7 +71,7 @@ pub fn render_live_tv_catalog(
             .grid_cols(metrics.wide_cols)
             .gap(px(16.))
             .children(channels.iter().map(|ch| {
-                let tuning = state.live_tv_tuning.as_deref() == Some(ch.id.as_str());
+                let tuning = state.live_tv_tuning.as_deref() == Some(ch.ui_key().as_str());
                 channel_card(ch, card_h, ui_scale, now, tuning, entity.clone())
             }))
             .into_any_element()
@@ -97,7 +97,7 @@ fn channel_card(
     tuning: bool,
     entity: Entity<CrustyFinState>,
 ) -> impl IntoElement {
-    let key = format!("live-ch-{}", ch.id);
+    let key = format!("live-ch-{}", ch.ui_key());
     let hover_key = key.clone();
     let t = transitions::is_hover_animated(&key);
     let grow = lerp_f32(0.0, 3.5 * ui_scale, t);
@@ -110,7 +110,7 @@ fn channel_card(
         Some(url) => {
             let fallback_name = name.clone();
             img(SharedUri::from(url))
-                .id(SharedString::from(format!("live-logo-{}", ch.id)))
+                .id(SharedString::from(format!("live-logo-{}", ch.ui_key())))
                 .max_w(px(card_h * 1.25))
                 .max_h(px(card_h * 0.5))
                 .object_fit(ObjectFit::Contain)
@@ -121,7 +121,7 @@ fn channel_card(
     };
 
     div()
-        .id(SharedString::from(format!("live-wrap-{}", ch.id)))
+        .id(SharedString::from(format!("live-wrap-{}", ch.ui_key())))
         .flex()
         .flex_col()
         .gap(px(10. * ui_scale))
@@ -166,7 +166,7 @@ fn channel_card(
                                     .rounded(radii::pill())
                                     .bg(colors::cream_badge())
                                     .font_family(theme::FONT_MONO)
-                                    .text_size(px(10.))
+                                    .text_size(px(crate::ui::theme::ft(10.)))
                                     .font_weight(gpui::FontWeight::EXTRA_BOLD)
                                     .text_color(colors::black())
                                     .child(num),
@@ -184,7 +184,7 @@ fn channel_card(
                                 .py(px(3.))
                                 .rounded(radii::pill())
                                 .bg(gpui::rgba(0x000000A0))
-                                .text_size(px(10.))
+                                .text_size(px(crate::ui::theme::ft(10.)))
                                 .font_weight(gpui::FontWeight::EXTRA_BOLD)
                                 .text_color(colors::white())
                                 .child(div().size(px(6.)).rounded(radii::pill()).bg(gpui::rgb(0xEF4444)))
@@ -212,7 +212,7 @@ fn channel_card(
                                 .justify_center()
                                 .when(tuning, |d| {
                                     d.bg(gpui::rgba(0x000000A8))
-                                        .text_size(px(13.))
+                                        .text_size(px(crate::ui::theme::ft(13.)))
                                         .font_weight(gpui::FontWeight::BOLD)
                                         .text_color(colors::white())
                                         .child("Tuning…")
@@ -248,7 +248,7 @@ fn channel_card(
                 .px(px(2.))
                 .child(
                     div()
-                        .text_size(px(14. * ui_scale))
+                        .text_size(px(crate::ui::theme::ft(14. * ui_scale)))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(colors::text_primary())
                         .truncate()
@@ -258,7 +258,7 @@ fn channel_card(
                 )
                 .child(
                     div()
-                        .text_size(px(12. * ui_scale))
+                        .text_size(px(crate::ui::theme::ft(12. * ui_scale)))
                         .text_color(colors::text_muted())
                         .truncate()
                         .child(ellipsis(match &program {
@@ -281,7 +281,7 @@ fn channel_card(
 fn channel_name_art(name: String) -> impl IntoElement {
     div()
         .px(px(16.))
-        .text_size(px(20.))
+        .text_size(px(crate::ui::theme::ft(20.)))
         .font_weight(gpui::FontWeight::EXTRA_BOLD)
         .text_color(colors::text_secondary())
         .child(name)
@@ -298,7 +298,7 @@ fn notice(ic: IconName, title: &str, detail: Option<String>) -> gpui::Div {
         .child(icon(ic, 28., colors::text_muted()))
         .child(
             div()
-                .text_size(px(16.))
+                .text_size(px(crate::ui::theme::ft(16.)))
                 .font_weight(gpui::FontWeight::BOLD)
                 .text_color(colors::text_primary())
                 .child(title.to_string()),
@@ -308,7 +308,7 @@ fn notice(ic: IconName, title: &str, detail: Option<String>) -> gpui::Div {
                 div()
                     .max_w(px(460.))
                     .text_center()
-                    .text_size(px(13.))
+                    .text_size(px(crate::ui::theme::ft(13.)))
                     .text_color(colors::text_muted())
                     .child(text),
             )
@@ -326,7 +326,7 @@ fn retry_button(on_click: impl Fn(&mut gpui::App) + 'static) -> impl IntoElement
         .cursor(CursorStyle::PointingHand)
         .border_1()
         .border_color(lerp_hsla(colors::border_medium(), colors::accent(), t))
-        .text_size(px(13.))
+        .text_size(px(crate::ui::theme::ft(13.)))
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .text_color(colors::text_primary())
         .on_hover(|h, window, cx| {

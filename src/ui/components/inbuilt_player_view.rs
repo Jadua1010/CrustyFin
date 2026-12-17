@@ -8,8 +8,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Animation, AnimationExt, AnyWindowHandle, App, Bounds, ClipboardItem, Context, Corners,
-    CursorStyle, Element, ElementId, Entity, FocusHandle, Focusable, GlobalElementId, Hitbox,
+    Animation, AnimationExt, AnyWindowHandle, App, Bounds, ClipboardItem, ContentMask, Context,
+    Corners, CursorStyle, Element, ElementId, Entity, FocusHandle, Focusable, GlobalElementId, Hitbox,
     InspectorElementId, IntoElement, IsZero, KeyDownEvent, LayoutId, MouseButton, ObjectFit, Pixels, Render,
     RenderImage, ScrollHandle, SharedString, SharedUri, Style, Window, WindowBounds,
     WindowControlArea, WindowKind, WindowOptions, div, img, linear_color_stop, linear_gradient,
@@ -23,10 +23,13 @@ use crate::backend::inbuilt_player::{
 };
 use crate::backend::metadata::{format_date_ymd, truncate_text_at_word};
 use crate::backend::models::{
-    MediaItem, MediaSegment, MediaSegmentKind, SeasonItem, SubtitleBgStyle, SubtitleColorPreset,
-    SubtitleSizePreset, SubtitleStyleSettings, UpNextWindow, active_skip_segment, entered_by_playback,
-    matching_source_id, next_episode_after, up_next_window,
+    JellyfinSession, MediaItem, MediaSegment, MediaSegmentKind, SeasonItem, SubtitleBgStyle,
+    SubtitleColorPreset, SubtitleSizePreset, SubtitleStyleSettings, TrickplayCell, TrickplayInfo,
+    UpNextWindow, active_skip_segment, entered_by_playback, matching_source, next_episode_after,
+    up_next_window,
 };
+use crate::backend::federation;
+use crate::backend::models::FederatedItemRef;
 use crate::backend::normalizer::build_image_url;
 use crate::ui::app_state::CrustyFinState;
 use crate::ui::icons::{IconName, icon};
@@ -55,6 +58,36 @@ const AUTO_SKIP_NOTICE_MS: u64 = 5000;
 const SHOW_SKIP_QUESTION_MS: u64 = 12000;
 /// How long the confirmation after answering "Always skip" stays up.
 const SKIP_CONFIRM_MS: u64 = 3500;
+/// Trickplay frames are requested at this width, Jellyfin's default.
+const TRICKPLAY_TARGET_WIDTH: u32 = 320;
+/// Decoded trickplay sheets kept for the playing item. A 10 × 10 sheet of 320-pixel frames is
+/// about 17 MB, and each covers about 16 minutes at Jellyfin's default 10-second interval.
+const TRICKPLAY_SHEETS_KEPT: usize = 3;
+/// Width of the seek-bar preview frame, before the player's UI scale.
+const TRICKPLAY_PREVIEW_W: f32 = 224.0;
+/// The largest trickplay sheet decoded, in pixels per side.
+const TRICKPLAY_MAX_SHEET_SIDE: u32 = 16_384;
+
+/// The playing version's trickplay frames, and the sheets fetched so far.
+struct Trickplay {
+    server: Option<String>,
+    item_id: String,
+    source_id: Option<String>,
+    session: JellyfinSession,
+    info: TrickplayInfo,
+    /// Decoded sheets, least recently used first.
+    sheets: Vec<(u32, Arc<RenderImage>)>,
+    /// Sheets being fetched.
+    pending: HashSet<u32>,
+    /// Sheets that could not be loaded. They are not requested again for this item.
+    failed: HashSet<u32>,
+}
+
+impl Trickplay {
+    fn is_for(&self, server: &Option<String>, item_id: &str, source_id: &Option<String>) -> bool {
+        &self.server == server && self.item_id == item_id && &self.source_id == source_id
+    }
+}
 
 /// After a manual intro skip: the offer to skip this show's intros automatically from now on.
 #[derive(Clone)]
@@ -121,8 +154,8 @@ impl LiveReportThrottle {
         }
         let elapsed = self.last_sent_at.elapsed();
         let pause_changed = self.last_paused.map(|p| p != snap.paused).unwrap_or(false);
-        let seek_jumped =
-            (snap.position_secs - self.last_pos_secs).abs() >= 8.0 && elapsed >= Duration::from_secs(1);
+        let seek_jumped = (snap.position_secs - self.last_pos_secs).abs() >= 8.0
+            && elapsed >= Duration::from_secs(1);
 
         if pause_changed || seek_jumped || elapsed >= Duration::from_secs(5) {
             let event_name = if pause_changed {
@@ -134,9 +167,10 @@ impl LiveReportThrottle {
             self.last_paused = Some(snap.paused);
             self.last_pos_secs = snap.position_secs;
             let item_id = sess.item.id.clone();
+            let server = sess.item.origin_server_id.as_deref().unwrap_or_default();
             let pos_round = snap.position_secs.round() as i64;
             app_state.update(cx, |state, _| {
-                state.update_local_playback_position(&item_id, pos_round);
+                state.update_local_playback_position(server, &item_id, pos_round);
             });
             sess.reporter
                 .report_progress(snap.position_secs, snap.paused, event_name);
@@ -169,6 +203,8 @@ pub struct InbuiltPlayerView {
     dragging_volume: bool,
     seek_hovered: bool,
     hover_seek_secs: Option<f64>,
+    /// Preview frames for the seek bar, when the server generated trickplay for this version.
+    trickplay: Option<Trickplay>,
     subtitles_menu_open: bool,
     audio_menu_open: bool,
     info_panel_open: bool,
@@ -235,6 +271,7 @@ impl InbuiltPlayerView {
             dragging_volume: false,
             seek_hovered: false,
             hover_seek_secs: None,
+            trickplay: None,
             subtitles_menu_open: false,
             audio_menu_open: false,
             info_panel_open: false,
@@ -271,6 +308,7 @@ impl InbuiltPlayerView {
             let _ = this.update(cx, |this, cx| {
                 this.fetch_series_episodes_if_needed(cx);
                 this.fetch_media_segments(cx);
+                this.fetch_trickplay(cx);
             });
         })
         .detach();
@@ -290,7 +328,7 @@ impl InbuiltPlayerView {
             let mut ticks: u64 = 0;
             let mut throttle = LiveReportThrottle::new(initial_pos);
             loop {
-                cx.background_executor().timer(Duration::from_millis(16)).await;
+                cx.background_executor().timer(Duration::from_millis(50)).await;
                 ticks += 1;
                 let mut should_stop = false;
                 let _ = this.update(cx, |this, cx| {
@@ -348,7 +386,7 @@ impl InbuiltPlayerView {
                     if new_seq != this.last_frame_seq
                         || pos_changed
                         || prompt_changed
-                        || ticks.is_multiple_of(15)
+                        || ticks.is_multiple_of(5)
                     {
                         cx.notify();
                     }
@@ -361,60 +399,53 @@ impl InbuiltPlayerView {
         .detach();
     }
 
+    /// Load the playing show's seasons (from every server holding it) and the playing season's
+    /// episodes, for the episodes drawer and "Up next".
     fn fetch_series_episodes_if_needed(&mut self, cx: &mut Context<Self>) {
         let Some(sess_item) = self.session.as_ref().map(|s| s.item.clone()) else {
             return;
         };
-        let Some(series_id) = sess_item.series_id.clone().filter(|s| !s.is_empty()) else {
+        if sess_item.series_id.as_deref().is_none_or(str::is_empty) {
             return;
+        }
+        let (pool, series_origins, jf) = {
+            let st = self.app_state.read(cx);
+            (
+                st.pool_view(),
+                st.series_origins_for(&sess_item),
+                st.jellyfin.clone(),
+            )
         };
-        let Some(jelly_sess) = self.app_state.read(cx).active_session.clone() else {
-            return;
-        };
-        let jf = self.app_state.read(cx).jellyfin.clone();
-        let initial_season_id = sess_item.season_id.clone();
+        let initial_season_id = sess_item
+            .season_id
+            .as_deref()
+            .map(|id| SeasonItem::key_for(sess_item.origin_server_id.as_deref(), id));
         let initial_season_num = sess_item.season_number;
 
         self.episodes_loading = true;
         cx.spawn(async move |this, cx| {
             let res = crate::tokio_rt::run_tokio(async move {
-                let seasons = jf
-                    .fetch_typed_show_seasons(
-                        &jelly_sess.server_url,
-                        &jelly_sess.user_id,
-                        &series_id,
-                        &jelly_sess.token,
-                    )
-                    .await
-                    .unwrap_or_default();
-
-                let target_sid = initial_season_id
-                    .clone()
-                    .filter(|sid| seasons.iter().any(|s| &s.id == sid))
+                let seasons = pool.fetch_merged_seasons(&jf, &series_origins).await;
+                let target = initial_season_id
+                    .as_ref()
+                    .and_then(|sid| seasons.iter().find(|s| s.contains_key(sid)))
                     .or_else(|| {
-                        initial_season_num.and_then(|sn| {
-                            seasons
-                                .iter()
-                                .find(|s| s.season_number == sn)
-                                .map(|s| s.id.clone())
-                        })
+                        initial_season_num
+                            .and_then(|sn| seasons.iter().find(|s| s.season_number == sn))
                     })
-                    .or_else(|| seasons.first().map(|s| s.id.clone()));
-
-                let eps = if let Some(sid) = target_sid.as_deref() {
-                    jf.fetch_typed_season_episodes(
-                        &jelly_sess.server_url,
-                        &jelly_sess.user_id,
-                        &series_id,
-                        sid,
-                        &jelly_sess.token,
-                    )
-                    .await
-                    .unwrap_or_default()
-                } else {
-                    Vec::new()
+                    .or_else(|| seasons.first());
+                let target_sid = target.map(SeasonItem::key);
+                let eps = match target {
+                    Some(season) => pool
+                        .fetch_merged_episodes(
+                            &jf,
+                            &federation::season_origins(season),
+                            &series_origins,
+                        )
+                        .await
+                        .unwrap_or_default(),
+                    None => Vec::new(),
                 };
-
                 anyhow::Ok((seasons, target_sid, eps))
             })
             .await;
@@ -434,6 +465,27 @@ impl InbuiltPlayerView {
         .detach();
     }
 
+    /// What fetching a season's episodes needs: the servers, every server's copy of the season
+    /// and of the show.
+    fn season_fetch_plan(
+        &self,
+        season_id: &str,
+        cx: &App,
+    ) -> Option<(
+        crate::ui::app_state::PoolView,
+        Vec<FederatedItemRef>,
+        Vec<FederatedItemRef>,
+    )> {
+        let item = &self.session.as_ref()?.item;
+        let st = self.app_state.read(cx);
+        let season_origins = self
+            .seasons
+            .iter()
+            .find(|s| s.key() == season_id)
+            .map(federation::season_origins)?;
+        Some((st.pool_view(), season_origins, st.series_origins_for(item)))
+    }
+
     fn load_drawer_season(&mut self, season_id: String, cx: &mut Context<Self>) {
         self.drawer_season_id = Some(season_id.clone());
         self.season_dropdown_open = false;
@@ -445,15 +497,7 @@ impl InbuiltPlayerView {
             return;
         }
 
-        let Some(series_id) = self
-            .session
-            .as_ref()
-            .and_then(|s| s.item.series_id.clone())
-            .filter(|s| !s.is_empty())
-        else {
-            return;
-        };
-        let Some(jelly_sess) = self.app_state.read(cx).active_session.clone() else {
+        let Some((pool, season_origins, series_origins)) = self.season_fetch_plan(&season_id, cx) else {
             return;
         };
         let jf = self.app_state.read(cx).jellyfin.clone();
@@ -461,16 +505,9 @@ impl InbuiltPlayerView {
         cx.notify();
 
         cx.spawn(async move |this, cx| {
-            let sid_c = season_id.clone();
             let res = crate::tokio_rt::run_tokio(async move {
-                jf.fetch_typed_season_episodes(
-                    &jelly_sess.server_url,
-                    &jelly_sess.user_id,
-                    &series_id,
-                    &sid_c,
-                    &jelly_sess.token,
-                )
-                .await
+                pool.fetch_merged_episodes(&jf, &season_origins, &series_origins)
+                    .await
             })
             .await;
 
@@ -493,9 +530,10 @@ impl InbuiltPlayerView {
     ) {
         self.touch_activity();
         if let Some(cur) = self.session.as_ref()
-            && cur.item.id == ep.id {
-                return;
-            }
+            && ep.has_origin(cur.item.origin_server_id.as_deref(), &cur.item.id)
+        {
+            return;
+        }
 
         // Stay on the version being watched (4K, 1080p, ...) if the next episode has it too.
         let same_version = self.session.as_ref().and_then(|cur| {
@@ -505,18 +543,22 @@ impl InbuiltPlayerView {
                 .as_deref()?
                 .iter()
                 .find(|s| Some(&s.id) == cur.source_id.as_ref())?;
-            matching_source_id(playing, ep.media_sources.as_deref()?).map(str::to_owned)
+            matching_source(playing, ep.media_sources.as_deref()?).map(|s| s.key())
         });
         let req_opt = self.app_state.read(cx).build_inbuilt_playback_request(
             &ep,
-            same_version.as_deref(),
+            same_version.as_ref(),
             None,
             None,
             true,
         );
-        let Some((req, source_id, is_local, method_label)) = req_opt else {
+        let Some((req, source_id, is_local, method_label, played)) = req_opt else {
             self.app_state.update(cx, |s, cx| {
-                s.show_toast("Cannot build playback request for selected episode", true, cx);
+                s.show_toast(
+                    "Cannot build playback request for selected episode",
+                    true,
+                    cx,
+                );
             });
             return;
         };
@@ -532,7 +574,7 @@ impl InbuiltPlayerView {
         let stream_url = req.stream_url.clone();
         let title = req.title.clone();
         let reporter = self.app_state.read(cx).create_playback_reporter(
-            &ep.id,
+            &played,
             source_id.clone(),
             req.start_seconds.unwrap_or(0) as f64,
         );
@@ -541,7 +583,7 @@ impl InbuiltPlayerView {
             Ok(player) => {
                 let next_sess = InbuiltPlaybackSession {
                     player: Arc::new(player),
-                    item: ep,
+                    item: played,
                     source_id,
                     stream_url,
                     stream_method_label: method_label,
@@ -555,16 +597,25 @@ impl InbuiltPlayerView {
                 if let Some(prev_img) = self.current_frame.take() {
                     cx.drop_image(prev_img, window.as_deref_mut());
                 }
+                self.release_trickplay(window.as_deref_mut(), cx);
                 self.paused_since = None;
                 self.episodes_drawer_open = false;
                 self.season_dropdown_open = false;
                 self.start_poll_loop(cx);
                 self.fetch_media_segments(cx);
+                self.fetch_trickplay(cx);
                 cx.notify();
             }
             Err(e) => {
                 self.app_state.update(cx, |s, cx| {
-                    s.show_toast(format!("Failed switching episode: {}", crate::backend::jellyfin::user_facing_error(&e)), true, cx);
+                    s.show_toast(
+                        format!(
+                            "Failed switching episode: {}",
+                            crate::backend::jellyfin::user_facing_error(&e)
+                        ),
+                        true,
+                        cx,
+                    );
                 });
                 self.close_player(window, cx);
             }
@@ -595,10 +646,11 @@ impl InbuiltPlayerView {
         {
             return;
         }
-        let Some(jelly_sess) = self.app_state.read(cx).active_session.clone() else {
+        let Some(jelly_sess) = self.app_state.read(cx).session_for_item(&item) else {
             return;
         };
         let jf = self.app_state.read(cx).jellyfin.clone();
+        let server = item.origin_server_id;
         let item_id = item.id;
 
         cx.spawn(async move |this, cx| {
@@ -613,7 +665,7 @@ impl InbuiltPlayerView {
                 let still_playing = this
                     .session
                     .as_ref()
-                    .is_some_and(|s| s.item.id == item_id);
+                    .is_some_and(|s| s.item.id == item_id && s.item.origin_server_id == server);
                 if !still_playing {
                     return;
                 }
@@ -632,6 +684,193 @@ impl InbuiltPlayerView {
             });
         })
         .detach();
+    }
+
+    /// Forget the trickplay frames and free their textures.
+    fn release_trickplay(&mut self, mut window: Option<&mut Window>, cx: &mut Context<Self>) {
+        if let Some(tp) = self.trickplay.take() {
+            for (_, sheet) in tp.sheets {
+                cx.drop_image(sheet, window.as_deref_mut());
+            }
+        }
+    }
+
+    /// Ask the playing version's server whether it generated trickplay frames. Each item starts
+    /// with none, so a slow reply never shows the previous episode's frames.
+    fn fetch_trickplay(&mut self, cx: &mut Context<Self>) {
+        self.release_trickplay(None, cx);
+        let Some(sess) = self.session.as_ref() else {
+            return;
+        };
+        // Songs and Live TV channels have no trickplay.
+        if sess
+            .item
+            .media_type
+            .as_deref()
+            .is_some_and(|t| t.eq_ignore_ascii_case("Audio") || t.eq_ignore_ascii_case("TvChannel"))
+        {
+            return;
+        }
+        let Some(jelly_sess) = self.app_state.read(cx).session_for_item(&sess.item) else {
+            return;
+        };
+        let jf = self.app_state.read(cx).jellyfin.clone();
+        let server = sess.item.origin_server_id.clone();
+        let item_id = sess.item.id.clone();
+        let source_id = sess.source_id.clone();
+
+        cx.spawn(async move |this, cx| {
+            let req = (jelly_sess.clone(), item_id.clone(), source_id.clone());
+            let res = crate::tokio_rt::run_tokio(async move {
+                let (s, item_id, source_id) = req;
+                jf.fetch_trickplay_info(
+                    &s.server_url,
+                    &s.user_id,
+                    &item_id,
+                    source_id.as_deref(),
+                    TRICKPLAY_TARGET_WIDTH,
+                    &s.token,
+                )
+                .await
+            })
+            .await;
+
+            let _ = this.update(cx, |this, cx| {
+                let still_playing = this.session.as_ref().is_some_and(|s| {
+                    s.item.id == item_id
+                        && s.item.origin_server_id == server
+                        && s.source_id == source_id
+                });
+                if !still_playing || this.trickplay.is_some() {
+                    return;
+                }
+                match res {
+                    Ok(Some(info)) => {
+                        this.trickplay = Some(Trickplay {
+                            server,
+                            item_id,
+                            source_id,
+                            session: jelly_sess,
+                            info,
+                            sheets: Vec::new(),
+                            pending: HashSet::new(),
+                            failed: HashSet::new(),
+                        });
+                        this.request_trickplay_sheet(cx);
+                        cx.notify();
+                    }
+                    Ok(None) => {}
+                    Err(e) => log::warn!("No trickplay for {}: {:#}", item_id, e),
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Fetch the sheet holding the frame under the pointer, unless it is loaded or on its way.
+    fn request_trickplay_sheet(&mut self, cx: &mut Context<Self>) {
+        let Some(secs) = self
+            .hover_seek_secs
+            .filter(|_| self.seek_hovered || self.dragging_seek)
+        else {
+            return;
+        };
+        let Some(tp) = self.trickplay.as_mut() else {
+            return;
+        };
+        let Some(cell) = tp.info.cell_at(secs) else {
+            return;
+        };
+        let sheet = cell.sheet;
+        if let Some(pos) = tp.sheets.iter().position(|(i, _)| *i == sheet) {
+            let used = tp.sheets.remove(pos);
+            tp.sheets.push(used);
+            return;
+        }
+        if tp.pending.contains(&sheet) || tp.failed.contains(&sheet) {
+            return;
+        }
+        tp.pending.insert(sheet);
+        let jf = self.app_state.read(cx).jellyfin.clone();
+        let jelly_sess = tp.session.clone();
+        let server = tp.server.clone();
+        let item_id = tp.item_id.clone();
+        let source_id = tp.source_id.clone();
+        let width = tp.info.width;
+
+        cx.spawn(async move |this, cx| {
+            let req = (item_id.clone(), source_id.clone());
+            let fetched = crate::tokio_rt::run_tokio(async move {
+                let (item_id, source_id) = req;
+                jf.fetch_trickplay_sheet(
+                    &jelly_sess.server_url,
+                    &item_id,
+                    source_id.as_deref(),
+                    width,
+                    sheet,
+                    &jelly_sess.token,
+                )
+                .await
+            })
+            .await;
+            let decoded = match fetched {
+                Ok(bytes) => {
+                    cx.background_executor()
+                        .spawn(async move { decode_trickplay_sheet(&bytes) })
+                        .await
+                }
+                Err(e) => Err(e),
+            };
+
+            let _ = this.update(cx, |this, cx| {
+                let Some(tp) = this
+                    .trickplay
+                    .as_mut()
+                    .filter(|tp| tp.is_for(&server, &item_id, &source_id))
+                else {
+                    return;
+                };
+                tp.pending.remove(&sheet);
+                match decoded {
+                    Ok(image) => {
+                        if tp.sheets.iter().any(|(i, _)| *i == sheet) {
+                            return;
+                        }
+                        tp.sheets.push((sheet, image));
+                        if tp.sheets.len() > TRICKPLAY_SHEETS_KEPT {
+                            let (_, oldest) = tp.sheets.remove(0);
+                            cx.drop_image(oldest, None);
+                        }
+                        cx.notify();
+                    }
+                    Err(e) => {
+                        log::warn!("Trickplay sheet {} of {} failed: {:#}", sheet, item_id, e);
+                        tp.failed.insert(sheet);
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The trickplay frame for `secs`, and its sheet once loaded. `None` when there is no
+    /// trickplay or that sheet failed.
+    fn trickplay_preview(
+        &self,
+        secs: f64,
+    ) -> Option<(TrickplayInfo, TrickplayCell, Option<Arc<RenderImage>>)> {
+        let tp = self.trickplay.as_ref()?;
+        let cell = tp.info.cell_at(secs)?;
+        if tp.failed.contains(&cell.sheet) {
+            return None;
+        }
+        let sheet = tp
+            .sheets
+            .iter()
+            .find(|(i, _)| *i == cell.sheet)
+            .map(|(_, s)| s.clone());
+        Some((tp.info, cell, sheet))
     }
 
     /// Track which segment the playhead is in, skipping intros on entry when `auto_skip_intros`
@@ -761,23 +1000,38 @@ impl InbuiltPlayerView {
             .next_season_id(&season_id)
             .and_then(|id| self.episodes_by_season.get(&id))
             .map(Vec::as_slice);
-        next_episode_after(&item.id, current, next_season).cloned()
+        next_episode_after(
+            item.origin_server_id.as_deref(),
+            &item.id,
+            current,
+            next_season,
+        )
+        .cloned()
     }
 
     fn current_season_id(&self) -> Option<String> {
         let item = &self.session.as_ref()?.item;
         item.season_id
-            .clone()
-            .filter(|id| self.episodes_by_season.contains_key(id))
+            .as_deref()
+            .and_then(|id| {
+                let key = SeasonItem::key_for(item.origin_server_id.as_deref(), id);
+                self.seasons
+                    .iter()
+                    .find(|s| s.contains_key(&key))
+                    .map(SeasonItem::key)
+            })
             .or_else(|| {
                 let sn = item.season_number?;
-                self.seasons.iter().find(|s| s.season_number == sn).map(|s| s.id.clone())
+                self.seasons
+                    .iter()
+                    .find(|s| s.season_number == sn)
+                    .map(SeasonItem::key)
             })
     }
 
     fn next_season_id(&self, season_id: &str) -> Option<String> {
-        let pos = self.seasons.iter().position(|s| s.id == season_id)?;
-        self.seasons.get(pos + 1).map(|s| s.id.clone())
+        let pos = self.seasons.iter().position(|s| s.key() == season_id)?;
+        self.seasons.get(pos + 1).map(SeasonItem::key)
     }
 
     fn auto_play_next_enabled(&self, cx: &App) -> bool {
@@ -830,29 +1084,15 @@ impl InbuiltPlayerView {
         if self.episodes_by_season.contains_key(&next_id) || !self.prefetching_seasons.insert(next_id.clone()) {
             return;
         }
-        let Some(series_id) = self
-            .session
-            .as_ref()
-            .and_then(|s| s.item.series_id.clone())
-            .filter(|s| !s.is_empty())
-        else {
-            return;
-        };
-        let Some(jelly_sess) = self.app_state.read(cx).active_session.clone() else {
+        let Some((pool, season_origins, series_origins)) = self.season_fetch_plan(&next_id, cx) else {
+            self.prefetching_seasons.remove(&next_id);
             return;
         };
         let jf = self.app_state.read(cx).jellyfin.clone();
         cx.spawn(async move |this, cx| {
-            let sid = next_id.clone();
             let res = crate::tokio_rt::run_tokio(async move {
-                jf.fetch_typed_season_episodes(
-                    &jelly_sess.server_url,
-                    &jelly_sess.user_id,
-                    &series_id,
-                    &sid,
-                    &jelly_sess.token,
-                )
-                .await
+                pool.fetch_merged_episodes(&jf, &season_origins, &series_origins)
+                    .await
             })
             .await;
             let _ = this.update(cx, |this, cx| {
@@ -918,9 +1158,20 @@ impl InbuiltPlayerView {
         if let Some(img) = self.current_frame.take() {
             cx.drop_image(img, Some(window));
         }
+        self.release_trickplay(Some(&mut *window), cx);
 
         let state_entity = self.app_state.clone();
         let main_handle = window.window_handle();
+        let target_display_id = window.display(cx).map(|d| d.id());
+        #[cfg(target_os = "windows")]
+        let main_hwnd_raw: Option<isize> = raw_window_handle::HasWindowHandle::window_handle(window)
+            .ok()
+            .and_then(|h| match h.as_raw() {
+                raw_window_handle::RawWindowHandle::Win32(w) => Some(w.hwnd.get()),
+                _ => None,
+            });
+        #[cfg(not(target_os = "windows"))]
+        let main_hwnd_raw: Option<isize> = None;
 
         self.app_state.update(cx, |state, cx| {
             state.active_inbuilt_player = None;
@@ -929,8 +1180,14 @@ impl InbuiltPlayerView {
         });
 
         window.defer(cx, move |_win, app| {
-            if let Err(err) = open_pip_window(state_entity.clone(), sess.clone(), main_handle, app)
-            {
+            if let Err(err) = open_pip_window(
+                state_entity.clone(),
+                sess.clone(),
+                main_handle,
+                target_display_id,
+                main_hwnd_raw,
+                app,
+            ) {
                 state_entity.update(app, |s, cx| {
                     s.show_toast(format!("Failed opening PiP: {}", crate::backend::jellyfin::user_facing_error(&err)), true, cx);
                     s.activate_inbuilt_session(sess, cx);
@@ -959,6 +1216,7 @@ impl InbuiltPlayerView {
         if let Some(img) = self.current_frame.take() {
             cx.drop_image(img, None);
         }
+        self.release_trickplay(None, cx);
         cx.notify();
         stopped
     }
@@ -981,6 +1239,7 @@ impl InbuiltPlayerView {
             if let Some(img) = self.current_frame.take() {
                 cx.drop_image(img, Some(window));
             }
+            self.release_trickplay(Some(&mut *window), cx);
             if window.is_fullscreen() {
                 window.toggle_fullscreen();
             }
@@ -988,6 +1247,7 @@ impl InbuiltPlayerView {
             if let Some(img) = self.current_frame.take() {
                 cx.drop_image(img, None);
             }
+            self.release_trickplay(None, cx);
             cx.defer(|app| {
                 for handle in app.windows() {
                     let _ = handle.update(app, |_, win, _| {
@@ -1019,30 +1279,15 @@ impl InbuiltPlayerView {
     }
 
     fn pull_pending_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let vp = window.viewport_size();
-        let scale = window.scale_factor();
-        let vp_w = (f32::from(vp.width) * scale).round().max(320.0) as u32;
-        let vp_h = (f32::from(vp.height) * scale).round().max(180.0) as u32;
-        self.viewport_px.set((vp_w, vp_h));
         if let Some(sess) = self.session.as_ref() {
-            sess.player.set_target_size(vp_w, vp_h);
-            let seq = sess.player.frame_seq();
-            if seq != self.last_frame_seq
-                && let Some(RawVideoFrame {
-                    width,
-                    height,
-                    bgra,
-                }) = sess.player.take_latest_frame()
-                    && let Some(buf) =
-                        ImageBuffer::<Rgba<u8>, Vec<u8>>::from_raw(width, height, bgra)
-                    {
-                        let next_img =
-                            Arc::new(RenderImage::new(SmallVec::from_elem(Frame::new(buf), 1)));
-                        if let Some(prev) = self.current_frame.replace(next_img) {
-                            cx.drop_image(prev, Some(window));
-                        }
-                        self.last_frame_seq = seq;
-                    }
+            pull_frame_for_session(
+                sess,
+                &self.viewport_px,
+                &mut self.last_frame_seq,
+                &mut self.current_frame,
+                window,
+                cx,
+            );
         }
     }
 
@@ -1258,9 +1503,15 @@ impl Render for InbuiltPlayerView {
             self.focus_handle.focus(window);
         }
 
+        if let Some(sess) = self.session.as_ref() {
+            sess.player.set_stats_enabled(self.info_panel_open);
+        }
         self.pull_pending_frame(window, cx);
 
         let snap = self.snapshot.clone();
+        if !snap.paused && snap.file_loaded && !snap.eof_reached && snap.error.is_none() {
+            window.request_animation_frame();
+        }
         let has_popover_open = self.subtitles_menu_open
             || self.audio_menu_open
             || self.info_panel_open
@@ -1291,17 +1542,20 @@ impl Render for InbuiltPlayerView {
 
         let is_fullscreen = window.is_fullscreen();
         let vp = window.viewport_size();
-        let (sub_style, active_session, mpv_cfg_cache_mb, ui_scale) = {
+        let (sub_style, active_session, mpv_cfg_cache_mb, home_prefs) = {
             let s = self.app_state.read(cx);
             (
                 s.subtitle_settings,
-                s.active_session.clone(),
+                self.session.as_ref().and_then(|p| s.session_for_item(&p.item)),
                 s.mpv_settings.cache_size.clone(),
-                s.home_prefs.ui_scale,
+                s.home_prefs.clone(),
             )
         };
-        let metrics =
-            theme::DisplayMetrics::compute(f32::from(vp.width), f32::from(vp.height), ui_scale);
+        let metrics = theme::DisplayMetrics::compute_for(
+            f32::from(vp.width),
+            f32::from(vp.height),
+            &home_prefs,
+        );
         let session_info = self.session.clone();
 
         let (top_title, top_subtitle) = session_info
@@ -1393,18 +1647,27 @@ impl Render for InbuiltPlayerView {
             .bg(gpui::black())
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::on_key_down))
+            .on_mouse_down(
+                MouseButton::Navigate(gpui::NavigationDirection::Back),
+                cx.listener(|this, _, window, cx| {
+                    this.handle_escape(window, cx);
+                    cx.stop_propagation();
+                }),
+            )
             .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
             .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, _, cx| {
                 this.touch_activity();
                 if this.dragging_seek {
                     this.seek_at_mouse_x(ev.position.x);
                     this.hover_seek_secs = this.hover_time_at_mouse_x(ev.position.x);
+                    this.request_trickplay_sheet(cx);
                     cx.notify();
                 } else if this.dragging_volume {
                     this.volume_at_mouse_x(ev.position.x);
                     cx.notify();
                 } else if this.seek_hovered {
                     this.hover_seek_secs = this.hover_time_at_mouse_x(ev.position.x);
+                    this.request_trickplay_sheet(cx);
                     cx.notify();
                 }
             }))
@@ -1485,7 +1748,7 @@ impl Render for InbuiltPlayerView {
                                 .flex()
                                 .items_center()
                                 .gap(px(metrics.s(12.)))
-                                .text_size(px(metrics.s(14.5)))
+                                .text_size(px(metrics.t(14.5)))
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .text_color(colors::white())
                                 .child(icon(IconName::Loader2, metrics.s(18.), colors::white()))
@@ -1522,7 +1785,7 @@ impl Render for InbuiltPlayerView {
                                         .flex()
                                         .items_center()
                                         .gap(px(8.))
-                                        .text_size(px(15.))
+                                        .text_size(px(crate::ui::theme::ft(15.)))
                                         .font_weight(gpui::FontWeight::BOLD)
                                         .text_color(colors::red_light())
                                         .child(icon(IconName::AlertCircle, 18., colors::red_light()))
@@ -1530,7 +1793,7 @@ impl Render for InbuiltPlayerView {
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(13.))
+                                        .text_size(px(crate::ui::theme::ft(13.)))
                                         .text_color(colors::text_secondary())
                                         .child(err),
                                 )
@@ -1546,7 +1809,7 @@ impl Render for InbuiltPlayerView {
                                                 .py(px(8.))
                                                 .rounded(radii::pill())
                                                 .bg(colors::white())
-                                                .text_size(px(12.))
+                                                .text_size(px(crate::ui::theme::ft(12.)))
                                                 .font_weight(gpui::FontWeight::BOLD)
                                                 .text_color(colors::black())
                                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -1656,7 +1919,7 @@ impl Render for InbuiltPlayerView {
                                 .child(
                                     div()
                                         .truncate()
-                                        .text_size(px(metrics.s(19.)))
+                                        .text_size(px(metrics.t(19.)))
                                         .font_weight(gpui::FontWeight::BOLD)
                                         .text_color(colors::white())
                                         .child(ellipsis(top_title)),
@@ -1665,7 +1928,7 @@ impl Render for InbuiltPlayerView {
                                     col.child(
                                         div()
                                             .truncate()
-                                            .text_size(px(metrics.s(14.5)))
+                                            .text_size(px(metrics.t(14.5)))
                                             .font_weight(gpui::FontWeight::MEDIUM)
                                             .text_color(gpui::rgba(0xFFFFFFB8))
                                             .child(ellipsis(sub)),
@@ -1749,11 +2012,23 @@ impl Render for InbuiltPlayerView {
                                 .filter(|_| (self.seek_hovered || self.dragging_seek) && snap.duration_secs > 0.1),
                             |col, hover_sec| {
                                 let rel = (hover_sec / snap.duration_secs).clamp(0.02, 0.98) as f32;
+                                let preview = self.trickplay_preview(hover_sec);
+                                let bar_w = f32::from(self.seek_bar_bounds.get().size.width);
+                                let pointer_x =
+                                    (hover_sec / snap.duration_secs).clamp(0.0, 1.0) as f32 * bar_w;
                                 col.child(
                                     div()
                                         .w_full()
                                         .h(px(metrics.s(24.)))
                                         .relative()
+                                        .when_some(preview, |row, (info, cell, sheet)| {
+                                            row.when_some(
+                                                trickplay_card(
+                                                    info, cell, sheet, pointer_x, bar_w, &metrics,
+                                                ),
+                                                |row, card| row.child(card),
+                                            )
+                                        })
                                         .child(
                                             div()
                                                 .absolute()
@@ -1772,7 +2047,7 @@ impl Render for InbuiltPlayerView {
                                                         .border_1()
                                                         .border_color(colors::border_medium())
                                                         .font_family(theme::FONT_MONO)
-                                                        .text_size(px(metrics.s(12.)))
+                                                        .text_size(px(metrics.t(12.)))
                                                         .font_weight(gpui::FontWeight::BOLD)
                                                         .text_color(colors::white())
                                                         .child(format_hms(hover_sec)),
@@ -1805,6 +2080,7 @@ impl Render for InbuiltPlayerView {
                                         this.seek_at_mouse_x(ev.position.x);
                                         this.hover_seek_secs =
                                             this.hover_time_at_mouse_x(ev.position.x);
+                                        this.request_trickplay_sheet(cx);
                                         cx.notify();
                                     }),
                                 )
@@ -2061,7 +2337,7 @@ impl Render for InbuiltPlayerView {
                                                 .items_center()
                                                 .gap(px(metrics.s(5.)))
                                                 .font_family(theme::FONT_MONO)
-                                                .text_size(px(metrics.s(13.5)))
+                                                .text_size(px(metrics.t(13.5)))
                                                 .child(
                                                     div()
                                                         .text_color(colors::white())
@@ -2220,7 +2496,7 @@ impl InbuiltPlayerView {
                     .flex()
                     .items_center()
                     .gap(px(metrics.s(10.)))
-                    .text_size(px(metrics.s(15.)))
+                    .text_size(px(metrics.t(15.)))
                     .font_weight(gpui::FontWeight::BOLD)
                     .text_color(fg)
                     .on_hover(|h, w, cx| {
@@ -2320,7 +2596,7 @@ impl InbuiltPlayerView {
                                     .gap(px(metrics.s(3.)))
                                     .child(
                                         div()
-                                            .text_size(px(metrics.s(11.)))
+                                            .text_size(px(metrics.t(11.)))
                                             .font_weight(gpui::FontWeight::BOLD)
                                             .text_color(gpui::rgba(0xFFFFFF99))
                                             .child(match secs_left {
@@ -2331,14 +2607,14 @@ impl InbuiltPlayerView {
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(metrics.s(12.5)))
+                                            .text_size(px(metrics.t(12.5)))
                                             .text_color(gpui::rgba(0xFFFFFFB3))
                                             .child(episode_label),
                                     )
                                     .child(
                                         div()
                                             .truncate()
-                                            .text_size(px(metrics.s(15.)))
+                                            .text_size(px(metrics.t(15.)))
                                             .font_weight(gpui::FontWeight::BOLD)
                                             .text_color(colors::white())
                                             .child(ellipsis(next.title.clone())),
@@ -2413,7 +2689,7 @@ impl InbuiltPlayerView {
                             .gap(px(metrics.s(4.)))
                             .child(
                                 div()
-                                    .text_size(px(metrics.s(15.5)))
+                                    .text_size(px(metrics.t(15.5)))
                                     .font_weight(gpui::FontWeight::BOLD)
                                     .text_color(colors::white())
                                     .child("Skip intros automatically?"),
@@ -2421,7 +2697,7 @@ impl InbuiltPlayerView {
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(px(metrics.s(13.)))
+                                    .text_size(px(metrics.t(13.)))
                                     .text_color(gpui::rgba(0xFFFFFFB3))
                                     .child(ellipsis(format!("For every episode of {}", series_name))),
                             ),
@@ -2491,7 +2767,7 @@ impl InbuiltPlayerView {
                     .child(icon(IconName::Check, metrics.s(15.), colors::white()))
                     .child(
                         div()
-                            .text_size(px(metrics.s(14.5)))
+                            .text_size(px(metrics.t(14.5)))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(colors::white())
                             .child(label),
@@ -2507,7 +2783,7 @@ impl InbuiltPlayerView {
                             .flex()
                             .items_center()
                             .gap(px(metrics.s(7.)))
-                            .text_size(px(metrics.s(14.)))
+                            .text_size(px(metrics.t(14.)))
                             .font_weight(gpui::FontWeight::BOLD)
                             .text_color(fg)
                             .on_hover(|h, w, cx| {
@@ -2598,7 +2874,7 @@ impl InbuiltPlayerView {
                             .flex()
                             .items_center()
                             .gap(px(8.))
-                            .text_size(px(13.5))
+                            .text_size(px(crate::ui::theme::ft(13.5)))
                             .font_weight(gpui::FontWeight::BOLD)
                             .text_color(colors::white())
                             .child(icon(IconName::Subtitles, 15., colors::white()))
@@ -2649,7 +2925,7 @@ impl InbuiltPlayerView {
                             .flex()
                             .items_center()
                             .justify_between()
-                            .text_size(px(12.))
+                            .text_size(px(crate::ui::theme::ft(12.)))
                             .font_weight(if sub_off {
                                 gpui::FontWeight::BOLD
                             } else {
@@ -2697,7 +2973,7 @@ impl InbuiltPlayerView {
                             .items_center()
                             .justify_between()
                             .gap(px(8.))
-                            .text_size(px(12.))
+                            .text_size(px(crate::ui::theme::ft(12.)))
                             .font_weight(if active {
                                 gpui::FontWeight::BOLD
                             } else {
@@ -2754,7 +3030,7 @@ impl InbuiltPlayerView {
                                         colors::border_faint()
                                     })
                                     .text_center()
-                                    .text_size(px(11.5))
+                                    .text_size(px(crate::ui::theme::ft(11.5)))
                                     .font_weight(gpui::FontWeight::BOLD)
                                     .text_color(if active {
                                         colors::black()
@@ -2801,7 +3077,7 @@ impl InbuiltPlayerView {
                                         colors::border_faint()
                                     })
                                     .text_center()
-                                    .text_size(px(11.5))
+                                    .text_size(px(crate::ui::theme::ft(11.5)))
                                     .font_weight(gpui::FontWeight::BOLD)
                                     .text_color(if active {
                                         colors::black()
@@ -2865,7 +3141,7 @@ impl InbuiltPlayerView {
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(10.))
+                                            .text_size(px(crate::ui::theme::ft(10.)))
                                             .font_weight(gpui::FontWeight::SEMIBOLD)
                                             .text_color(if active {
                                                 colors::white()
@@ -2944,7 +3220,7 @@ impl InbuiltPlayerView {
                             .flex()
                             .items_center()
                             .gap(px(8.))
-                            .text_size(px(13.5))
+                            .text_size(px(crate::ui::theme::ft(13.5)))
                             .font_weight(gpui::FontWeight::BOLD)
                             .text_color(colors::white())
                             .child(icon(IconName::Settings, 15., colors::white()))
@@ -3004,7 +3280,7 @@ impl InbuiltPlayerView {
                                     })
                                     .text_center()
                                     .font_family(theme::FONT_MONO)
-                                    .text_size(px(11.))
+                                    .text_size(px(crate::ui::theme::ft(11.)))
                                     .font_weight(gpui::FontWeight::BOLD)
                                     .text_color(if active {
                                         colors::black()
@@ -3032,7 +3308,7 @@ impl InbuiltPlayerView {
                     .when(audio_tracks.is_empty(), |col| {
                         col.child(
                             div()
-                                .text_size(px(12.))
+                                .text_size(px(crate::ui::theme::ft(12.)))
                                 .text_color(colors::text_muted())
                                 .child("Default audio track"),
                         )
@@ -3062,7 +3338,7 @@ impl InbuiltPlayerView {
                             .items_center()
                             .justify_between()
                             .gap(px(8.))
-                            .text_size(px(12.))
+                            .text_size(px(crate::ui::theme::ft(12.)))
                             .font_weight(if active {
                                 gpui::FontWeight::BOLD
                             } else {
@@ -3101,7 +3377,7 @@ impl InbuiltPlayerView {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .text_size(px(12.))
+                    .text_size(px(crate::ui::theme::ft(12.)))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(colors::white())
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -3127,6 +3403,7 @@ impl InbuiltPlayerView {
         metrics: &theme::DisplayMetrics,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let current_server = self.session.as_ref().and_then(|s| s.item.origin_server_id.clone());
         let current_ep_id = self
             .session
             .as_ref()
@@ -3135,10 +3412,10 @@ impl InbuiltPlayerView {
         let active_season = self
             .drawer_season_id
             .as_ref()
-            .and_then(|sid| self.seasons.iter().find(|s| &s.id == sid))
+            .and_then(|sid| self.seasons.iter().find(|s| &s.key() == sid))
             .or_else(|| self.seasons.first());
         let active_sid = active_season
-            .map(|s| s.id.clone())
+            .map(SeasonItem::key)
             .or_else(|| self.drawer_season_id.clone())
             .unwrap_or_default();
         let season_label = active_season
@@ -3204,7 +3481,7 @@ impl InbuiltPlayerView {
                                     .flex()
                                     .items_center()
                                     .gap(px(6.))
-                                    .text_size(px(13.))
+                                    .text_size(px(crate::ui::theme::ft(13.)))
                                     .font_weight(gpui::FontWeight::BOLD)
                                     .text_color(colors::white())
                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -3223,7 +3500,7 @@ impl InbuiltPlayerView {
                             )
                             .child(
                                 div()
-                                    .text_size(px(11.5))
+                                    .text_size(px(crate::ui::theme::ft(11.5)))
                                     .text_color(colors::text_muted())
                                     .child(if self.episodes_loading {
                                         "Loading episodes...".to_string()
@@ -3273,10 +3550,10 @@ impl InbuiltPlayerView {
                                     .flex_col()
                                     .gap(px(3.))
                                     .children(self.seasons.iter().map(|s| {
-                                        let is_cur = s.id == active_sid;
-                                        let sid = s.id.clone();
+                                        let sid = s.key();
+                                        let is_cur = sid == active_sid;
                                         div()
-                                            .id(SharedString::from(format!("ip-ep-s-{}", s.id)))
+                                            .id(SharedString::from(format!("ip-ep-s-{}", sid)))
                                             .cursor(CursorStyle::PointingHand)
                                             .px(px(10.))
                                             .py(px(6.))
@@ -3290,7 +3567,7 @@ impl InbuiltPlayerView {
                                             .flex()
                                             .items_center()
                                             .justify_between()
-                                            .text_size(px(12.))
+                                            .text_size(px(crate::ui::theme::ft(12.)))
                                             .font_weight(if is_cur {
                                                 gpui::FontWeight::BOLD
                                             } else {
@@ -3377,13 +3654,13 @@ impl InbuiltPlayerView {
                                     div()
                                         .py(px(36.))
                                         .px(px(16.))
-                                        .text_size(px(12.5))
+                                        .text_size(px(crate::ui::theme::ft(12.5)))
                                         .text_color(colors::text_muted())
                                         .child("No episodes found for this season."),
                                 )
                             })
                             .children(episodes.into_iter().map(|ep| {
-                                let is_now = ep.id == current_ep_id;
+                                let is_now = ep.has_origin(current_server.as_deref(), &current_ep_id);
                                 let sn = ep.season_number.unwrap_or(1);
                                 let en = ep.episode_number.unwrap_or(1);
                                 let badge_txt = if is_now {
@@ -3466,7 +3743,7 @@ impl InbuiltPlayerView {
                                                     } else {
                                                         gpui::rgba(0x000000B8).into()
                                                     })
-                                                    .text_size(px(metrics.s(11.)))
+                                                    .text_size(px(metrics.t(11.)))
                                                     .font_weight(gpui::FontWeight::BOLD)
                                                     .text_color(if is_now {
                                                         colors::black()
@@ -3496,7 +3773,7 @@ impl InbuiltPlayerView {
                                     .child(
                                         div()
                                             .truncate()
-                                            .text_size(px(metrics.s(13.)))
+                                            .text_size(px(metrics.t(13.)))
                                             .font_weight(gpui::FontWeight::BOLD)
                                             .text_color(colors::white())
                                             .child(ellipsis(ep.title)),
@@ -3505,8 +3782,8 @@ impl InbuiltPlayerView {
                                         div()
                                             .h(px(metrics.s(32.)))
                                             .overflow_hidden()
-                                            .text_size(px(metrics.s(11.5)))
-                                            .line_height(px(metrics.s(15.5)))
+                                            .text_size(px(metrics.t(11.5)))
+                                            .line_height(px(metrics.lh(15.5)))
                                             .text_color(colors::text_muted())
                                             .child(snippet),
                                     )
@@ -3695,8 +3972,8 @@ fn render_paused_showcase(
                 .when(is_episode, |col| {
                     col.child(
                         div()
-                            .text_size(px(metrics.s(26.)))
-                            .line_height(px(metrics.s(30.)))
+                            .text_size(px(metrics.t(26.)))
+                            .line_height(px(metrics.lh(30.)))
                             .font_weight(gpui::FontWeight::BOLD)
                             .text_color(colors::white())
                             .child(item.title.clone()),
@@ -3709,7 +3986,7 @@ fn render_paused_showcase(
                         .flex_wrap()
                         .items_center()
                         .gap(px(metrics.s(10.)))
-                        .text_size(px(metrics.s(16.)))
+                        .text_size(px(metrics.t(16.)))
                         .font_weight(gpui::FontWeight::MEDIUM)
                         .text_color(colors::text_secondary())
                         .when_some(year_opt, |row, y| row.child(y))
@@ -3736,7 +4013,7 @@ fn render_paused_showcase(
                                     .rounded(px(4.))
                                     .border_1()
                                     .border_color(colors::border_medium())
-                                    .text_size(px(metrics.s(13.5)))
+                                    .text_size(px(metrics.t(13.5)))
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(colors::white())
                                     .child(rating),
@@ -3756,8 +4033,8 @@ fn render_paused_showcase(
                         div()
                             .pt(px(metrics.s(4.)))
                             .max_w(px(metrics.s(640.)))
-                            .text_size(px(metrics.s(16.5)))
-                            .line_height(px(metrics.s(24.)))
+                            .text_size(px(metrics.t(16.5)))
+                            .line_height(px(metrics.lh(24.)))
                             .text_color(gpui::rgba(0xFFFFFFCC))
                             .child(ov),
                     )
@@ -3934,7 +4211,7 @@ fn render_stream_info_popover(
                         .child(icon(IconName::Activity, 15., colors::white()))
                         .child(
                             div()
-                                .text_size(px(13.5))
+                                .text_size(px(crate::ui::theme::ft(13.5)))
                                 .font_weight(gpui::FontWeight::BOLD)
                                 .text_color(colors::white())
                                 .child("Playback & File Info"),
@@ -3954,7 +4231,7 @@ fn render_stream_info_popover(
                                 .border_1()
                                 .border_color(colors::emerald_border())
                                 .font_family(theme::FONT_MONO)
-                                .text_size(px(10.))
+                                .text_size(px(crate::ui::theme::ft(10.)))
                                 .font_weight(gpui::FontWeight::BOLD)
                                 .text_color(colors::emerald_light())
                                 .child(s_info.stream_method_label.clone()),
@@ -4023,7 +4300,7 @@ fn render_stream_info_popover(
                         .flex_1()
                         .min_w_0()
                         .font_family(theme::FONT_MONO)
-                        .text_size(px(10.5))
+                        .text_size(px(crate::ui::theme::ft(10.5)))
                         .text_color(colors::text_muted())
                         .truncate()
                         .child(ellipsis(file_path)),
@@ -4083,7 +4360,7 @@ impl InbuiltPipView {
             let mut ticks: u64 = 0;
             let mut throttle = LiveReportThrottle::new(initial_pos);
             loop {
-                cx.background_executor().timer(Duration::from_millis(16)).await;
+                cx.background_executor().timer(Duration::from_millis(50)).await;
                 ticks += 1;
                 let mut should_stop = false;
                 let _ = this.update(cx, |this, cx| {
@@ -4129,7 +4406,7 @@ impl InbuiltPipView {
                         return;
                     }
 
-                    if new_seq != this.last_frame_seq || pos_changed || ticks.is_multiple_of(20) {
+                    if new_seq != this.last_frame_seq || pos_changed || ticks.is_multiple_of(6) {
                         cx.notify();
                     }
                 });
@@ -4157,30 +4434,15 @@ impl InbuiltPipView {
     }
 
     fn pull_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let vp = window.viewport_size();
-        let scale = window.scale_factor();
-        let vp_w = (f32::from(vp.width) * scale).round().max(320.0) as u32;
-        let vp_h = (f32::from(vp.height) * scale).round().max(180.0) as u32;
-        self.viewport_px.set((vp_w, vp_h));
         if let Some(sess) = self.session.as_ref() {
-            sess.player.set_target_size(vp_w, vp_h);
-            let seq = sess.player.frame_seq();
-            if seq != self.last_frame_seq
-                && let Some(RawVideoFrame {
-                    width,
-                    height,
-                    bgra,
-                }) = sess.player.take_latest_frame()
-                    && let Some(buf) =
-                        ImageBuffer::<Rgba<u8>, Vec<u8>>::from_raw(width, height, bgra)
-                    {
-                        let next_img =
-                            Arc::new(RenderImage::new(SmallVec::from_elem(Frame::new(buf), 1)));
-                        if let Some(prev) = self.current_frame.replace(next_img) {
-                            cx.drop_image(prev, Some(window));
-                        }
-                        self.last_frame_seq = seq;
-                    }
+            pull_frame_for_session(
+                sess,
+                &self.viewport_px,
+                &mut self.last_frame_seq,
+                &mut self.current_frame,
+                window,
+                cx,
+            );
         }
     }
 
@@ -4313,6 +4575,9 @@ impl Render for InbuiltPipView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.pull_frame(window, cx);
         let snap = self.snapshot.clone();
+        if !snap.paused && snap.file_loaded && !snap.eof_reached && snap.error.is_none() {
+            window.request_animation_frame();
+        }
         let hovered = window.is_window_hovered() || snap.paused || self.dragging_seek;
         let (progress_frac, cached_frac) = compute_seek_fractions(
             snap.position_secs,
@@ -4334,6 +4599,13 @@ impl Render for InbuiltPipView {
             .bg(gpui::black())
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::on_key_down))
+            .on_mouse_down(
+                MouseButton::Navigate(gpui::NavigationDirection::Back),
+                cx.listener(|this, _, window, cx| {
+                    this.expand_to_full(window, cx);
+                    cx.stop_propagation();
+                }),
+            )
             .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, _, cx| {
                 if this.dragging_seek {
                     this.seek_at_mouse_x(ev.position.x);
@@ -4421,7 +4693,7 @@ impl Render for InbuiltPipView {
                                     div()
                                         .max_w(px(220.))
                                         .truncate()
-                                        .text_size(px(11.))
+                                        .text_size(px(crate::ui::theme::ft(11.)))
                                         .font_weight(gpui::FontWeight::SEMIBOLD)
                                         .text_color(gpui::rgba(0xFFFFFFD8))
                                         .child(ellipsis(compact_title)),
@@ -4609,7 +4881,7 @@ impl Render for InbuiltPipView {
                                 .child(
                                     div()
                                         .font_family(theme::FONT_MONO)
-                                        .text_size(px(10.5))
+                                        .text_size(px(crate::ui::theme::ft(10.5)))
                                         .text_color(colors::text_secondary())
                                         .child(format!(
                                             "{} / {}",
@@ -4627,16 +4899,21 @@ fn open_pip_window(
     app_state: Entity<CrustyFinState>,
     session: InbuiltPlaybackSession,
     main_win_handle: AnyWindowHandle,
+    target_display_id: Option<gpui::DisplayId>,
+    main_hwnd_raw: Option<isize>,
     app: &mut App,
 ) -> anyhow::Result<()> {
     let pip_w = px(PIP_WIDTH_PX);
     let pip_h = px(PIP_HEIGHT_PX);
-    let bounds = if let Some(disp) = app.primary_display() {
+    let target_display = target_display_id
+        .and_then(|id| app.displays().into_iter().find(|d| d.id() == id))
+        .or_else(|| app.primary_display());
+    let bounds = if let Some(ref disp) = target_display {
         let db = disp.bounds();
         Bounds {
             origin: point(
-                (db.origin.x + db.size.width - pip_w - px(28.)).max(db.origin.x + px(16.)),
-                (db.origin.y + db.size.height - pip_h - px(72.)).max(db.origin.y + px(16.)),
+                (db.origin.x + db.size.width - pip_w - px(24.)).max(db.origin.x + px(12.)),
+                (db.origin.y + db.size.height - pip_h - px(64.)).max(db.origin.y + px(12.)),
             ),
             size: size(pip_w, pip_h),
         }
@@ -4646,6 +4923,7 @@ fn open_pip_window(
 
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
+        display_id: target_display.as_ref().map(|d| d.id()),
         window_min_size: Some(size(px(320.), px(180.))),
         titlebar: Some(gpui::TitlebarOptions {
             title: Some(format!("{} — Picture-in-Picture", session.title).into()),
@@ -4654,7 +4932,11 @@ fn open_pip_window(
         }),
         focus: false,
         show: true,
-        kind: WindowKind::Floating,
+        kind: if cfg!(target_os = "linux") {
+            WindowKind::Normal
+        } else {
+            WindowKind::Floating
+        },
         is_movable: true,
         is_resizable: true,
         is_minimizable: false,
@@ -4665,7 +4947,10 @@ fn open_pip_window(
     let mut created_entity: Option<Entity<InbuiltPipView>> = None;
     let st_clone = app_state.clone();
     let handle = app.open_window(options, |win, app| {
-        configure_pip_window_topmost(win);
+        configure_pip_window_topmost(win, main_hwnd_raw);
+        win.defer(app, move |win, _cx| {
+            configure_pip_window_topmost(win, main_hwnd_raw);
+        });
         let ent = app.new(|cx| InbuiltPipView::new(st_clone, session.clone(), main_win_handle, cx));
         created_entity = Some(ent.clone());
         ent
@@ -4687,15 +4972,42 @@ fn open_pip_window(
     Ok(())
 }
 
+/// Computes outer Win32 `(x, y)` for `SetWindowPos` so the visible PiP frame (`ext_rect`)
+/// sits `margin_px` inside the monitor work area's bottom-right corner (`work_rect`),
+/// compensating for invisible DWM resize borders between `win_rect` and `ext_rect`.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn pip_bottom_right_origin(
+    work_rect: (i32, i32, i32, i32),
+    win_rect: (i32, i32, i32, i32),
+    ext_rect: (i32, i32, i32, i32),
+    margin_px: i32,
+) -> (i32, i32) {
+    let (wl, wt, wr, wb) = work_rect;
+    let ext_w = (ext_rect.2 - ext_rect.0).max(1);
+    let ext_h = (ext_rect.3 - ext_rect.1).max(1);
+    let inset_left = ext_rect.0 - win_rect.0;
+    let inset_top = ext_rect.1 - win_rect.1;
+
+    // Bottom-right inside the work area; never past its top-left on tiny screens.
+    let target_ext_x = (wr - ext_w - margin_px).max(wl);
+    let target_ext_y = (wb - ext_h - margin_px).max(wt);
+
+    (target_ext_x - inset_left, target_ext_y - inset_top)
+}
+
 #[cfg(target_os = "windows")]
-fn configure_pip_window_topmost(window: &mut Window) {
+fn configure_pip_window_topmost(window: &mut Window, main_hwnd_raw: Option<isize>) {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Foundation::{HWND, RECT};
     use windows::Win32::Graphics::Dwm::{
-        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
+        DWMWA_EXTENDED_FRAME_BOUNDS, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+        DwmGetWindowAttribute, DwmSetWindowAttribute,
+    };
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
+        GetWindowRect, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOSIZE, SetWindowPos,
     };
 
     let Ok(handle) = HasWindowHandle::window_handle(window) else {
@@ -4705,16 +5017,63 @@ fn configure_pip_window_topmost(window: &mut Window) {
         return;
     };
     let hwnd = HWND(win32.hwnd.get() as *mut core::ffi::c_void);
+    let lookup_hwnd = main_hwnd_raw
+        .map(|raw| HWND(raw as *mut core::ffi::c_void))
+        .unwrap_or(hwnd);
+
     unsafe {
-        let _ = SetWindowPos(
+        let mut hmon = MonitorFromWindow(lookup_hwnd, MONITOR_DEFAULTTONEAREST);
+        if hmon.is_invalid() {
+            hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        }
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let mut win_rect = RECT::default();
+        let got_win_rect = GetWindowRect(hwnd, &mut win_rect).is_ok();
+        let mut ext_rect = RECT::default();
+        let got_ext_rect = DwmGetWindowAttribute(
             hwnd,
-            Some(HWND_TOPMOST),
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-        );
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            &mut ext_rect as *mut _ as *mut core::ffi::c_void,
+            std::mem::size_of::<RECT>() as u32,
+        )
+        .is_ok();
+
+        if GetMonitorInfoW(hmon, &mut mi).as_bool() && got_win_rect {
+            let eff_ext = if got_ext_rect && ext_rect.right > ext_rect.left && ext_rect.bottom > ext_rect.top {
+                ext_rect
+            } else {
+                win_rect
+            };
+            let margin_px = (20.0 * window.scale_factor()).round() as i32;
+            let (tx, ty) = pip_bottom_right_origin(
+                (mi.rcWork.left, mi.rcWork.top, mi.rcWork.right, mi.rcWork.bottom),
+                (win_rect.left, win_rect.top, win_rect.right, win_rect.bottom),
+                (eff_ext.left, eff_ext.top, eff_ext.right, eff_ext.bottom),
+                margin_px,
+            );
+            let _ = SetWindowPos(
+                hwnd,
+                Some(HWND_TOPMOST),
+                tx,
+                ty,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        } else {
+            let _ = SetWindowPos(
+                hwnd,
+                Some(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                windows::Win32::UI::WindowsAndMessaging::SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        }
         let corner = DWMWCP_ROUND;
         let _ = DwmSetWindowAttribute(
             hwnd,
@@ -4725,8 +5084,46 @@ fn configure_pip_window_topmost(window: &mut Window) {
     }
 }
 
-#[cfg(not(target_os = "windows"))]
-fn configure_pip_window_topmost(_window: &mut Window) {}
+#[cfg(target_os = "macos")]
+#[allow(unexpected_cfgs)]
+fn configure_pip_window_topmost(window: &mut Window, _main_hwnd_raw: Option<isize>) {
+    use cocoa::appkit::{NSScreen, NSWindow};
+    use cocoa::base::{id, nil};
+    use cocoa::foundation::NSPoint;
+    use objc::{msg_send, sel, sel_impl};
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return;
+    };
+    let RawWindowHandle::AppKit(appkit) = handle.as_raw() else {
+        return;
+    };
+    unsafe {
+        let ns_view = appkit.ns_view.as_ptr() as id;
+        let ns_window: id = msg_send![ns_view, window];
+        if ns_window == nil {
+            return;
+        }
+        // NSFloatingWindowLevel = 3 so PiP floats above standard windows.
+        NSWindow::setLevel_(ns_window, 3);
+        let screen: id = NSWindow::screen(ns_window);
+        if screen != nil {
+            let vis = NSScreen::visibleFrame(screen);
+            let frame = NSWindow::frame(ns_window);
+            let margin = 20.0_f64;
+            let x = (vis.origin.x + vis.size.width - frame.size.width - margin)
+                .max(vis.origin.x + 12.0);
+            let y = (vis.origin.y + margin)
+                .min(vis.origin.y + vis.size.height - frame.size.height)
+                .max(vis.origin.y);
+            NSWindow::setFrameOrigin_(ns_window, NSPoint::new(x, y));
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+fn configure_pip_window_topmost(_window: &mut Window, _main_hwnd_raw: Option<isize>) {}
 
 // ── Shared Compact UI Widgets & Formatting Helpers ────────────────────────────
 
@@ -4804,7 +5201,7 @@ fn question_button(
         .flex()
         .items_center()
         .justify_center()
-        .text_size(px(metrics.s(13.5)))
+        .text_size(px(metrics.t(13.5)))
         .font_weight(gpui::FontWeight::BOLD)
         .text_color(fg)
         .on_hover(move |h, w, cx| {
@@ -4842,7 +5239,7 @@ fn render_skip_confirm(
                 .child(
                     div()
                         .truncate()
-                        .text_size(px(metrics.s(14.5)))
+                        .text_size(px(metrics.t(14.5)))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(colors::white())
                         .child(ellipsis(text)),
@@ -4878,7 +5275,7 @@ fn pip_mini_button(
 fn section_label(txt: &'static str) -> impl IntoElement {
     div()
         .font_family(theme::FONT_MONO)
-        .text_size(px(10.))
+        .text_size(px(crate::ui::theme::ft(10.)))
         .font_weight(gpui::FontWeight::BOLD)
         .text_color(colors::text_muted())
         .child(txt)
@@ -4892,14 +5289,14 @@ fn info_cell(label: &'static str, value: String) -> impl IntoElement {
         .child(
             div()
                 .font_family(theme::FONT_MONO)
-                .text_size(px(9.5))
+                .text_size(px(crate::ui::theme::ft(9.5)))
                 .text_color(colors::text_muted())
                 .child(label),
         )
         .child(
             div()
                 .font_family(theme::FONT_MONO)
-                .text_size(px(11.5))
+                .text_size(px(crate::ui::theme::ft(11.5)))
                 .font_weight(gpui::FontWeight::BOLD)
                 .text_color(colors::white())
                 .truncate()
@@ -4975,6 +5372,147 @@ fn format_hms(secs: f64) -> String {
     }
 }
 
+/// The trickplay frame above the hover time, centred on the pointer but kept within the bar's
+/// width. Black until its sheet arrives.
+fn trickplay_card(
+    info: TrickplayInfo,
+    cell: TrickplayCell,
+    sheet: Option<Arc<RenderImage>>,
+    pointer_x: f32,
+    bar_w: f32,
+    metrics: &theme::DisplayMetrics,
+) -> Option<impl IntoElement> {
+    const PAD: f32 = 2.0;
+    const BORDER: f32 = 1.0;
+    let thumb_w = metrics
+        .s(TRICKPLAY_PREVIEW_W)
+        .min(bar_w - 2.0 * (PAD + BORDER));
+    if thumb_w < 32.0 {
+        return None;
+    }
+    let thumb_h = thumb_w * info.height as f32 / info.width as f32;
+    let card_w = thumb_w + 2.0 * (PAD + BORDER);
+    let left = (pointer_x - card_w * 0.5).clamp(0.0, bar_w - card_w);
+    Some(
+        div()
+            .absolute()
+            .left(px(left))
+            // Above the 24-pixel row that holds the time.
+            .bottom(px(metrics.s(24.) + metrics.s(6.)))
+            .p(px(PAD))
+            .rounded(px(6.))
+            .bg(gpui::rgba(0x141418EC))
+            .border_1()
+            .border_color(colors::border_medium())
+            .shadow_lg()
+            .child(
+                div()
+                    .w(px(thumb_w))
+                    .h(px(thumb_h))
+                    .bg(gpui::rgba(0x000000FF))
+                    .when_some(sheet, |frame, sheet| {
+                        frame.child(TrickplayFrame { sheet, info, cell })
+                    }),
+            ),
+    )
+}
+
+/// Decode a trickplay sheet into the BGRA image the renderer takes.
+fn decode_trickplay_sheet(bytes: &[u8]) -> anyhow::Result<Arc<RenderImage>> {
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(TRICKPLAY_MAX_SHEET_SIDE);
+    limits.max_image_height = Some(TRICKPLAY_MAX_SHEET_SIDE);
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()?;
+    reader.limits(limits);
+    let mut sheet = reader.decode()?.into_rgba8();
+    for px in sheet.as_chunks_mut::<4>().0 {
+        px.swap(0, 2);
+    }
+    Ok(Arc::new(RenderImage::new(SmallVec::from_elem(
+        Frame::new(sheet),
+        1,
+    ))))
+}
+
+/// One trickplay frame: its whole sheet, scaled so the frame fills the bounds and clipped to
+/// them. The sheet is uploaded once and shared by all of its frames.
+struct TrickplayFrame {
+    sheet: Arc<RenderImage>,
+    info: TrickplayInfo,
+    cell: TrickplayCell,
+}
+
+impl IntoElement for TrickplayFrame {
+    type Element = Self;
+    fn into_element(self) -> Self::Element {
+        self
+    }
+}
+
+impl Element for TrickplayFrame {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let mut style = Style::default();
+        style.size.width = gpui::relative(1.0).into();
+        style.size.height = gpui::relative(1.0).into();
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Self::PrepaintState {
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        _prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        _cx: &mut App,
+    ) {
+        let sheet_px = self.sheet.size(0);
+        let scale = f32::from(bounds.size.width) / self.info.width as f32;
+        let frame_x = (self.cell.col * self.info.width) as f32 * scale;
+        let frame_y = (self.cell.row * self.info.height) as f32 * scale;
+        let sheet_bounds = Bounds::new(
+            point(bounds.origin.x - px(frame_x), bounds.origin.y - px(frame_y)),
+            size(
+                px(sheet_px.width.0 as f32 * scale),
+                px(sheet_px.height.0 as f32 * scale),
+            ),
+        );
+        let sheet = self.sheet.clone();
+        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            let _ = window.paint_image(sheet_bounds, Corners::default(), sheet, 0, false);
+        });
+    }
+}
+
 struct VideoFrameElement {
     frame: Option<Arc<RenderImage>>,
     viewport_px: Rc<Cell<(u32, u32)>>,
@@ -5040,29 +5578,104 @@ impl Element for VideoFrameElement {
     ) {
         if let Some(img) = self.frame.clone() {
             let sz = img.size(0);
-            let fit_bounds =
-                fit_image_contain_bounds(bounds, sz.width.0 as f32, sz.height.0 as f32);
+            let fit_bounds = fit_image_contain_bounds(
+                bounds,
+                sz.width.0 as f32,
+                sz.height.0 as f32,
+                window.scale_factor(),
+            );
             let _ = window.paint_image(fit_bounds, Corners::default(), img, 0, false);
         }
     }
 }
 
-/// Preserves the rendered frame's true aspect ratio within `bounds` during transient
-/// resize/fullscreen frames before the next frame renders at the new viewport size.
-fn fit_image_contain_bounds(bounds: Bounds<Pixels>, img_w: f32, img_h: f32) -> Bounds<Pixels> {
-    let bw = f32::from(bounds.size.width);
-    let bh = f32::from(bounds.size.height);
+fn pull_frame_for_session(
+    sess: &InbuiltPlaybackSession,
+    viewport_px: &Cell<(u32, u32)>,
+    last_frame_seq: &mut u64,
+    current_frame: &mut Option<Arc<RenderImage>>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let vp = window.viewport_size();
+    let scale = window.scale_factor();
+    let vp_w = (f32::from(vp.width) * scale).round().max(320.0) as u32;
+    let vp_h = (f32::from(vp.height) * scale).round().max(180.0) as u32;
+    viewport_px.set((vp_w, vp_h));
+    sess.player.set_target_size(vp_w, vp_h);
+    let seq = sess.player.frame_seq();
+    if seq != *last_frame_seq
+        && let Some(RawVideoFrame {
+            width,
+            height,
+            bgra,
+        }) = sess.player.take_latest_frame()
+        && let Some(buf) = ImageBuffer::<Rgba<u8>, Vec<u8>>::from_raw(width, height, bgra)
+    {
+        let next_img = Arc::new(RenderImage::new(SmallVec::from_elem(Frame::new(buf), 1)));
+        if let Some(prev) = current_frame.replace(next_img) {
+            cx.drop_image(prev, Some(window));
+        }
+        *last_frame_seq = seq;
+    }
+}
+
+fn snap_origin_logical(phys: f32, scale: f32) -> f32 {
+    let mut log = phys / scale;
+    let mut steps = 0;
+    while (log * scale).floor() < phys && steps < 4 {
+        log = if log >= 0.0 {
+            f32::from_bits(log.to_bits().saturating_add(1))
+        } else {
+            f32::from_bits(log.to_bits().saturating_sub(1))
+        };
+        steps += 1;
+    }
+    log
+}
+
+fn snap_size_logical(phys: f32, scale: f32) -> f32 {
+    let mut log = phys / scale;
+    let mut steps = 0;
+    while (log * scale).ceil() > phys && steps < 4 {
+        log = if log > 0.0 {
+            f32::from_bits(log.to_bits().saturating_sub(1))
+        } else {
+            f32::from_bits(log.to_bits().saturating_add(1))
+        };
+        steps += 1;
+    }
+    log
+}
+
+/// Preserves the rendered frame's true aspect ratio within `bounds` and snaps to exact
+/// physical device pixels under `scale_factor` so GPUI does not trigger a 1px resample blur.
+fn fit_image_contain_bounds(
+    bounds: Bounds<Pixels>,
+    img_w: f32,
+    img_h: f32,
+    scale_factor: f32,
+) -> Bounds<Pixels> {
+    let s = if scale_factor.is_finite() && scale_factor > 0.0 {
+        scale_factor
+    } else {
+        1.0
+    };
+    let bw = f32::from(bounds.size.width) * s;
+    let bh = f32::from(bounds.size.height) * s;
     if bw <= 0.0 || bh <= 0.0 || img_w <= 0.0 || img_h <= 0.0 {
         return bounds;
     }
-    let scale = (bw / img_w).min(bh / img_h);
-    let dw = (img_w * scale).round().max(1.0);
-    let dh = (img_h * scale).round().max(1.0);
-    let ox = f32::from(bounds.origin.x) + ((bw - dw) * 0.5).floor();
-    let oy = f32::from(bounds.origin.y) + ((bh - dh) * 0.5).floor();
+    let bx = f32::from(bounds.origin.x) * s;
+    let by = f32::from(bounds.origin.y) * s;
+    let fit_scale = (bw / img_w).min(bh / img_h);
+    let dw = (img_w * fit_scale).round().max(1.0);
+    let dh = (img_h * fit_scale).round().max(1.0);
+    let ox = (bx + (bw - dw) * 0.5).round();
+    let oy = (by + (bh - dh) * 0.5).round();
     Bounds {
-        origin: gpui::point(px(ox), px(oy)),
-        size: gpui::size(px(dw), px(dh)),
+        origin: gpui::point(px(snap_origin_logical(ox, s)), px(snap_origin_logical(oy, s))),
+        size: gpui::size(px(snap_size_logical(dw, s)), px(snap_size_logical(dh, s))),
     }
 }
 
@@ -5149,14 +5762,33 @@ mod tests {
             origin: point(px(0.), px(0.)),
             size: size(px(1920.), px(1080.)),
         };
-        let exact = fit_image_contain_bounds(bounds, 1920.0, 1080.0);
+        let exact = fit_image_contain_bounds(bounds, 1920.0, 1080.0, 1.0);
         assert_eq!(f32::from(exact.size.width), 1920.0);
         assert_eq!(f32::from(exact.size.height), 1080.0);
 
-        let stale_windowed = fit_image_contain_bounds(bounds, 1920.0, 1042.0);
+        let stale_windowed = fit_image_contain_bounds(bounds, 1920.0, 1042.0, 1.0);
         assert_eq!(f32::from(stale_windowed.size.width), 1920.0);
         assert_eq!(f32::from(stale_windowed.size.height), 1042.0);
         assert_eq!(f32::from(stale_windowed.origin.y), 19.0);
+
+        // Verify 1:1 physical pixel alignment under 125% / 150% / 200% DPI scaling after GPUI rounding.
+        for &(scale, lw, lh, iw, ih) in &[
+            (1.25_f32, 1536.0_f32, 864.0_f32, 1920.0_f32, 1080.0_f32),
+            (1.5_f32, 1706.6667_f32, 960.0_f32, 2560.0_f32, 1440.0_f32),
+            (1.5_f32, 1000.0_f32, 700.0_f32, 1500.0_f32, 1000.0_f32),
+            (2.0_f32, 1920.0_f32, 1080.0_f32, 3840.0_f32, 2160.0_f32),
+        ] {
+            let b = Bounds {
+                origin: point(px(0.), px(0.)),
+                size: size(px(lw), px(lh)),
+            };
+            let fitted = fit_image_contain_bounds(b, iw, ih, scale);
+            let gpui_w = (f32::from(fitted.size.width) * scale).ceil();
+            let gpui_h = (f32::from(fitted.size.height) * scale).ceil();
+            assert_eq!(gpui_w, iw, "width mismatch at scale {scale}");
+            assert_eq!(gpui_h, ih, "height mismatch at scale {scale}");
+            assert_eq!((f32::from(fitted.origin.x) * scale).floor(), 0.0);
+        }
     }
 
     #[test]
@@ -5172,5 +5804,27 @@ mod tests {
         let (pos3, buf3) = compute_seek_fractions(95.0, 140.0, 30.0, 100.0);
         assert!((pos3 - 0.95).abs() < 1e-4);
         assert!((buf3 - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn pip_bottom_right_origin_respects_work_area_dwm_insets_and_multi_monitor() {
+        // 1920x1080 with 48px bottom taskbar (rcWork = 0,0,1920,1032) and 7px DWM borders
+        let (x, y) = super::pip_bottom_right_origin(
+            (0, 0, 1920, 1032),
+            (100, 100, 580, 378),
+            (107, 100, 573, 371),
+            20,
+        );
+        // ext_w = 466, ext_h = 271 -> target visible = (1434, 741), win origin compensates 7px inset
+        assert_eq!((x, y), (1427, 741));
+
+        // Left secondary monitor (-2560..0) with right-side taskbar removed (work_right = -64)
+        let (sx, sy) = super::pip_bottom_right_origin(
+            (-2560, 0, -64, 1440),
+            (0, 0, 464, 261),
+            (0, 0, 464, 261),
+            30,
+        );
+        assert_eq!((sx, sy), (-64 - 464 - 30, 1440 - 261 - 30));
     }
 }

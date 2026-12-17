@@ -3,6 +3,7 @@
 use chrono::{DateTime, Local};
 use gpui::{BoxShadow, Div, Hsla, Pixels, RenderImage, Styled, div, point, px, rgb, rgba};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, RwLock};
 
 use crate::backend::models::{
@@ -412,6 +413,31 @@ pub fn is_light_mode() -> bool {
 
 pub fn interface_font() -> &'static str {
     active_theme().interface_font
+}
+
+static ACTIVE_FONT_SCALE_BITS: AtomicU32 = AtomicU32::new(1.0_f32.to_bits());
+
+pub fn set_active_font_scale(factor: f32) {
+    let clamped = if factor.is_finite() {
+        factor.clamp(0.80, 1.75)
+    } else {
+        1.0
+    };
+    ACTIVE_FONT_SCALE_BITS.store(clamped.to_bits(), Ordering::Relaxed);
+}
+
+pub fn active_font_scale() -> f32 {
+    f32::from_bits(ACTIVE_FONT_SCALE_BITS.load(Ordering::Relaxed))
+}
+
+/// Scales a base font pixel size using the independent font-scale preference.
+pub fn ft(base_px: f32) -> f32 {
+    (base_px * active_font_scale()).round()
+}
+
+/// Scales a base line height using the independent font-scale preference.
+pub fn flh(base_lh: f32) -> f32 {
+    (base_lh * active_font_scale()).round()
 }
 
 pub mod colors {
@@ -1170,6 +1196,7 @@ pub struct DisplayMetrics {
     pub vw: f32,
     pub vh: f32,
     pub scale: f32,
+    pub text_scale: f32,
     pub page_pad_x: f32,
     pub section_gap: f32,
     pub nav_height: f32,
@@ -1197,12 +1224,25 @@ impl DisplayMetrics {
         (base_px * self.scale).round()
     }
 
-    pub fn compute(
+    pub fn t(&self, base_px: f32) -> f32 {
+        (base_px * self.text_scale).round()
+    }
+
+    pub fn lh(&self, base_lh: f32) -> f32 {
+        (base_lh * self.text_scale).round()
+    }
+
+    pub fn compute_for(
         vw: f32,
         vh: f32,
-        ui_scale: crate::backend::models::UiScaleMode,
+        home_prefs: &crate::backend::models::UserHomePreferences,
     ) -> Self {
-        let scale = ui_scale.factor(vw).clamp(0.80, 1.45);
+        let norm = home_prefs.normalized();
+        let scale = norm.ui_scale.factor(vw).clamp(0.80, 1.45);
+        let font_scale = norm.font_scale.factor().clamp(0.80, 1.50);
+        let text_scale = (scale * font_scale).clamp(0.80, 1.75);
+        let home_hero_factor = (norm.home_hero_height_pct as f32) / 100.0;
+        let details_hero_factor = (norm.details_hero_height_pct as f32) / 100.0;
 
         let page_pad_x = (32.0 * scale).clamp(20.0, 56.0);
         let section_gap = (28.0 * scale).round();
@@ -1211,10 +1251,12 @@ impl DisplayMetrics {
 
         // Hero banner fills most of the viewport while keeping the first slider peeking clearly
         let hero_peek = (205.0 * scale).clamp(155.0, 290.0);
-        let hero_height = (vh - hero_peek).max(460.0).round();
+        let base_hero_height = (vh - hero_peek).max(460.0);
+        let hero_height = (base_hero_height * home_hero_factor).max(290.0).round();
 
         let details_peek = (172.0 * scale).clamp(135.0, 240.0);
-        let details_hero_height = (vh - details_peek).max(480.0).round();
+        let base_details_hero = (vh - details_peek).max(480.0);
+        let details_hero_height = (base_details_hero * details_hero_factor).max(300.0).round();
 
         // Continue Watching and poster grids scale proportionally so changing resolution scale
         // visibly adjusts card count, size, typography, and spacing.
@@ -1253,6 +1295,7 @@ impl DisplayMetrics {
             vw,
             vh,
             scale,
+            text_scale,
             page_pad_x: page_pad_x.round(),
             section_gap,
             nav_height,
@@ -1270,9 +1313,9 @@ impl DisplayMetrics {
             btn_h: (40.0 * scale).round(),
             btn_px: (24.0 * scale).round(),
             circle_btn: (40.0 * scale).round(),
-            section_title_px: (20.0 * scale).round(),
-            card_title_px: (14.0 * scale).round(),
-            card_sub_px: (11.5 * scale).round(),
+            section_title_px: (20.0 * text_scale).round(),
+            card_title_px: (14.0 * text_scale).round(),
+            card_sub_px: (11.5 * text_scale).round(),
         }
     }
 }
@@ -1373,15 +1416,23 @@ pub fn format_relative_iso(iso: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn metrics_at_scale(vw: f32, vh: f32, ui_scale: UiScaleMode) -> DisplayMetrics {
+        let prefs = crate::backend::models::UserHomePreferences {
+            ui_scale,
+            ..Default::default()
+        };
+        DisplayMetrics::compute_for(vw, vh, &prefs)
+    }
     use crate::backend::models::{CustomThemeSpec, InterfaceFontMode, UiScaleMode};
 
     #[test]
     fn display_metrics_scales_hero_cards_and_targets_across_presets() {
-        let m_compact = DisplayMetrics::compute(1920.0, 1080.0, UiScaleMode::Compact);
-        let m_std = DisplayMetrics::compute(1920.0, 1080.0, UiScaleMode::Standard);
-        let m_large = DisplayMetrics::compute(1920.0, 1080.0, UiScaleMode::Large);
-        let m_xl = DisplayMetrics::compute(1920.0, 1080.0, UiScaleMode::ExtraLarge);
-        let desktop_900 = DisplayMetrics::compute(1440.0, 900.0, UiScaleMode::Auto);
+        let m_compact = metrics_at_scale(1920.0, 1080.0, UiScaleMode::Compact);
+        let m_std = metrics_at_scale(1920.0, 1080.0, UiScaleMode::Standard);
+        let m_large = metrics_at_scale(1920.0, 1080.0, UiScaleMode::Large);
+        let m_xl = metrics_at_scale(1920.0, 1080.0, UiScaleMode::ExtraLarge);
+        let desktop_900 = metrics_at_scale(1440.0, 900.0, UiScaleMode::Auto);
 
         assert!(desktop_900.hero_height > 660.0 && desktop_900.hero_height < 740.0);
         assert!(m_std.rec_card_w >= 210.0);
@@ -1395,6 +1446,43 @@ mod tests {
         assert!(m_compact.card_title_px < m_std.card_title_px && m_std.card_title_px < m_xl.card_title_px);
         assert!(m_compact.cw_card_w < m_std.cw_card_w && m_std.cw_card_w < m_xl.cw_card_w);
         assert!(m_compact.poster_cols > m_xl.poster_cols);
+    }
+
+    #[test]
+    fn hero_and_details_height_sliders_scale_independently() {
+        let mut prefs = crate::backend::models::UserHomePreferences::default();
+        let full = DisplayMetrics::compute_for(1920.0, 1080.0, &prefs);
+
+        prefs.home_hero_height_pct = 55;
+        let compact_home = DisplayMetrics::compute_for(1920.0, 1080.0, &prefs);
+        assert!(compact_home.hero_height < full.hero_height - 300.0);
+        assert_eq!(compact_home.details_hero_height, full.details_hero_height);
+
+        prefs.home_hero_height_pct = 100;
+        prefs.details_hero_height_pct = 50;
+        let compact_details = DisplayMetrics::compute_for(1920.0, 1080.0, &prefs);
+        assert_eq!(compact_details.hero_height, full.hero_height);
+        assert!(compact_details.details_hero_height < full.details_hero_height - 350.0);
+        assert!(compact_details.details_hero_height < 480.0);
+    }
+
+    #[test]
+    fn font_scale_scales_typography_without_changing_layout_dimensions() {
+        let base_prefs = crate::backend::models::UserHomePreferences::default();
+        let base = DisplayMetrics::compute_for(1920.0, 1080.0, &base_prefs);
+
+        let mut big_font_prefs = base_prefs.clone();
+        big_font_prefs.font_scale = crate::backend::models::FontScaleMode::Large;
+        let big = DisplayMetrics::compute_for(1920.0, 1080.0, &big_font_prefs);
+
+        assert_eq!(big.cw_card_w, base.cw_card_w);
+        assert_eq!(big.poster_cols, base.poster_cols);
+        assert_eq!(big.nav_height, base.nav_height);
+        assert_eq!(big.hero_height, base.hero_height);
+        assert!(big.section_title_px > base.section_title_px);
+        assert!(big.card_title_px > base.card_title_px);
+        assert!(big.t(14.0) > base.t(14.0));
+        assert_eq!(big.s(14.0), base.s(14.0));
     }
 
     #[test]

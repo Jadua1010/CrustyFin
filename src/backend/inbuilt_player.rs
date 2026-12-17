@@ -9,11 +9,11 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use libloading::{Library, Symbol};
 
 use super::models::SubtitleStyleSettings;
-use super::mpv_runner::find_libmpv_library;
+use super::mpv_runner::libmpv_candidates;
 use super::wake_lock::{WakeLockGuard, wake_mode_for};
 
 // ── libmpv C ABI constants & structs (verified against libmpv v0.42.0 headers) ──
@@ -167,11 +167,71 @@ struct LibMpvApi {
 unsafe impl Send for LibMpvApi {}
 unsafe impl Sync for LibMpvApi {}
 
+const LIBMPV_NOT_INSTALLED: &str = "Inbuilt MPV library (libmpv) is not installed. Install it from Settings -> MPV Engine & Hardware.";
+
+/// The first libmpv on this machine that loads, so a broken copy doesn't hide a good one further
+/// down the list.
+fn load_installed_libmpv() -> Result<Arc<LibMpvApi>> {
+    let candidates = libmpv_candidates();
+    first_that_loads(
+        candidates.iter().map(|(path, _)| path.as_path()),
+        LibMpvApi::load,
+    )
+}
+
+/// Tries `load` on each path in turn and returns the first success. When none load, the error is
+/// the first path's: the copy the app prefers, and the one the user would fix.
+fn first_that_loads<'a, T>(
+    paths: impl IntoIterator<Item = &'a Path>,
+    load: impl Fn(&Path) -> Result<T>,
+) -> Result<T> {
+    let mut first_error = None;
+    for path in paths {
+        match load(path) {
+            Ok(loaded) => return Ok(loaded),
+            Err(e) => {
+                first_error.get_or_insert(e);
+            }
+        }
+    }
+    Err(first_error.unwrap_or_else(|| anyhow!(LIBMPV_NOT_INSTALLED)))
+}
+
+/// Why a library didn't load, on one short line: Windows' OS error, or the first line of dlopen's
+/// message without the "dlopen(<path>, <flags>): " it starts with.
+fn load_failure_reason(err: &libloading::Error) -> String {
+    match std::error::Error::source(err) {
+        Some(os_error) => loader_reason(&os_error.to_string()),
+        None => loader_reason(&err.to_string()),
+    }
+}
+
+fn loader_reason(text: &str) -> String {
+    const MAX_CHARS: usize = 120;
+    let first = text.lines().next().unwrap_or_default().trim();
+    let reason = first
+        .strip_prefix("dlopen(")
+        .and_then(|rest| rest.split_once("): "))
+        .map_or(first, |(_, reason)| reason)
+        .trim();
+    if reason.chars().count() > MAX_CHARS {
+        format!("{}…", reason.chars().take(MAX_CHARS).collect::<String>())
+    } else {
+        reason.to_string()
+    }
+}
+
 impl LibMpvApi {
     fn load(path: &Path) -> Result<Arc<Self>> {
         unsafe {
-            let lib = Library::new(path)
-                .with_context(|| format!("Failed loading libmpv from {}", path.display()))?;
+            let lib = Library::new(path).map_err(|e| {
+                log::warn!("Couldn't load libmpv from {}: {e}", path.display());
+                anyhow!(
+                    "Couldn't load libmpv from {} ({}). Reinstall it from Settings -> MPV Engine & Hardware.",
+                    path.display(),
+                    load_failure_reason(&e)
+                )
+            })?;
 
             macro_rules! sym {
                 ($name:literal, $ty:ty) => {{
@@ -417,6 +477,7 @@ enum PlayerCmd {
     SetSpeed(f64),
     SetPropertyStr(&'static str, String),
     SetPropertyDouble(&'static str, f64),
+    RefreshStats,
     Stop,
 }
 
@@ -464,6 +525,7 @@ pub struct InbuiltMpvPlayer {
     frame_seq: Arc<AtomicU64>,
     target_w: Arc<AtomicU32>,
     target_h: Arc<AtomicU32>,
+    stats_enabled: Arc<AtomicBool>,
     stop_flag: Arc<AtomicBool>,
     render_signal: Arc<RenderSignal>,
     mpv_cell: Arc<MpvHandleCell>,
@@ -500,12 +562,35 @@ pub fn inbuilt_hwdec_option_for_d3d11(hwdec: &str) -> String {
     }
 }
 
-pub fn clamp_render_dimensions(raw_w: u32, raw_h: u32) -> (u32, u32) {
+/// Output scalers for the inbuilt player (both render paths).
+const SCALER_OPTIONS: &[(&str, &str)] = &[
+    ("scale", "spline36"),
+    ("cscale", "spline36"),
+    ("dscale", "mitchell"),
+    ("correct-downscaling", "yes"),
+    ("linear-downscaling", "yes"),
+    ("sigmoid-upscaling", "yes"),
+    ("dither-depth", "auto"),
+];
+
+/// Extra quality options for the software render path (used when D3D11 isn't available).
+const SW_SCALER_OPTIONS: &[(&str, &str)] = &[
+    ("sws-allow-zimg", "yes"),
+    ("sws-scaler", "lanczos"),
+    ("sws-fast", "no"),
+];
+
+/// Largest frame the GPU (D3D11) path renders: 4K UHD keeps 1440p/4K/HiDPI displays sharp.
+const GPU_RENDER_MAX: (u32, u32) = (3840, 2160);
+
+/// Largest frame the software path renders. Every frame is drawn and copied on the CPU there
+/// (always the case on macOS and Linux), so stay at 1080p and let the GPU scale it up.
+const SW_RENDER_MAX: (u32, u32) = (1920, 1080);
+
+pub fn clamp_render_dimensions(raw_w: u32, raw_h: u32, max: (u32, u32)) -> (u32, u32) {
     let w = raw_w.max(320);
     let h = raw_h.max(180);
-    let max_w: f64 = 1920.0;
-    let max_h: f64 = 1080.0;
-    let scale = (max_w / w as f64).min(max_h / h as f64).min(1.0);
+    let scale = (max.0 as f64 / w as f64).min(max.1 as f64 / h as f64).min(1.0);
     let scaled_w = ((w as f64 * scale).round() as u32).max(320);
     let scaled_h = ((h as f64 * scale).round() as u32).max(180);
     // Keep even dimensions without rounding width to 16px so exact viewport aspect ratio is preserved.
@@ -520,10 +605,7 @@ pub fn sw_stride_for_width(w: u32) -> usize {
 
 impl InbuiltMpvPlayer {
     pub fn start(req: InbuiltPlaybackRequest) -> Result<Self> {
-        let (lib_path, _) = find_libmpv_library().context(
-            "Inbuilt MPV library (libmpv) is not installed. Install it from Settings -> MPV Engine & Hardware.",
-        )?;
-        let api = LibMpvApi::load(&lib_path)?;
+        let api = load_installed_libmpv()?;
 
         let snapshot = Arc::new(Mutex::new(PlayerSnapshot {
             item_id: req.item_id.clone(),
@@ -550,6 +632,7 @@ impl InbuiltMpvPlayer {
         let frame_seq = Arc::new(AtomicU64::new(0));
         let target_w = Arc::new(AtomicU32::new(1280));
         let target_h = Arc::new(AtomicU32::new(720));
+        let stats_enabled = Arc::new(AtomicBool::new(false));
         let stop_flag = Arc::new(AtomicBool::new(false));
         let render_signal = Arc::new(RenderSignal::new());
         let mpv_cell = Arc::new(MpvHandleCell(Mutex::new(None)));
@@ -563,6 +646,7 @@ impl InbuiltMpvPlayer {
         let seq_t = frame_seq.clone();
         let tw_t = target_w.clone();
         let th_t = target_h.clone();
+        let st_t = stats_enabled.clone();
         let stop_t = stop_flag.clone();
         let sig_t = render_signal.clone();
         let cell_t = mpv_cell.clone();
@@ -571,7 +655,7 @@ impl InbuiltMpvPlayer {
             .name("crustyfin-inbuilt-mpv".into())
             .spawn(move || {
                 run_mpv_session(
-                    req, api_t, snap_t, frame_t, seq_t, tw_t, th_t, stop_t, sig_t, cell_t,
+                    req, api_t, snap_t, frame_t, seq_t, tw_t, th_t, st_t, stop_t, sig_t, cell_t,
                     cmd_rx, init_tx,
                 );
             })
@@ -598,6 +682,7 @@ impl InbuiltMpvPlayer {
             frame_seq,
             target_w,
             target_h,
+            stats_enabled,
             stop_flag,
             render_signal,
             mpv_cell,
@@ -612,11 +697,18 @@ impl InbuiltMpvPlayer {
     }
 
     pub fn set_target_size(&self, raw_w: u32, raw_h: u32) {
-        let (w, h) = clamp_render_dimensions(raw_w, raw_h);
+        let (w, h) = clamp_render_dimensions(raw_w, raw_h, GPU_RENDER_MAX);
         let prev_w = self.target_w.swap(w, Ordering::Relaxed);
         let prev_h = self.target_h.swap(h, Ordering::Relaxed);
         if prev_w != w || prev_h != h {
             self.render_signal.signal();
+        }
+    }
+
+    pub fn set_stats_enabled(&self, enabled: bool) {
+        let prev = self.stats_enabled.swap(enabled, Ordering::Relaxed);
+        if enabled && !prev {
+            let _ = self.cmd_tx.send(PlayerCmd::RefreshStats);
         }
     }
 
@@ -892,7 +984,6 @@ mod d3d11_backend {
             render_ctx: *mut MpvRenderContext,
             w: u32,
             h: u32,
-            block_for_target_time: bool,
         ) -> Option<RawVideoFrame> {
             self.ensure_textures(w, h).ok()?;
             let rt_tex = self.rt_tex.as_ref()?;
@@ -901,7 +992,8 @@ mod d3d11_backend {
             let mut fbo = MpvD3d11Fbo {
                 tex: rt_tex.as_raw(),
             };
-            let mut block_flag: c_int = if block_for_target_time { 1 } else { 0 };
+            // Never block inside libmpv: update_callback + GPUI VSync pace presentation.
+            let mut block_flag: c_int = 0;
             let mut params = [
                 MpvRenderParam {
                     param_type: MPV_RENDER_PARAM_D3D11_FBO,
@@ -933,18 +1025,30 @@ mod d3d11_backend {
             }
 
             let row_bytes = (w as usize) * 4;
-            let mut bgra = vec![0u8; row_bytes * (h as usize)];
+            let total_bytes = row_bytes * (h as usize);
+            let mut bgra = Vec::with_capacity(total_bytes);
             let pitch = mapped.RowPitch as usize;
             if pitch >= row_bytes && !mapped.pData.is_null() {
-                for y in 0..(h as usize) {
-                    unsafe {
+                unsafe {
+                    if pitch == row_bytes {
                         ptr::copy_nonoverlapping(
-                            (mapped.pData as *const u8).add(pitch * y),
-                            bgra.as_mut_ptr().add(row_bytes * y),
-                            row_bytes,
+                            mapped.pData as *const u8,
+                            bgra.as_mut_ptr(),
+                            total_bytes,
                         );
+                    } else {
+                        for y in 0..(h as usize) {
+                            ptr::copy_nonoverlapping(
+                                (mapped.pData as *const u8).add(pitch * y),
+                                bgra.as_mut_ptr().add(row_bytes * y),
+                                row_bytes,
+                            );
+                        }
                     }
+                    bgra.set_len(total_bytes);
                 }
+            } else {
+                bgra.resize(total_bytes, 0);
             }
             unsafe { self.context.Unmap(staging_tex, 0) };
 
@@ -972,6 +1076,7 @@ fn run_mpv_session(
     frame_seq: Arc<AtomicU64>,
     target_w: Arc<AtomicU32>,
     target_h: Arc<AtomicU32>,
+    stats_enabled: Arc<AtomicBool>,
     stop_flag: Arc<AtomicBool>,
     render_signal: Arc<RenderSignal>,
     mpv_cell: Arc<MpvHandleCell>,
@@ -1006,9 +1111,15 @@ fn run_mpv_session(
                 if d3d11_dev.is_some() {
                     #[cfg(target_os = "windows")]
                     api.set_opt(mpv, "hwdec", &inbuilt_hwdec_option_for_d3d11(resolved_hwdec))?;
+                    let _ = api.set_opt(mpv, "fbo-format", "rgba16f");
                 } else {
                     api.set_opt(mpv, "hwdec", &inbuilt_hwdec_option(resolved_hwdec))?;
-                    let _ = api.set_opt(mpv, "sws-allow-zimg", "yes");
+                    for (name, val) in SW_SCALER_OPTIONS {
+                        let _ = api.set_opt(mpv, name, val);
+                    }
+                }
+                for (name, val) in SCALER_OPTIONS {
+                    let _ = api.set_opt(mpv, name, val);
                 }
                 // Accurate HDR10 / HLG / Dolby Vision tone-mapping & BT.2020 -> BT.709 gamut compression
                 // matching External MPV's gpu-next / libplacebo color pipeline.
@@ -1266,6 +1377,7 @@ fn run_mpv_session(
             let fmt_c = CString::new("bgra").unwrap();
             let mut last_rendered_size: (u32, u32) = (0, 0);
             let mut has_rendered_any_frame = false;
+            let mut sw_scratch: Vec<u8> = Vec::new();
             loop {
                 {
                     let Ok(mut dirty) = sig_r.lock.lock() else {
@@ -1287,6 +1399,11 @@ fn run_mpv_session(
                 let needs_frame = (flags & MPV_RENDER_UPDATE_FRAME) != 0;
                 let w = tw_r.load(Ordering::Acquire).max(320);
                 let h = th_r.load(Ordering::Acquire).max(180);
+                let (w, h) = if matches!(backend, RenderBackend::Sw) {
+                    clamp_render_dimensions(w, h, SW_RENDER_MAX)
+                } else {
+                    (w, h)
+                };
                 let size_changed = has_rendered_any_frame && (w, h) != last_rendered_size;
                 if !needs_frame && !size_changed {
                     continue;
@@ -1294,16 +1411,18 @@ fn run_mpv_session(
 
                 let rendered = match &mut backend {
                     #[cfg(target_os = "windows")]
-                    RenderBackend::D3d11(d3d11) => {
-                        d3d11.render_frame(&api_r, ctx, w, h, needs_frame)
-                    }
+                    RenderBackend::D3d11(d3d11) => d3d11.render_frame(&api_r, ctx, w, h),
                     RenderBackend::Sw => {
                         let row_bytes = (w as usize) * 4;
                         let stride = sw_stride_for_width(w);
-                        let mut scratch = vec![0u8; stride * (h as usize)];
+                        let needed = stride * (h as usize);
+                        if sw_scratch.len() != needed {
+                            // `vec!` of zeros allocates already-zeroed pages, so this is cheap.
+                            sw_scratch = vec![0u8; needed];
+                        }
                         let mut size = [w as c_int, h as c_int];
                         let mut stride_c = stride;
-                        let mut block_flag: c_int = if needs_frame { 1 } else { 0 };
+                        let mut block_flag: c_int = 0;
                         let mut params = [
                             MpvRenderParam {
                                 param_type: MPV_RENDER_PARAM_SW_SIZE,
@@ -1319,7 +1438,7 @@ fn run_mpv_session(
                             },
                             MpvRenderParam {
                                 param_type: MPV_RENDER_PARAM_SW_POINTER,
-                                data: scratch.as_mut_ptr() as *mut c_void,
+                                data: sw_scratch.as_mut_ptr() as *mut c_void,
                             },
                             MpvRenderParam {
                                 param_type: MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME,
@@ -1334,14 +1453,14 @@ fn run_mpv_session(
                         let rc = unsafe { (api_r.render_context_render)(ctx, params.as_mut_ptr()) };
                         if rc >= 0 {
                             let bgra = if stride == row_bytes {
-                                scratch
+                                // Hand the buffer over instead of copying it; the next frame
+                                // allocates a fresh one.
+                                std::mem::take(&mut sw_scratch)
                             } else {
-                                let mut packed = vec![0u8; row_bytes * (h as usize)];
+                                let mut packed = Vec::with_capacity(row_bytes * (h as usize));
                                 for y in 0..(h as usize) {
                                     let src_off = y * stride;
-                                    let dst_off = y * row_bytes;
-                                    packed[dst_off..dst_off + row_bytes]
-                                        .copy_from_slice(&scratch[src_off..src_off + row_bytes]);
+                                    packed.extend_from_slice(&sw_scratch[src_off..src_off + row_bytes]);
                                 }
                                 packed
                             };
@@ -1516,6 +1635,9 @@ fn run_mpv_session(
                         };
                     }
                 }
+                PlayerCmd::RefreshStats => {
+                    refresh_stream_stats(&api, mpv, &snapshot);
+                }
             }
         }
 
@@ -1526,7 +1648,7 @@ fn run_mpv_session(
         let ev_ptr = unsafe { (api.wait_event)(mpv, 0.25) };
         if ev_ptr.is_null() {
             stats_poll_counter = stats_poll_counter.wrapping_add(1);
-            if stats_poll_counter.is_multiple_of(3) {
+            if stats_enabled.load(Ordering::Acquire) && stats_poll_counter.is_multiple_of(3) {
                 refresh_stream_stats(&api, mpv, &snapshot);
             }
             continue;
@@ -1546,7 +1668,7 @@ fn run_mpv_session(
             }
             MPV_EVENT_NONE => {
                 stats_poll_counter = stats_poll_counter.wrapping_add(1);
-                if stats_poll_counter.is_multiple_of(3) {
+                if stats_enabled.load(Ordering::Acquire) && stats_poll_counter.is_multiple_of(3) {
                     refresh_stream_stats(&api, mpv, &snapshot);
                 }
             }
@@ -1880,6 +2002,231 @@ mod tests {
     use super::*;
 
     #[test]
+    fn loader_errors_keep_only_the_reason_on_one_line() {
+        let mac = "dlopen(/Applications/IINA.app/Contents/Frameworks/libmpv.2.dylib, 0x0005): Library not loaded: @rpath/libass.9.dylib\n  Referenced from: <5A1B> /Applications/IINA.app/Contents/Frameworks/libmpv.2.dylib\n  Reason: tried: '/usr/lib/swift/libass.9.dylib' (no such file)";
+        assert_eq!(
+            loader_reason(mac),
+            "Library not loaded: @rpath/libass.9.dylib"
+        );
+        let linux = "libmpv.so.2: cannot open shared object file: No such file or directory";
+        assert_eq!(loader_reason(linux), linux);
+        let long = format!(
+            "dlopen(/x/libmpv.2.dylib, 0x0005): tried: {}",
+            "'/a/libmpv.2.dylib' (no such file), ".repeat(10)
+        );
+        let reason = loader_reason(&long);
+        assert!(reason.starts_with("tried: '/a/libmpv.2.dylib'"), "{reason}");
+        assert!(
+            reason.ends_with('…') && reason.chars().count() == 121,
+            "{reason}"
+        );
+    }
+
+    #[test]
+    fn a_file_that_is_not_a_library_fails_naming_itself_and_why() {
+        let dir =
+            std::env::temp_dir().join(format!("crustyfin-libmpv-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake = dir.join(if cfg!(windows) {
+            "libmpv-2.dll"
+        } else {
+            "libmpv.2.dylib"
+        });
+        std::fs::write(&fake, b"not a library").unwrap();
+        let err = LibMpvApi::load(&fake)
+            .err()
+            .expect("a text file isn't a library")
+            .to_string();
+        let _ = std::fs::remove_dir_all(&dir);
+        let start = format!("Couldn't load libmpv from {} (", fake.display());
+        assert!(err.starts_with(&start), "{err}");
+        assert!(!err.contains("()") && !err.contains('\n'), "{err}");
+        assert!(
+            err.ends_with("). Reinstall it from Settings -> MPV Engine & Hardware."),
+            "{err}"
+        );
+    }
+
+    /// A 0.3 s mono 16-bit tone.
+    fn write_test_wav(path: &Path) {
+        const RATE: u32 = 22_050;
+        let samples: Vec<i16> = (0..RATE * 3 / 10)
+            .map(|i| {
+                ((i as f32 * 440.0 * std::f32::consts::TAU / RATE as f32).sin() * 8000.0) as i16
+            })
+            .collect();
+        let data_len = (samples.len() * 2) as u32;
+        let mut wav = Vec::with_capacity(44 + data_len as usize);
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36 + data_len).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
+        wav.extend_from_slice(&1u16.to_le_bytes()); // mono
+        wav.extend_from_slice(&RATE.to_le_bytes());
+        wav.extend_from_slice(&(RATE * 2).to_le_bytes());
+        wav.extend_from_slice(&2u16.to_le_bytes());
+        wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&data_len.to_le_bytes());
+        for s in samples {
+            wav.extend_from_slice(&s.to_le_bytes());
+        }
+        std::fs::write(path, wav).unwrap();
+    }
+
+    /// Ten 64x36 frames of uncompressed video.
+    fn write_test_y4m(path: &Path) {
+        let (w, h) = (64usize, 36usize);
+        let mut y4m = b"YUV4MPEG2 W64 H36 F25:1 Ip A1:1 C420jpeg\n".to_vec();
+        for frame in 0..10u8 {
+            y4m.extend_from_slice(b"FRAME\n");
+            y4m.extend(std::iter::repeat_n(40 + frame * 16, w * h));
+            y4m.extend(std::iter::repeat_n(128u8, w * h / 2));
+        }
+        std::fs::write(path, y4m).unwrap();
+    }
+
+    fn load_file(api: &LibMpvApi, mpv: *mut MpvHandle, file: &Path) {
+        let cmd = CString::new("loadfile").unwrap();
+        let url = CString::new(file.to_str().unwrap()).unwrap();
+        let args = [cmd.as_ptr(), url.as_ptr(), ptr::null()];
+        let rc = unsafe { (api.command)(mpv, args.as_ptr()) };
+        assert!(rc >= 0, "loadfile failed: {}", api.err_msg(rc));
+    }
+
+    fn wait_for_event(api: &LibMpvApi, mpv: *mut MpvHandle, wanted: c_int) -> *mut MpvEvent {
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while std::time::Instant::now() < deadline {
+            let event = unsafe { (api.wait_event)(mpv, 0.5) };
+            let id = unsafe { (*event).event_id };
+            if id == wanted {
+                return event;
+            }
+            assert_ne!(
+                id, MPV_EVENT_SHUTDOWN,
+                "mpv shut down waiting for event {wanted}"
+            );
+        }
+        panic!("mpv sent no event {wanted} within 20 s");
+    }
+
+    /// Plays a tone and renders a video frame with the libmpv at `CRUSTYFIN_TEST_LIBMPV`, the way
+    /// the music player and the software renderer do. The macOS release job points it at the
+    /// libmpv shipped in the app; without it the test does nothing.
+    #[test]
+    fn a_named_libmpv_plays_audio_and_renders_video() {
+        let Some(lib) = std::env::var_os("CRUSTYFIN_TEST_LIBMPV") else {
+            return;
+        };
+        let api = LibMpvApi::load(Path::new(&lib)).unwrap_or_else(|e| panic!("{e:#}"));
+        let dir =
+            std::env::temp_dir().join(format!("crustyfin-libmpv-play-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (wav, y4m) = (dir.join("tone.wav"), dir.join("frames.y4m"));
+        write_test_wav(&wav);
+        write_test_y4m(&y4m);
+
+        unsafe {
+            let mpv = (api.create)();
+            assert!(!mpv.is_null());
+            api.set_opt(mpv, "vo", "null").unwrap();
+            api.set_opt(mpv, "ao", "null").unwrap();
+            assert!((api.initialize)(mpv) >= 0, "mpv_initialize failed");
+            load_file(&api, mpv, &wav);
+            let event = wait_for_event(&api, mpv, MPV_EVENT_END_FILE);
+            let end = &*((*event).data as *const MpvEventEndFile);
+            assert_eq!(
+                (end.reason, end.error),
+                (0, 0),
+                "the tone didn't play to the end: {}",
+                api.err_msg(end.error)
+            );
+            (api.terminate_destroy)(mpv);
+
+            let mpv = (api.create)();
+            assert!(!mpv.is_null());
+            api.set_opt(mpv, "vo", "libmpv").unwrap();
+            api.set_opt(mpv, "ao", "null").unwrap();
+            assert!((api.initialize)(mpv) >= 0, "mpv_initialize failed");
+            let api_sw = CString::new("sw").unwrap();
+            let mut create = [
+                MpvRenderParam {
+                    param_type: MPV_RENDER_PARAM_API_TYPE,
+                    data: api_sw.as_ptr() as *mut c_void,
+                },
+                MpvRenderParam {
+                    param_type: MPV_RENDER_PARAM_INVALID,
+                    data: ptr::null_mut(),
+                },
+            ];
+            let mut ctx: *mut MpvRenderContext = ptr::null_mut();
+            let rc = (api.render_context_create)(&mut ctx, mpv, create.as_mut_ptr());
+            assert!(
+                rc >= 0 && !ctx.is_null(),
+                "software renderer: {}",
+                api.err_msg(rc)
+            );
+            load_file(&api, mpv, &y4m);
+            wait_for_event(&api, mpv, MPV_EVENT_FILE_LOADED);
+            let (w, h) = (64u32, 36u32);
+            let mut stride = sw_stride_for_width(w);
+            let mut pixels = vec![0u8; stride * h as usize];
+            let mut size = [w as c_int, h as c_int];
+            let format = CString::new("bgra").unwrap();
+            let mut render = [
+                MpvRenderParam {
+                    param_type: MPV_RENDER_PARAM_SW_SIZE,
+                    data: size.as_mut_ptr() as *mut c_void,
+                },
+                MpvRenderParam {
+                    param_type: MPV_RENDER_PARAM_SW_FORMAT,
+                    data: format.as_ptr() as *mut c_void,
+                },
+                MpvRenderParam {
+                    param_type: MPV_RENDER_PARAM_SW_STRIDE,
+                    data: (&mut stride as *mut usize) as *mut c_void,
+                },
+                MpvRenderParam {
+                    param_type: MPV_RENDER_PARAM_SW_POINTER,
+                    data: pixels.as_mut_ptr() as *mut c_void,
+                },
+                MpvRenderParam {
+                    param_type: MPV_RENDER_PARAM_INVALID,
+                    data: ptr::null_mut(),
+                },
+            ];
+            let rc = (api.render_context_render)(ctx, render.as_mut_ptr());
+            assert!(rc >= 0, "software render failed: {}", api.err_msg(rc));
+            (api.render_context_free)(ctx);
+            (api.terminate_destroy)(mpv);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_first_copy_that_loads_wins_and_otherwise_the_preferred_copys_error_shows() {
+        let load = |p: &Path| -> Result<String> {
+            if p.ends_with("good") {
+                Ok(p.display().to_string())
+            } else {
+                bail!("{} is broken", p.display())
+            }
+        };
+        let some_broken = [Path::new("first"), Path::new("good"), Path::new("last")];
+        assert_eq!(first_that_loads(some_broken, load).unwrap(), "good");
+        let all_broken = [Path::new("first"), Path::new("last")];
+        assert_eq!(
+            first_that_loads(all_broken, load).unwrap_err().to_string(),
+            "first is broken"
+        );
+        assert_eq!(
+            first_that_loads([], load).unwrap_err().to_string(),
+            LIBMPV_NOT_INSTALLED
+        );
+    }
+
+    #[test]
     fn maps_hwdec_modes_to_copyback_for_sw_render() {
         assert_eq!(inbuilt_hwdec_option("nvdec"), "nvdec-copy");
         assert_eq!(inbuilt_hwdec_option("d3d11va"), "d3d11va-copy");
@@ -1900,7 +2247,7 @@ mod tests {
     #[cfg(target_os = "windows")]
     #[test]
     fn d3d11_render_backend_renders_accurate_bgra_pixels_with_installed_libmpv() {
-        let Some((lib_path, _)) = find_libmpv_library() else {
+        let Some((lib_path, _)) = crate::backend::mpv_runner::find_libmpv_library() else {
             return;
         };
         let api = LibMpvApi::load(&lib_path).expect("libmpv should load");
@@ -1951,7 +2298,7 @@ mod tests {
             );
 
             let frame = d3d11
-                .render_frame(&api, render_ctx, 320, 180, false)
+                .render_frame(&api, render_ctx, 320, 180)
                 .expect("d3d11 render_frame should produce BGRA pixels");
             assert_eq!(frame.bgra.len(), 320 * 180 * 4);
             let center = ((90 * 320) + 160) * 4;
@@ -1972,14 +2319,52 @@ mod tests {
 
     #[test]
     fn aligns_render_dimensions_to_64_byte_stride() {
-        let (w, h) = clamp_render_dimensions(3840, 2160);
-        assert_eq!(w, 1920);
-        assert_eq!(h, 1080);
+        let (w, h) = clamp_render_dimensions(3840, 2160, GPU_RENDER_MAX);
+        assert_eq!((w, h), (3840, 2160));
         assert_eq!(sw_stride_for_width(w) % 64, 0);
 
-        let (lw, lh) = clamp_render_dimensions(1366, 768);
+        let (cw, ch) = clamp_render_dimensions(7680, 4320, GPU_RENDER_MAX);
+        assert_eq!((cw, ch), (3840, 2160));
+        assert_eq!(sw_stride_for_width(cw) % 64, 0);
+
+        // The software path re-clamps the GPU-sized target down to 1080p.
+        assert_eq!(clamp_render_dimensions(w, h, SW_RENDER_MAX), (1920, 1080));
+        assert_eq!(clamp_render_dimensions(2880, 1800, SW_RENDER_MAX), (1728, 1080));
+
+        let (lw, lh) = clamp_render_dimensions(1366, 768, SW_RENDER_MAX);
         assert_eq!((lw, lh), (1366, 768));
         assert_eq!(sw_stride_for_width(lw) % 64, 0);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn high_quality_scaler_options_apply_in_installed_libmpv() {
+        let Some((lib_path, _)) = crate::backend::mpv_runner::find_libmpv_library() else {
+            return;
+        };
+        let api = LibMpvApi::load(&lib_path).expect("libmpv should load");
+        let mpv = unsafe { (api.create)() };
+        assert!(!mpv.is_null());
+
+        unsafe {
+            api.set_opt(mpv, "vo", "null").unwrap();
+            api.set_opt(mpv, "ao", "null").unwrap();
+            // Production ignores failures here, so check every option is accepted.
+            let all_opts = SCALER_OPTIONS
+                .iter()
+                .chain(SW_SCALER_OPTIONS)
+                .chain(&[("fbo-format", "rgba16f")]);
+            for (name, val) in all_opts {
+                if let Err(e) = api.set_opt(mpv, name, val) {
+                    panic!("libmpv rejected {name}={val}: {e:#}");
+                }
+            }
+            assert!(
+                (api.initialize)(mpv) >= 0,
+                "mpv_initialize failed with high-quality scaler options"
+            );
+            (api.terminate_destroy)(mpv);
+        }
     }
 
     #[cfg(target_os = "windows")]
@@ -1987,7 +2372,7 @@ mod tests {
     fn subtitle_style_and_cache_properties_apply_cleanly_in_installed_libmpv() {
         use crate::backend::models::{SubtitleBgStyle, SubtitleColorPreset, SubtitleSizePreset};
 
-        let Some((lib_path, _)) = find_libmpv_library() else {
+        let Some((lib_path, _)) = crate::backend::mpv_runner::find_libmpv_library() else {
             return;
         };
         let api = LibMpvApi::load(&lib_path).expect("libmpv should load");

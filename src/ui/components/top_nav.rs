@@ -33,7 +33,7 @@ pub fn render_top_nav(
     } else {
         metrics.page_pad_x
     };
-    let font_sz = metrics.s(if compact { 12.0 } else { 13.0 });
+    let font_sz = metrics.t(if compact { 12.0 } else { 13.0 });
 
     let header_bg: Hsla = if let Some(pal) = ambient.filter(|p| p.is_tinted) {
         lerp_hsla(with_alpha(pal.nav_scrolled, 0.0), pal.nav_scrolled, nav_alpha)
@@ -47,9 +47,11 @@ pub fn render_top_nav(
         nav_alpha,
     );
 
-    let server_name = state.active_server_display_label();
-    // Set by the connectivity monitor after a failed probe of the active server.
-    let offline = state.active_session.is_some() && !state.server_online && !state.is_initializing;
+    // With the Unified Library on, the pill names it and how many of its servers answer.
+    let server_name = state
+        .federation_label()
+        .unwrap_or_else(|| state.active_server_display_label());
+    let offline = state.shows_offline();
 
     let username = state
         .active_session
@@ -106,8 +108,9 @@ pub fn render_top_nav(
                             .relative()
                             .flex_shrink_0()
                             .cursor(CursorStyle::PointingHand)
-                            .h(px(pill_h))
+                            .min_h(px(pill_h))
                             .px(px(metrics.s(if compact { 10. } else { 14. })))
+                            .py(px(metrics.s(4.)))
                             .flex()
                             .items_center()
                             .gap(px(metrics.s(6.)))
@@ -125,12 +128,7 @@ pub fn render_top_nav(
                             })
                             .on_click(move |_, _, cx| {
                                 st.update(cx, |s, cx| {
-                                    if s.selected_media_for_details.is_some() {
-                                        s.close_details(cx);
-                                    } else if s.music_drill_title.is_some() {
-                                        s.clear_music_drill();
-                                        cx.notify();
-                                    }
+                                    s.navigate_back(cx);
                                 });
                             })
                             .child(hover_pill_layer(
@@ -220,7 +218,7 @@ pub fn render_top_nav(
                             .flex()
                             .items_center()
                             .gap(px(metrics.s(7.)))
-                            .text_size(px(metrics.s(12.)))
+                            .text_size(px(metrics.t(12.)))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(colors::text_primary())
                             .on_hover(|hovered, window, cx| {
@@ -267,7 +265,7 @@ pub fn render_top_nav(
                         .flex()
                         .items_center()
                         .gap(px(metrics.s(if compact { 6. } else { 8. })))
-                        .text_size(px(metrics.s(12.)))
+                        .text_size(px(metrics.t(12.)))
                         .font_weight(gpui::FontWeight::MEDIUM)
                         .text_color(lerp_hsla(colors::text_secondary(), colors::text_primary(), s_hover))
                         .on_hover(|hovered, window, cx| {
@@ -314,7 +312,7 @@ pub fn render_top_nav(
                                     .border_1()
                                     .border_color(colors::border_subtle())
                                     .font_family(theme::FONT_MONO)
-                                    .text_size(px(metrics.s(10.)))
+                                    .text_size(px(metrics.t(10.)))
                                     .text_color(colors::text_muted())
                                     .child("Ctrl+K"),
                             )
@@ -332,7 +330,7 @@ pub fn render_top_nav(
                         .flex()
                         .items_center()
                         .gap(px(metrics.s(if compact { 5. } else { 7. })))
-                        .text_size(px(metrics.s(12.)))
+                        .text_size(px(metrics.t(12.)))
                         .font_weight(gpui::FontWeight::MEDIUM)
                         .text_color(lerp_hsla(
                             colors::text_secondary(),
@@ -349,10 +347,7 @@ pub fn render_top_nav(
                             );
                         })
                         .on_click(move |_, _, cx| {
-                            st.update(cx, |s, cx| {
-                                s.active_modal = Some(ActiveModal::ServerDashboard);
-                                cx.notify();
-                            });
+                            st.update(cx, |s, cx| s.open_profile_switcher(None, cx));
                         })
                         .child(hover_pill_layer(
                             srv_hover,
@@ -383,7 +378,7 @@ pub fn render_top_nav(
                                     .bg(colors::amber_tint())
                                     .border_1()
                                     .border_color(colors::amber_border())
-                                    .text_size(px(metrics.s(10.)))
+                                    .text_size(px(metrics.t(10.)))
                                     .font_weight(gpui::FontWeight::BOLD)
                                     .text_color(colors::amber_light())
                                     .child("Offline"),
@@ -403,7 +398,7 @@ pub fn render_top_nav(
                         .flex()
                         .items_center()
                         .gap(px(metrics.s(if compact { 6. } else { 8. })))
-                        .text_size(px(metrics.s(12.)))
+                        .text_size(px(metrics.t(12.)))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(colors::text_primary())
                         .on_hover(|hovered, window, cx| {
@@ -417,7 +412,7 @@ pub fn render_top_nav(
                         })
                         .on_click(move |_, _, cx| {
                             st.update(cx, |s, cx| {
-                                s.open_profile_switcher(false, None, cx);
+                                s.open_profile_switcher(None, cx);
                             });
                         })
                         .child(hover_pill_layer(
@@ -445,7 +440,7 @@ pub fn render_top_nav(
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .text_size(px(metrics.s(11.)))
+                                .text_size(px(metrics.t(11.)))
                                 .font_weight(gpui::FontWeight::BOLD)
                                 .text_color(colors::text_primary())
                                 .map(|el| {
@@ -494,7 +489,7 @@ pub fn render_top_nav(
                         .on_click(move |_, _, cx| {
                             st.update(cx, |s, cx| {
                                 s.active_modal =
-                                    Some(ActiveModal::Settings(crate::ui::app_state::SettingsTab::Servers));
+                                    Some(ActiveModal::Settings(crate::ui::app_state::SettingsTab::HomeLayout));
                                 cx.notify();
                             });
                         })
@@ -560,8 +555,9 @@ fn nav_pill(
         .relative()
         .flex_shrink_0()
         .cursor(CursorStyle::PointingHand)
-        .h(px(pill_h))
+        .min_h(px(pill_h))
         .px(px((if compact { 9.5 } else { 14.0 } * scale).round()))
+        .py(px((4.0 * scale).round()))
         .flex()
         .items_center()
         .gap(px((if compact { 5.0 } else { 7.0 } * scale).round()))

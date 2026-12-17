@@ -1,26 +1,37 @@
+//! The Profiles & Servers dialog: one page lists the profiles saved on this device, the servers
+//! and the Unified Library; signing in, adding a server and editing one open as sub-pages with a
+//! Back button.
+
 use gpui::{
-    AnimationExt, AppContext, Context, CursorStyle, Entity, IntoElement, SharedString,
-    Subscription, Window, div, prelude::*, px,
+    AnimationExt, AppContext, Context, CursorStyle, Div, ElementId, Entity, Focusable, Hsla,
+    IntoElement, SharedString, Stateful, Subscription, Window, div, prelude::*, px,
 };
-use crate::ui::widgets::ellipsis_text::ellipsis;
 use std::collections::HashMap;
 
 use crate::backend::{
+    jellyfin::JellyfinAuthResponse,
     models::{JellyfinPublicUser, JellyfinServer, JellyfinSession},
-    normalizer::{build_user_avatar_url, normalize_server_url},
+    normalizer::{
+        build_user_avatar_url, is_probable_local_url, normalize_server_url, server_urls_equal,
+    },
 };
-use crate::ui::app_state::{ActiveModal, CrustyFinState, SettingsTab};
+use crate::ui::app_state::{ActiveModal, CrustyFinState};
 use crate::ui::icons::{IconName, icon};
-use crate::ui::theme::{self, colors, radii};
+use crate::ui::theme::{self, colors, ft, radii};
 use crate::ui::widgets::cover_image::circle_avatar_img;
+use crate::ui::widgets::ellipsis_text::ellipsis;
 use crate::ui::widgets::text_input::{TextInput, TextInputEvent};
 
+/// The page on show.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProfileViewMode {
-    Profiles,
+enum ProfileViewMode {
+    /// Saved profiles, servers and the Unified Library.
+    Home,
+    /// Who is signing in to `target_server`.
+    SignIn,
     Password,
     ManualLogin,
-    Servers,
+    QuickConnect,
     AddServer,
     EditServer,
 }
@@ -43,23 +54,260 @@ pub struct ProfileSwitcherModal {
     error_msg: Option<String>,
     ping_states: HashMap<String, ServerPingState>,
     delete_confirm_server_id: Option<String>,
-    /// First click on "Sign Out" arms this; a second click within a few seconds signs out.
-    sign_out_armed: bool,
+    /// The profile (`profile_key`) whose Sign out or Forget was clicked once; a second click
+    /// within a few seconds acts.
+    armed_profile: Option<String>,
+    /// Signing in to `target_server` adds it to the Unified Library instead of switching to it.
+    adding_to_unified: bool,
+    /// Turn the Unified Library on once that server is linked (the user chose to combine it
+    /// from the sign-in page rather than from the Unified Library section).
+    enable_library_after_link: bool,
+    /// The Quick Connect code on show, and what is happening with it.
+    qc_code: Option<String>,
+    qc_status: Option<String>,
+    /// Bumped to stop a Quick Connect wait that was cancelled or replaced.
+    qc_epoch: u64,
 
     pass_input: Entity<TextInput>,
     manual_user_input: Entity<TextInput>,
     manual_pass_input: Entity<TextInput>,
     srv_name_input: Entity<TextInput>,
-    srv_local_url_input: Entity<TextInput>,
-    srv_remote_url_input: Entity<TextInput>,
+    srv_addr_input: Entity<TextInput>,
+    srv_alt_input: Entity<TextInput>,
     _subs: Vec<Subscription>,
 }
 
+/// Identifies a saved profile across servers.
+fn profile_key(server_url: &str, user_id: &str) -> String {
+    format!("{}::{user_id}", normalize_server_url(server_url))
+}
+
+/// Whether two addresses reach the same saved server.
+fn same_server(servers: &[JellyfinServer], a: &str, b: &str) -> bool {
+    server_urls_equal(a, b) || servers.iter().any(|s| s.matches_url(a) && s.matches_url(b))
+}
+
+/// A public user standing in for a saved profile, to sign in to it again.
+fn user_of(profile: &JellyfinSession) -> JellyfinPublicUser {
+    JellyfinPublicUser {
+        id: profile.user_id.clone(),
+        name: profile.username.clone(),
+        primary_image_tag: profile.primary_image_tag.clone(),
+        has_password: Some(true),
+        server_id: profile.server_id.clone(),
+    }
+}
+
+/// Whether an address sends passwords unencrypted over the internet.
+fn is_plain_http_off_lan(raw: &str) -> bool {
+    let url = normalize_server_url(raw.trim());
+    !url.is_empty() && url.to_ascii_lowercase().starts_with("http://") && !is_probable_local_url(&url)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Btn {
+    Primary,
+    Plain,
+    Danger,
+    DangerArmed,
+}
+
+fn button(id: impl Into<ElementId>, kind: Btn) -> Stateful<Div> {
+    let (bg, hover, border, fg) = match kind {
+        Btn::Primary => (colors::accent(), colors::accent_hover(), colors::accent(), colors::on_accent()),
+        Btn::Plain => (
+            colors::pill_surface(),
+            colors::pill_hover(),
+            colors::border_medium(),
+            colors::text_primary(),
+        ),
+        Btn::Danger => (
+            colors::red_tint(),
+            colors::with_alpha(colors::red(), 0.19),
+            colors::red_border(),
+            colors::red_light(),
+        ),
+        Btn::DangerArmed => (colors::red(), colors::red(), colors::red(), colors::white()),
+    };
+    div()
+        .id(id.into())
+        .flex_shrink_0()
+        .cursor(CursorStyle::PointingHand)
+        .h(px(34.))
+        .px(px(14.))
+        .rounded(radii::pill())
+        .bg(bg)
+        .border_1()
+        .border_color(border)
+        .hover(move |s| s.bg(hover))
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .text_size(px(ft(12.)))
+        .font_weight(gpui::FontWeight::BOLD)
+        .text_color(fg)
+}
+
+fn icon_button(id: impl Into<ElementId>, name: IconName, color: Hsla) -> Stateful<Div> {
+    div()
+        .id(id.into())
+        .flex_shrink_0()
+        .cursor(CursorStyle::PointingHand)
+        .size(px(34.))
+        .rounded(radii::pill())
+        .bg(colors::pill_surface())
+        .border_1()
+        .border_color(colors::border_subtle())
+        .hover(|s| s.bg(colors::pill_hover()))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(icon(name, 14., color))
+}
+
+/// A small uppercase heading over a section, with room for a button on the right.
+fn section_header(label: &'static str) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(10.))
+        .min_h(px(34.))
+        .child(
+            div()
+                .font_family(theme::FONT_MONO)
+                .text_size(px(ft(10.)))
+                .font_weight(gpui::FontWeight::BOLD)
+                .text_color(colors::text_muted())
+                .child(label),
+        )
+}
+
+fn tag(text: impl Into<SharedString>, fg: Hsla, bg: Hsla) -> Div {
+    div()
+        .flex_shrink_0()
+        .px(px(8.))
+        .py(px(2.))
+        .rounded(radii::pill())
+        .bg(bg)
+        .text_size(px(ft(11.)))
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .text_color(fg)
+        .child(text.into())
+}
+
+/// An on/off switch: its state reads at a glance, where an "On"/"Off" button leaves it unclear
+/// whether the label is the state or the action.
+fn switch(id: &'static str, on: bool) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .cursor(CursorStyle::PointingHand)
+        .child(
+            div()
+                .text_size(px(ft(12.)))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(if on { colors::emerald_light() } else { colors::text_muted() })
+                .child(if on { "On" } else { "Off" }),
+        )
+        .child(
+            div()
+                .w(px(38.))
+                .h(px(22.))
+                .p(px(3.))
+                .rounded(radii::pill())
+                .bg(if on { colors::emerald() } else { colors::border_medium() })
+                .flex()
+                .items_center()
+                .when(on, |track| track.justify_end())
+                .child(div().size(px(16.)).rounded_full().bg(colors::white())),
+        )
+}
+
+fn avatar(id: SharedString, url: String, name: &str, size: f32, ring: Hsla) -> Div {
+    let init = name
+        .chars()
+        .next()
+        .map(|c| c.to_uppercase().to_string())
+        .unwrap_or_else(|| "?".into());
+    let text_px = (size * 0.36).round();
+    div()
+        .size(px(size))
+        .flex_shrink_0()
+        .rounded(radii::pill())
+        .bg(colors::modal_wizard())
+        .border_2()
+        .border_color(ring)
+        .overflow_hidden()
+        .child(circle_avatar_img(id, url).with_fallback(move || {
+            div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(ft(text_px)))
+                .font_weight(gpui::FontWeight::BOLD)
+                .text_color(colors::text_primary())
+                .child(init.clone())
+                .into_any_element()
+        }))
+}
+
+fn error_box(msg: String) -> Div {
+    div()
+        .px(px(12.))
+        .py(px(8.))
+        .rounded(radii::control())
+        .bg(colors::red_tint())
+        .border_1()
+        .border_color(colors::red_border())
+        .text_size(px(ft(12.)))
+        .text_color(colors::red_light())
+        .child(msg)
+}
+
+fn field(label: &'static str, input: Entity<TextInput>, hint: Option<&'static str>) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .child(
+            div()
+                .text_size(px(ft(12.)))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(colors::text_secondary())
+                .child(label),
+        )
+        .child(
+            div()
+                .h(px(42.))
+                .px(px(14.))
+                .rounded(radii::control())
+                .bg(colors::modal_wizard())
+                .border_1()
+                .border_color(colors::border_medium())
+                .flex()
+                .items_center()
+                .child(div().flex_1().h_full().flex().items_center().child(input)),
+        )
+        .when_some(hint, |col, hint| {
+            col.child(
+                div()
+                    .text_size(px(ft(11.)))
+                    .text_color(colors::text_muted())
+                    .child(hint),
+            )
+        })
+}
+
 impl ProfileSwitcherModal {
+    /// `sign_in_to`: open on signing in to that saved server instead of the overview.
     pub fn new(
         app_state: Entity<CrustyFinState>,
-        initial_tab_servers: bool,
-        initial_server_url: Option<String>,
+        sign_in_to: Option<String>,
         cx: &mut Context<Self>,
     ) -> Self {
         let pass_input = cx.new(|cx| {
@@ -67,114 +315,83 @@ impl ProfileSwitcherModal {
                 .with_placeholder("Password")
                 .password(true)
                 .centered(true)
-                .text_size(px(14.))
+                .text_size(px(ft(14.)))
         });
         let manual_user_input = cx.new(|cx| {
             TextInput::new(cx)
                 .with_placeholder("Username")
-                .text_size(px(13.))
+                .text_size(px(ft(13.)))
         });
         let manual_pass_input = cx.new(|cx| {
             TextInput::new(cx)
                 .with_placeholder("Password")
                 .password(true)
-                .text_size(px(13.))
+                .text_size(px(ft(13.)))
         });
         let srv_name_input = cx.new(|cx| {
             TextInput::new(cx)
-                .with_placeholder("Server Name / Alias (optional)")
-                .text_size(px(13.))
+                .with_placeholder("Uses the server's own name")
+                .text_size(px(ft(13.)))
         });
-        let srv_local_url_input = cx.new(|cx| {
+        let srv_addr_input = cx.new(|cx| {
             TextInput::new(cx)
-                .with_placeholder("http://192.168.1.100:8096")
+                .with_placeholder("http://192.168.1.100:8096 or https://jellyfin.example.com")
                 .monospace(true)
-                .text_size(px(13.))
+                .text_size(px(ft(13.)))
         });
-        let srv_remote_url_input = cx.new(|cx| {
+        let srv_alt_input = cx.new(|cx| {
             TextInput::new(cx)
-                .with_placeholder("https://jellyfin.example.com (optional)")
+                .with_placeholder("Optional")
                 .monospace(true)
-                .text_size(px(13.))
+                .text_size(px(ft(13.)))
         });
 
-        let sub1 = cx.subscribe(&pass_input, |this, _, ev: &TextInputEvent, cx| {
-            if matches!(ev, TextInputEvent::Submit(_)) {
-                this.submit_password_login(cx);
-            }
-        });
-        let sub2 = cx.subscribe(&manual_pass_input, |this, _, ev: &TextInputEvent, cx| {
-            if matches!(ev, TextInputEvent::Submit(_)) {
-                this.submit_manual_login(cx);
-            }
-        });
-        let sub3 = cx.subscribe(&srv_local_url_input, |this, _, ev: &TextInputEvent, cx| {
-            if matches!(ev, TextInputEvent::Submit(_)) {
-                let is_edit = this.mode == ProfileViewMode::EditServer;
-                this.save_new_or_edited_server(is_edit, cx);
-            }
-        });
-        let sub5 = cx.subscribe(&srv_remote_url_input, |this, _, ev: &TextInputEvent, cx| {
-            if matches!(ev, TextInputEvent::Submit(_)) {
-                let is_edit = this.mode == ProfileViewMode::EditServer;
-                this.save_new_or_edited_server(is_edit, cx);
-            }
-        });
-        let sub4 = cx.subscribe(&srv_name_input, |this, _, ev: &TextInputEvent, cx| {
-            if matches!(ev, TextInputEvent::Submit(_)) {
-                let is_edit = this.mode == ProfileViewMode::EditServer;
-                this.save_new_or_edited_server(is_edit, cx);
-            }
-        });
+        let mut subs = vec![
+            cx.subscribe(&pass_input, |this, _, ev: &TextInputEvent, cx| {
+                if matches!(ev, TextInputEvent::Submit(_)) {
+                    this.submit_password_login(cx);
+                }
+            }),
+            cx.subscribe(&manual_pass_input, |this, _, ev: &TextInputEvent, cx| {
+                if matches!(ev, TextInputEvent::Submit(_)) {
+                    this.submit_manual_login(cx);
+                }
+            }),
+        ];
+        for input in [&srv_name_input, &srv_addr_input, &srv_alt_input] {
+            subs.push(cx.subscribe(input, |this, _, ev: &TextInputEvent, cx| {
+                if matches!(ev, TextInputEvent::Submit(_)) {
+                    let is_edit = this.mode == ProfileViewMode::EditServer;
+                    this.save_new_or_edited_server(is_edit, cx);
+                }
+            }));
+        }
 
         let state = app_state.read(cx);
-        let requested_server = initial_server_url.as_deref().and_then(|req_url| {
+        let requested = sign_in_to.as_deref().and_then(|url| {
             state
                 .saved_servers
                 .iter()
-                .find(|s| s.matches_url(req_url))
+                .find(|s| s.matches_url(url))
                 .cloned()
         });
-        let target_server = requested_server
-            .or_else(|| {
-                state.active_session.as_ref().and_then(|sess| {
-                    let norm = normalize_server_url(&sess.server_url);
-                    state
-                        .saved_servers
-                        .iter()
-                        .find(|s| s.matches_url(&norm))
-                        .cloned()
-                        .or_else(|| {
-                            Some(JellyfinServer {
-                                id: crate::backend::cache::server_endpoint_id(&norm),
-                                name: sess
-                                    .server_name
-                                    .clone()
-                                    .unwrap_or_else(|| "Jellyfin".into()),
-                                url: norm,
-                                local_url: sess.local_url.clone(),
-                                remote_url: sess.remote_url.clone(),
-                                last_connected: None,
-                                last_user_id: Some(sess.user_id.clone()),
-                                last_username: Some(sess.username.clone()),
-                                ping_ms: state.server_ping_ms,
-                                version: state.server_version.clone(),
-                            })
-                        })
-                })
-            })
-            .or_else(|| state.saved_servers.first().cloned());
-
-        let mode = if initial_tab_servers || target_server.is_none() {
-            ProfileViewMode::Servers
-        } else {
-            ProfileViewMode::Profiles
-        };
+        let active_server = state.active_session.as_ref().and_then(|sess| {
+            state
+                .saved_servers
+                .iter()
+                .find(|s| s.matches_url(&sess.server_url))
+                .cloned()
+        });
+        // A sign-in the server rejected opens straight on that profile's password.
+        let reauth = state
+            .active_session
+            .clone()
+            .filter(|_| state.session_auth_failed && requested.is_none() && active_server.is_some());
 
         let mut modal = Self {
             app_state,
-            mode,
-            target_server,
+            mode: ProfileViewMode::Home,
+            target_server: active_server,
             public_users: Vec::new(),
             loading_users: false,
             selected_user: None,
@@ -182,18 +399,35 @@ impl ProfileSwitcherModal {
             error_msg: None,
             ping_states: HashMap::new(),
             delete_confirm_server_id: None,
-            sign_out_armed: false,
+            armed_profile: None,
+            adding_to_unified: false,
+            enable_library_after_link: false,
+            qc_code: None,
+            qc_status: None,
+            qc_epoch: 0,
             pass_input,
             manual_user_input,
             manual_pass_input,
             srv_name_input,
-            srv_local_url_input,
-            srv_remote_url_input,
-            _subs: vec![sub1, sub2, sub3, sub4, sub5],
+            srv_addr_input,
+            srv_alt_input,
+            _subs: subs,
         };
         modal.ping_all_servers(cx);
-        modal.fetch_public_users_for_target(cx);
+        if let Some(srv) = requested {
+            modal.select_target_server(srv, true, cx);
+        } else if let Some(sess) = reauth {
+            modal.selected_user = Some(user_of(&sess));
+            modal.mode = ProfileViewMode::Password;
+        }
         modal
+    }
+
+    /// Put the cursor where typing starts on the page the dialog opened on.
+    pub fn focus_initial(&self, window: &mut Window, cx: &gpui::App) {
+        if self.mode == ProfileViewMode::Password {
+            self.pass_input.read(cx).focus_handle(cx).focus(window);
+        }
     }
 
     fn ping_all_servers(&mut self, cx: &mut Context<Self>) {
@@ -202,21 +436,30 @@ impl ProfileSwitcherModal {
         let cache = self.app_state.read(cx).cache.clone();
 
         for srv in servers {
+            let Ok(expected) = self.app_state.read(cx).cache.jellyfin_id(&srv) else {
+                continue;
+            };
             let sid = srv.id.clone();
             let (local_ep, remote_ep) = srv.normalized_endpoints();
-            self.ping_states.insert(sid.clone(), ServerPingState::Checking);
+            self.ping_states
+                .insert(sid.clone(), ServerPingState::Checking);
             let jf_c = jf.clone();
             let cache_c = cache.clone();
             cx.spawn(async move |this, cx| {
                 let res = crate::tokio_rt::run_tokio(async move {
-                    jf_c.resolve_best_endpoint(local_ep.as_deref(), remote_ep.as_deref())
-                        .await
+                    jf_c.resolve_verified_endpoint(
+                        local_ep.as_deref(),
+                        remote_ep.as_deref(),
+                        expected.as_deref(),
+                    )
+                    .await
                 })
                 .await;
                 let _ = this.update(cx, |this, cx| {
                     match res {
                         Ok(ep) => {
-                            let _ = cache_c.update_server_ping(&ep.url, ep.ping_ms, &ep.info.version);
+                            let _ =
+                                cache_c.update_server_ping(&ep.url, ep.ping_ms, &ep.info.version);
                             this.app_state.update(cx, |s, _| s.persist_from_cache());
                             this.ping_states.insert(
                                 sid,
@@ -245,6 +488,11 @@ impl ProfileSwitcherModal {
         };
         let jf = self.app_state.read(cx).jellyfin.clone();
         let (local_ep, remote_ep) = srv.normalized_endpoints();
+        let Ok(expected) = self.app_state.read(cx).cache.jellyfin_id(&srv) else {
+            self.error_msg = Some("Could not read the saved server identity".into());
+            cx.notify();
+            return;
+        };
         let expected_id = srv.id.clone();
         self.public_users.clear();
         self.loading_users = true;
@@ -253,7 +501,11 @@ impl ProfileSwitcherModal {
         cx.spawn(async move |this, cx| {
             let res = crate::tokio_rt::run_tokio(async move {
                 let ep = jf
-                    .resolve_best_endpoint(local_ep.as_deref(), remote_ep.as_deref())
+                    .resolve_verified_endpoint(
+                        local_ep.as_deref(),
+                        remote_ep.as_deref(),
+                        expected.as_deref(),
+                    )
                     .await?;
                 let users = jf.get_public_users(&ep.url).await?;
                 anyhow::Ok((ep.url, users))
@@ -275,7 +527,10 @@ impl ProfileSwitcherModal {
                     }
                     Err(e) => {
                         this.public_users.clear();
-                        this.error_msg = Some(format!("Could not load profiles: {}", crate::backend::jellyfin::user_facing_error(&e)));
+                        this.error_msg = Some(format!(
+                            "Could not load this server's profiles: {}",
+                            crate::backend::jellyfin::user_facing_error(&e)
+                        ));
                     }
                 }
                 cx.notify();
@@ -284,60 +539,189 @@ impl ProfileSwitcherModal {
         .detach();
     }
 
-    fn select_target_server(&mut self, srv: JellyfinServer, open_profiles: bool, cx: &mut Context<Self>) {
+    /// Whether signing in to `srv` should add it to the Unified Library rather than switch to
+    /// it: when the library is on and `srv` is another server.
+    fn links_by_default(&self, srv: &JellyfinServer, cx: &Context<Self>) -> bool {
+        let st = self.app_state.read(cx);
+        st.federation_settings.enabled
+            && st
+                .active_session
+                .as_ref()
+                .is_some_and(|a| !srv.matches_url(&a.server_url))
+    }
+
+    fn select_target_server(
+        &mut self,
+        srv: JellyfinServer,
+        open_sign_in: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_logging_in {
+            return;
+        }
+        self.adding_to_unified = self.links_by_default(&srv, cx);
+        self.enable_library_after_link = false;
         self.target_server = Some(srv);
+        self.qc_epoch = self.qc_epoch.wrapping_add(1);
         self.selected_user = None;
         self.public_users.clear();
         self.error_msg = None;
+        self.armed_profile = None;
         self.pass_input.update(cx, |i, cx| i.clear(cx));
         self.manual_pass_input.update(cx, |i, cx| i.clear(cx));
-        if open_profiles {
-            self.mode = ProfileViewMode::Profiles;
+        if open_sign_in {
+            self.mode = ProfileViewMode::SignIn;
         }
         self.fetch_public_users_for_target(cx);
         cx.notify();
     }
 
-    fn switch_to_server(&mut self, srv: JellyfinServer, cx: &mut Context<Self>) {
+    fn go_home(&mut self, cx: &mut Context<Self>) {
         if self.is_logging_in {
             return;
         }
-        if let Some(mut sess) = self.app_state.read(cx).preferred_profile_for_server(&srv) {
-            let jf = self.app_state.read(cx).jellyfin.clone();
-            let (local_ep, remote_ep) = srv.normalized_endpoints();
-            self.is_logging_in = true;
-            self.error_msg = None;
-            cx.notify();
-            cx.spawn(async move |this, cx| {
-                let l = local_ep.clone();
-                let r = remote_ep.clone();
-                let res = crate::tokio_rt::run_tokio(async move {
-                    jf.resolve_best_endpoint(l.as_deref(), r.as_deref()).await
-                })
-                .await;
-                let _ = this.update(cx, |this, cx| {
-                    this.is_logging_in = false;
-                    match res {
-                        Ok(ep) => {
-                            sess.server_url = ep.url;
-                            sess.local_url = local_ep;
-                            sess.remote_url = remote_ep;
-                            this.app_state.update(cx, |s, cx| s.activate_session(sess, cx));
-                        }
-                        Err(e) => {
-                            this.error_msg = Some(crate::backend::jellyfin::user_facing_error(&e));
-                        }
-                    }
-                    cx.notify();
-                });
-            })
-            .detach();
-        } else {
-            self.select_target_server(srv, true, cx);
+        self.qc_epoch = self.qc_epoch.wrapping_add(1);
+        self.qc_code = None;
+        self.qc_status = None;
+        self.error_msg = None;
+        self.adding_to_unified = false;
+        self.delete_confirm_server_id = None;
+        self.mode = ProfileViewMode::Home;
+        cx.notify();
+    }
+
+    fn back(&mut self, cx: &mut Context<Self>) {
+        match self.mode {
+            ProfileViewMode::Password | ProfileViewMode::ManualLogin | ProfileViewMode::QuickConnect
+                if !self.is_logging_in =>
+            {
+                self.qc_epoch = self.qc_epoch.wrapping_add(1);
+                self.qc_code = None;
+                self.qc_status = None;
+                self.error_msg = None;
+                self.manual_pass_input.update(cx, |i, cx| i.clear(cx));
+                self.mode = ProfileViewMode::SignIn;
+                if self.public_users.is_empty() && !self.loading_users {
+                    self.fetch_public_users_for_target(cx);
+                }
+                cx.notify();
+            }
+            _ => self.go_home(cx),
         }
     }
 
-    fn login_with_credentials(&mut self, username: String, password: String, cx: &mut Context<Self>) {
+    fn switch_to_profile(&mut self, mut sess: JellyfinSession, cx: &mut Context<Self>) {
+        if self.is_logging_in {
+            return;
+        }
+        let server = self
+            .app_state
+            .read(cx)
+            .saved_servers
+            .iter()
+            .find(|s| s.matches_url(&sess.server_url))
+            .cloned();
+        if let Some(srv) = server {
+            (sess.local_url, sess.remote_url) = srv.normalized_endpoints();
+        }
+        self.app_state
+            .update(cx, |s, cx| s.activate_session(sess, cx));
+    }
+
+    /// First click arms Sign out / Forget for a few seconds; the second does it.
+    fn arm_profile(&mut self, key: String, cx: &mut Context<Self>) {
+        self.armed_profile = Some(key.clone());
+        cx.notify();
+        cx.spawn(async move |this: gpui::WeakEntity<Self>, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_secs(4))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.armed_profile.as_deref() == Some(key.as_str()) {
+                    this.armed_profile = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn forget_profile(&mut self, profile: &JellyfinSession, cx: &mut Context<Self>) {
+        self.armed_profile = None;
+        let (url, uid) = (profile.server_url.clone(), profile.user_id.clone());
+        self.app_state.update(cx, |s, cx| {
+            if s.cache.delete_profile(Some(&url), &uid).is_err() {
+                s.show_toast("Could not remove this profile", true, cx);
+                return;
+            }
+            s.saved_accounts_changed(false, cx);
+        });
+        cx.notify();
+    }
+
+    /// Ask for the password of a saved profile whose sign-in no longer works.
+    fn reauthenticate(&mut self, profile: &JellyfinSession, cx: &mut Context<Self>, window: &mut Window) {
+        let server = self
+            .app_state
+            .read(cx)
+            .saved_servers
+            .iter()
+            .find(|s| s.matches_url(&profile.server_url))
+            .cloned();
+        let Some(srv) = server else {
+            return;
+        };
+        self.select_target_server(srv, true, cx);
+        self.adding_to_unified = false;
+        self.selected_user = Some(user_of(profile));
+        self.pass_input.update(cx, |i, cx| {
+            i.clear(cx);
+            i.focus(window);
+        });
+        self.mode = ProfileViewMode::Password;
+        cx.notify();
+    }
+
+    fn open_server_form(&mut self, edit: Option<JellyfinServer>, window: &mut Window, cx: &mut Context<Self>) {
+        let (addr, alt, name) = match edit.as_ref() {
+            Some(srv) => {
+                let (l, r) = srv.normalized_endpoints();
+                match l {
+                    Some(l) => (Some(l), r, srv.name.clone()),
+                    None => (r, None, srv.name.clone()),
+                }
+            }
+            None => (None, None, String::new()),
+        };
+        let set = |input: &Entity<TextInput>, text: Option<String>, cx: &mut Context<Self>| {
+            input.update(cx, |i, cx| match text {
+                Some(t) => i.set_text(t, cx),
+                None => i.clear(cx),
+            });
+        };
+        set(&self.srv_addr_input, addr, cx);
+        set(&self.srv_alt_input, alt, cx);
+        set(&self.srv_name_input, Some(name).filter(|n| !n.is_empty()), cx);
+        self.srv_addr_input.update(cx, |i, _| i.focus(window));
+        self.error_msg = None;
+        self.delete_confirm_server_id = None;
+        self.mode = if edit.is_some() {
+            ProfileViewMode::EditServer
+        } else {
+            ProfileViewMode::AddServer
+        };
+        if let Some(srv) = edit {
+            self.target_server = Some(srv);
+        }
+        cx.notify();
+    }
+
+    fn login_with_credentials(
+        &mut self,
+        username: String,
+        password: String,
+        cx: &mut Context<Self>,
+    ) {
         if self.is_logging_in {
             return;
         }
@@ -346,6 +730,13 @@ impl ProfileSwitcherModal {
         };
         let jf = self.app_state.read(cx).jellyfin.clone();
         let (local_ep, remote_ep) = srv.normalized_endpoints();
+        let Ok(expected) = self.app_state.read(cx).cache.jellyfin_id(&srv) else {
+            self.error_msg = Some("Could not read the saved server identity".into());
+            cx.notify();
+            return;
+        };
+        let generation = self.app_state.read(cx).content_generation;
+        let linking = self.adding_to_unified;
         self.is_logging_in = true;
         self.error_msg = None;
         cx.notify();
@@ -353,39 +744,241 @@ impl ProfileSwitcherModal {
         cx.spawn(async move |this, cx| {
             let l = local_ep.clone();
             let r = remote_ep.clone();
-            let uname = username.clone();
-            let pass = password.clone();
+            let uname = username;
+            let pass = password;
             let res = crate::tokio_rt::run_tokio(async move {
                 let ep = jf
-                    .resolve_best_endpoint(l.as_deref(), r.as_deref())
+                    .resolve_verified_endpoint(l.as_deref(), r.as_deref(), expected.as_deref())
                     .await?;
-                let auth = jf.authenticate(&ep.url, &uname, &pass).await?;
+                let mut auth = jf.authenticate(&ep.url, &uname, &pass).await?;
+                auth.bind_server(&ep.info.id)?;
                 anyhow::Ok((ep.url, auth))
             })
             .await;
 
             let _ = this.update(cx, |this, cx| {
                 this.is_logging_in = false;
+                if generation != this.app_state.read(cx).content_generation
+                    || linking != this.adding_to_unified
+                    || this.target_server.as_ref().is_none_or(|s| s.id != srv.id)
+                {
+                    cx.notify();
+                    return;
+                }
                 match res {
                     Ok((resolved_url, auth)) => {
-                        let sess = JellyfinSession {
-                            server_url: resolved_url,
-                            user_id: auth.user.id,
-                            username: auth.user.name,
-                            token: auth.access_token,
-                            server_name: Some(srv.name.clone()),
-                            server_id: auth.server_id,
-                            primary_image_tag: auth.user.primary_image_tag,
-                            local_url: local_ep,
-                            remote_url: remote_ep,
-                        };
-                        this.app_state.update(cx, |s, cx| s.activate_session(sess, cx));
+                        this.finish_sign_in(&srv, resolved_url, auth, local_ep, remote_ep, cx);
                     }
                     Err(e) => {
                         this.error_msg = Some(crate::backend::jellyfin::user_facing_error(&e));
                     }
                 }
                 cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// A sign-in succeeded: switch to that profile, or, when adding a server to the Unified
+    /// Library, save it and stay where the user is.
+    fn finish_sign_in(
+        &mut self,
+        srv: &JellyfinServer,
+        resolved_url: String,
+        auth: JellyfinAuthResponse,
+        local_url: Option<String>,
+        remote_url: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let sess = JellyfinSession {
+            server_url: resolved_url,
+            user_id: auth.user.id,
+            username: auth.user.name,
+            token: auth.access_token,
+            server_name: Some(srv.name.clone()),
+            server_id: auth.server_id,
+            primary_image_tag: auth.user.primary_image_tag,
+            local_url,
+            remote_url,
+        };
+        let stay = self.adding_to_unified
+            && self
+                .app_state
+                .read(cx)
+                .active_session
+                .as_ref()
+                .is_some_and(|a| !srv.matches_url(&a.server_url));
+        if stay {
+            let enable = self.enable_library_after_link;
+            self.adding_to_unified = false;
+            self.enable_library_after_link = false;
+            self.mode = ProfileViewMode::Home;
+            self.app_state.update(cx, |s, cx| {
+                s.add_unified_member_session(sess, cx);
+                if enable {
+                    s.set_federation_enabled(true, cx);
+                }
+            });
+        } else {
+            self.app_state
+                .update(cx, |s, cx| s.activate_session(sess, cx));
+        }
+    }
+
+    /// Use a profile already saved on `target_server` for the Unified Library.
+    fn link_saved_profile(&mut self, user_id: &str, cx: &mut Context<Self>) {
+        let Some(server) = self.target_server.clone() else {
+            return;
+        };
+        let enable = self.enable_library_after_link;
+        let linked = self.app_state.update(cx, |s, cx| {
+            let ok = s.set_member_profile(&server, Some(user_id), cx);
+            if ok && enable {
+                s.set_federation_enabled(true, cx);
+            }
+            ok
+        });
+        if linked {
+            self.adding_to_unified = false;
+            self.enable_library_after_link = false;
+            self.mode = ProfileViewMode::Home;
+        }
+        cx.notify();
+    }
+
+    /// Show a Quick Connect code for the target server and wait for it to be approved from a
+    /// device that is already signed in.
+    fn start_quick_connect(&mut self, cx: &mut Context<Self>) {
+        let Some(srv) = self.target_server.clone() else {
+            return;
+        };
+        let jf = self.app_state.read(cx).jellyfin.clone();
+        let (local_ep, remote_ep) = srv.normalized_endpoints();
+        let Ok(expected) = self.app_state.read(cx).cache.jellyfin_id(&srv) else {
+            self.error_msg = Some("Could not read the saved server identity".into());
+            cx.notify();
+            return;
+        };
+        self.qc_epoch = self.qc_epoch.wrapping_add(1);
+        let epoch = self.qc_epoch;
+        let generation = self.app_state.read(cx).content_generation;
+        self.mode = ProfileViewMode::QuickConnect;
+        self.qc_code = None;
+        self.qc_status = Some("Getting a code…".into());
+        self.error_msg = None;
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let still_waiting =
+                |this: &Self| this.qc_epoch == epoch && this.mode == ProfileViewMode::QuickConnect;
+            let (l, r) = (local_ep.clone(), remote_ep.clone());
+            let jf_start = jf.clone();
+            let started = crate::tokio_rt::run_tokio(async move {
+                let ep = jf_start
+                    .resolve_verified_endpoint(l.as_deref(), r.as_deref(), expected.as_deref())
+                    .await?;
+                let qc = jf_start.quick_connect_initiate(&ep.url).await?;
+                anyhow::Ok((ep.url, ep.info.id, qc))
+            })
+            .await;
+            let (url, instance, qc) = match started {
+                Ok(v) => v,
+                Err(e) => {
+                    let _ = this.update(cx, |this, cx| {
+                        if still_waiting(this) {
+                            this.qc_status = None;
+                            this.error_msg = Some(crate::backend::jellyfin::user_facing_error(&e));
+                            cx.notify();
+                        }
+                    });
+                    return;
+                }
+            };
+            let ok = this
+                .update(cx, |this, cx| {
+                    if !still_waiting(this) {
+                        return false;
+                    }
+                    this.qc_code = Some(qc.code.clone());
+                    this.qc_status = Some("Waiting for approval…".into());
+                    cx.notify();
+                    true
+                })
+                .unwrap_or(false);
+            if !ok {
+                return;
+            }
+            // Codes last about ten minutes on the server.
+            for _ in 0..200 {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(3))
+                    .await;
+                if !this
+                    .update(cx, |this, _| still_waiting(this))
+                    .unwrap_or(false)
+                {
+                    return;
+                }
+                let (jf_poll, u, sec) = (jf.clone(), url.clone(), qc.secret.clone());
+                let status = crate::tokio_rt::run_tokio(async move {
+                    jf_poll.quick_connect_status(&u, &sec).await
+                })
+                .await;
+                match status {
+                    Ok(st) if st.authenticated => {
+                        let (jf_auth, u, sec) = (jf.clone(), url.clone(), qc.secret.clone());
+                        let auth = crate::tokio_rt::run_tokio(async move {
+                            jf_auth.authenticate_with_quick_connect(&u, &sec).await
+                        })
+                        .await;
+                        let _ = this.update(cx, |this, cx| {
+                            if !still_waiting(this) {
+                                return;
+                            }
+                            this.qc_code = None;
+                            this.qc_status = None;
+                            if this.app_state.read(cx).content_generation != generation {
+                                return;
+                            }
+                            match auth.and_then(|mut auth| {
+                                auth.bind_server(&instance)?;
+                                Ok(auth)
+                            }) {
+                                Ok(auth) => {
+                                    this.finish_sign_in(&srv, url, auth, local_ep, remote_ep, cx);
+                                }
+                                Err(e) => {
+                                    this.error_msg =
+                                        Some(crate::backend::jellyfin::user_facing_error(&e));
+                                }
+                            }
+                            cx.notify();
+                        });
+                        return;
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        let _ = this.update(cx, |this, cx| {
+                            if still_waiting(this) {
+                                this.qc_code = None;
+                                this.qc_status = None;
+                                this.error_msg =
+                                    Some(crate::backend::jellyfin::user_facing_error(&e));
+                                cx.notify();
+                            }
+                        });
+                        return;
+                    }
+                }
+            }
+            let _ = this.update(cx, |this, cx| {
+                if still_waiting(this) {
+                    this.qc_code = None;
+                    this.qc_status = None;
+                    this.error_msg =
+                        Some("The Quick Connect code expired. Start again for a new one.".into());
+                    cx.notify();
+                }
             });
         })
         .detach();
@@ -404,7 +997,7 @@ impl ProfileSwitcherModal {
         let pass = self.manual_pass_input.read(cx).text().to_string();
         self.manual_pass_input.update(cx, |i, cx| i.clear(cx));
         if user.is_empty() {
-            self.error_msg = Some("Enter username".into());
+            self.error_msg = Some("Enter a username".into());
             cx.notify();
             return;
         }
@@ -415,11 +1008,11 @@ impl ProfileSwitcherModal {
         if self.is_logging_in {
             return;
         }
-        let raw_local = self.srv_local_url_input.read(cx).text().trim().to_string();
-        let raw_remote = self.srv_remote_url_input.read(cx).text().trim().to_string();
+        let raw_addr = self.srv_addr_input.read(cx).text().trim().to_string();
+        let raw_alt = self.srv_alt_input.read(cx).text().trim().to_string();
         let name = self.srv_name_input.read(cx).text().trim().to_string();
         let (local_ep, remote_ep) =
-            match crate::backend::normalizer::validate_dual_endpoints(&raw_local, &raw_remote) {
+            match crate::backend::normalizer::validate_dual_endpoints(&raw_addr, &raw_alt) {
                 Ok(eps) => eps,
                 Err(msg) => {
                     self.error_msg = Some(msg);
@@ -436,6 +1029,18 @@ impl ProfileSwitcherModal {
             None
         };
 
+        let expected = match existing_srv
+            .as_ref()
+            .map(|s| cache.jellyfin_id(s))
+            .unwrap_or_else(|| cache.expected_identity(local_ep.as_deref(), remote_ep.as_deref()))
+        {
+            Ok(v) => v,
+            Err(_) => {
+                self.error_msg = Some("Could not read the saved server identity".into());
+                cx.notify();
+                return;
+            }
+        };
         self.is_logging_in = true;
         self.error_msg = None;
         cx.notify();
@@ -444,7 +1049,7 @@ impl ProfileSwitcherModal {
             let l_req = local_ep.clone();
             let r_req = remote_ep.clone();
             let res = crate::tokio_rt::run_tokio(async move {
-                jf.resolve_best_endpoint(l_req.as_deref(), r_req.as_deref())
+                jf.resolve_verified_endpoint(l_req.as_deref(), r_req.as_deref(), expected.as_deref())
                     .await
             })
             .await;
@@ -473,42 +1078,50 @@ impl ProfileSwitcherModal {
                             version: Some(ep.info.version.clone()),
                         };
                         let saved_res = if let Some(prev) = existing_srv.as_ref() {
-                            cache.update_server_by_id(&prev.id, &candidate)
+                            cache.update_server_by_id(&prev.id, &candidate, &ep.info.id)
                         } else {
                             cache.upsert_server_endpoints(&candidate, Some(&ep.info.id), false)
                         };
-                        if let Ok(saved_srv) = saved_res {
-                            let matched_active = existing_srv
-                                .as_ref()
-                                .map(|prev| {
-                                    this.app_state
-                                        .read(cx)
-                                        .active_session
-                                        .as_ref()
-                                        .map(|a| prev.matches_url(&a.server_url))
-                                        .unwrap_or(false)
-                                })
-                                .unwrap_or(false);
-                            if matched_active {
-                                this.app_state.update(cx, |s, _| {
-                                    if let Some(sess) = s.active_session.as_mut() {
-                                        sess.server_url = saved_srv.url.clone();
-                                        sess.server_name = Some(saved_srv.name.clone());
-                                        sess.local_url = saved_srv.local_url.clone();
-                                        sess.remote_url = saved_srv.remote_url.clone();
-                                        let _ = s.cache.set_active_session(Some(sess));
-                                    }
-                                    s.persist_from_cache();
-                                });
-                            } else {
-                                this.app_state.update(cx, |s, _| s.persist_from_cache());
-                            }
-                            this.target_server = Some(saved_srv);
+                        let Ok(saved_srv) = saved_res else {
+                            this.error_msg = Some("Could not save this server. Check for duplicate addresses or a different server identity.".into());
+                            cx.notify();
+                            return;
+                        };
+                        let matched_active = existing_srv
+                            .as_ref()
+                            .map(|prev| {
+                                this.app_state
+                                    .read(cx)
+                                    .active_session
+                                    .as_ref()
+                                    .map(|a| prev.matches_url(&a.server_url))
+                                    .unwrap_or(false)
+                            })
+                            .unwrap_or(false);
+                        if matched_active {
+                            this.app_state.update(cx, |s, _| {
+                                if let Some(sess) = s.active_session.as_mut() {
+                                    sess.server_url = saved_srv.url.clone();
+                                    sess.server_name = Some(saved_srv.name.clone());
+                                    sess.local_url = saved_srv.local_url.clone();
+                                    sess.remote_url = saved_srv.remote_url.clone();
+                                    let _ = s.cache.set_active_session(Some(sess));
+                                }
+                                s.persist_from_cache();
+                            });
                         } else {
                             this.app_state.update(cx, |s, _| s.persist_from_cache());
                         }
-                        this.mode = ProfileViewMode::Servers;
+                        this.app_state
+                            .update(cx, |s, cx| s.saved_accounts_changed(matched_active, cx));
                         this.ping_all_servers(cx);
+                        if is_edit {
+                            this.target_server = Some(saved_srv);
+                            this.mode = ProfileViewMode::Home;
+                        } else {
+                            // A server is only useful once someone signs in to it.
+                            this.select_target_server(saved_srv, true, cx);
+                        }
                     }
                     Err(e) => {
                         this.error_msg = Some(crate::backend::jellyfin::user_facing_error(&e));
@@ -519,60 +1132,151 @@ impl ProfileSwitcherModal {
         })
         .detach();
     }
+
+    fn remove_target_server(&mut self, cx: &mut Context<Self>) {
+        let Some(s) = self.target_server.clone() else {
+            return;
+        };
+        self.app_state.update(cx, |st, cx| {
+            if st.cache.remove_server(&s.id).is_err() {
+                st.show_toast("Could not remove server", true, cx);
+                return;
+            }
+            let removed_active = st
+                .active_session
+                .as_ref()
+                .map(|a| s.matches_url(&a.server_url))
+                .unwrap_or(false);
+            st.persist_from_cache();
+            if removed_active {
+                let _ = st.cache.set_active_session(None);
+                st.active_session = None;
+                st.federation_settings = Default::default();
+                st.session_auth_failed = false;
+                st.server_ping_ms = None;
+                st.server_version = None;
+                st.is_loading_content = false;
+                st.clear_server_session_content(cx);
+                st.content_generation = st.content_generation.wrapping_add(1);
+                if st.saved_servers.is_empty() {
+                    st.active_modal = Some(ActiveModal::StartupWizard);
+                }
+            } else {
+                st.saved_accounts_changed(false, cx);
+            }
+            cx.notify();
+        });
+        self.delete_confirm_server_id = None;
+        self.target_server = self.app_state.read(cx).saved_servers.first().cloned();
+        self.mode = ProfileViewMode::Home;
+        self.ping_all_servers(cx);
+        cx.notify();
+    }
+
+    fn target_label(&self, cx: &Context<Self>) -> String {
+        self.target_server
+            .as_ref()
+            .map(|s| self.app_state.read(cx).server_display_label(s))
+            .unwrap_or_else(|| "this server".to_string())
+    }
+
+    fn heading(&self, cx: &Context<Self>) -> (IconName, String, String) {
+        let st = self.app_state.read(cx);
+        let target = self.target_label(cx);
+        let signing_in = format!("Sign in to {target}");
+        // Pages after the profile picker keep saying where this sign-in lands.
+        let purpose = |how: String| {
+            if self.adding_to_unified {
+                format!("{how}, for your Unified Library")
+            } else {
+                how
+            }
+        };
+        match self.mode {
+            ProfileViewMode::Home => (
+                IconName::Users,
+                "Profiles & Servers".into(),
+                match st.active_session.as_ref() {
+                    Some(a) if st.session_auth_failed => format!(
+                        "{} on {} needs to sign in again",
+                        a.username,
+                        st.active_server_display_label()
+                    ),
+                    Some(a) => format!(
+                        "Signed in as {} on {}",
+                        a.username,
+                        st.active_server_display_label()
+                    ),
+                    None => "Choose a profile to continue".into(),
+                },
+            ),
+            ProfileViewMode::SignIn => (
+                IconName::LogIn,
+                signing_in,
+                if self.adding_to_unified {
+                    "Choose the profile to use in your Unified Library".into()
+                } else {
+                    "Choose who's signing in".into()
+                },
+            ),
+            ProfileViewMode::Password => (
+                IconName::LogIn,
+                signing_in,
+                purpose(
+                    self.selected_user
+                        .as_ref()
+                        .map(|u| format!("As {}", u.name))
+                        .unwrap_or_default(),
+                ),
+            ),
+            ProfileViewMode::ManualLogin => (
+                IconName::LogIn,
+                signing_in,
+                purpose("With a username and password".into()),
+            ),
+            ProfileViewMode::QuickConnect => (
+                IconName::LogIn,
+                signing_in,
+                purpose("With Quick Connect".into()),
+            ),
+            ProfileViewMode::AddServer => (
+                IconName::Server,
+                "Add a server".into(),
+                "Enter the address you use to reach Jellyfin".into(),
+            ),
+            ProfileViewMode::EditServer => (
+                IconName::Server,
+                format!("Edit {target}"),
+                "Its name and addresses on this device".into(),
+            ),
+        }
+    }
 }
 
 impl Render for ProfileSwitcherModal {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let state = self.app_state.read(cx);
-        let active_session = state.active_session.clone();
-        let saved_servers = state.saved_servers.clone();
-        let saved_profiles = state.saved_profiles.clone();
-        let has_session = active_session.is_some();
+        let has_session = self.app_state.read(cx).active_session.is_some();
+        let (header_icon, title, subtitle) = self.heading(cx);
+        let on_home = self.mode == ProfileViewMode::Home;
 
-        let is_servers_view = matches!(
-            self.mode,
-            ProfileViewMode::Servers | ProfileViewMode::AddServer | ProfileViewMode::EditServer
-        );
-
-        let title = match self.mode {
-            ProfileViewMode::Servers => "Saved Jellyfin Servers",
-            ProfileViewMode::AddServer => "Add Jellyfin Server",
-            ProfileViewMode::EditServer => "Edit Server",
-            _ => "Switch Profile",
-        };
-        let subtitle = match self.mode {
-            ProfileViewMode::Servers => {
-                "Local LAN prioritized first • Automatic HTTPS fallback"
-            }
-            ProfileViewMode::AddServer => "Add a local LAN address, remote HTTPS URL, or both",
-            ProfileViewMode::EditServer => "Configure local LAN + remote HTTPS URLs or remove server",
-            _ => "Select a saved profile or sign in to continue watching",
+        let body = match self.mode {
+            ProfileViewMode::Home => self.render_home(cx).into_any_element(),
+            ProfileViewMode::SignIn => self.render_sign_in(cx).into_any_element(),
+            ProfileViewMode::Password => self.render_password_view(cx).into_any_element(),
+            ProfileViewMode::ManualLogin => self.render_manual_login_view(cx).into_any_element(),
+            ProfileViewMode::QuickConnect => self.render_quick_connect_view(cx).into_any_element(),
+            ProfileViewMode::AddServer => self.render_server_form(false, cx).into_any_element(),
+            ProfileViewMode::EditServer => self.render_server_form(true, cx).into_any_element(),
         };
 
-        div()
-            .id("profile-modal-backdrop")
-            .occlude()
-            .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
-            .absolute()
-            .inset_0()
-            .bg(colors::overlay_backdrop())
+        super::modal_backdrop("profile-modal-backdrop")
             .font_family(theme::interface_font())
-            .flex()
             .items_center()
-            .justify_center()
             .p(px(24.))
-            .on_click(cx.listener(|this, _, _, cx| {
-                if this.app_state.read(cx).active_session.is_some() {
-                    this.app_state.update(cx, |s, cx| {
-                        s.active_modal = None;
-                        cx.notify();
-                    });
-                }
-            }))
             .child(
                 div()
                     .id("profile-modal-card")
-                    .w(px(768.))
+                    .w(px(720.))
                     .max_w_full()
                     .max_h_full()
                     .rounded(radii::wizard())
@@ -581,284 +1285,80 @@ impl Render for ProfileSwitcherModal {
                     .border_color(colors::border_subtle())
                     .shadow_2xl()
                     .overflow_hidden()
-                    .on_click(|_, _, cx| cx.stop_propagation())
                     .flex()
                     .flex_col()
-                    // UNIFIED HEADER (matches screenshots 1 & 3)
                     .child(
                         div()
-                            .px(px(26.))
-                            .py(px(22.))
+                            .px(px(24.))
+                            .py(px(20.))
                             .border_b_1()
                             .border_color(colors::border_faint())
                             .flex()
                             .items_center()
-                            .justify_between()
                             .gap(px(14.))
+                            .when(!on_home, |r| {
+                                r.child(
+                                    icon_button("pm-back", IconName::ArrowLeft, colors::text_primary())
+                                        .on_click(cx.listener(|this, _, _, cx| this.back(cx))),
+                                )
+                            })
+                            .when(on_home, |r| {
+                                r.child(
+                                    div()
+                                        .size(px(40.))
+                                        .flex_shrink_0()
+                                        .rounded(radii::control())
+                                        .bg(colors::emerald_tint())
+                                        .border_1()
+                                        .border_color(colors::emerald_border())
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(icon(header_icon, 18., colors::emerald_light())),
+                                )
+                            })
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
                                     .flex()
-                                    .items_center()
-                                    .gap(px(14.))
+                                    .flex_col()
+                                    .gap(px(2.))
                                     .child(
                                         div()
-                                            .size(px(40.))
-                                            .flex_shrink_0()
-                                            .rounded(radii::control())
-                                            .bg(colors::emerald_tint())
-                                            .border_1()
-                                            .border_color(colors::emerald_border())
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .child(icon(IconName::Server, 18., colors::emerald_light())),
+                                            .text_size(px(ft(19.)))
+                                            .font_weight(gpui::FontWeight::BLACK)
+                                            .text_color(colors::text_primary())
+                                            .truncate()
+                                            .child(ellipsis(title)),
                                     )
                                     .child(
                                         div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .flex()
-                                            .flex_col()
-                                            .gap(px(2.))
-                                            .child(
-                                                div()
-                                                    .text_size(px(19.))
-                                                    .font_weight(gpui::FontWeight::BLACK)
-                                                    .text_color(colors::text_primary())
-                                                    .truncate()
-                                                    .child(ellipsis(title)),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_size(px(12.))
-                                                    .text_color(colors::text_muted())
-                                                    .truncate()
-                                                    .child(ellipsis(subtitle)),
-                                            ),
+                                            .text_size(px(ft(12.)))
+                                            .text_color(colors::text_muted())
+                                            .truncate()
+                                            .child(ellipsis(subtitle)),
                                     ),
                             )
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(10.))
-                                    .when(self.mode == ProfileViewMode::Servers, |r| {
-                                        r.child(
-                                            div()
-                                                .id("pm-add-server-btn")
-                                                .cursor(CursorStyle::PointingHand)
-                                                .h(px(36.))
-                                                .px(px(15.))
-                                                .rounded(radii::pill())
-                                                .bg(colors::accent())
-                                                .hover(|s| s.bg(colors::accent_hover()))
-                                                .flex()
-                                                .items_center()
-                                                .gap(px(6.))
-                                                .text_size(px(12.))
-                                                .font_weight(gpui::FontWeight::EXTRA_BOLD)
-                                                .text_color(colors::on_accent())
-                                                .on_click(cx.listener(|this, _, window, cx| {
-                                                    this.srv_name_input.update(cx, |i, cx| i.clear(cx));
-                                                    this.srv_local_url_input.update(cx, |i, cx| {
-                                                        i.clear(cx);
-                                                        i.focus(window);
-                                                    });
-                                                    this.srv_remote_url_input.update(cx, |i, cx| i.clear(cx));
-                                                    this.error_msg = None;
-                                                    this.mode = ProfileViewMode::AddServer;
-                                                    cx.notify();
-                                                }))
-                                                .child(icon(IconName::Plus, 14., colors::on_accent()))
-                                                .child("ADD SERVER"),
-                                        )
-                                    })
-                                    .child(
-                                        div()
-                                            .id("pm-toggle-view-btn")
-                                            .cursor(CursorStyle::PointingHand)
-                                            .h(px(36.))
-                                            .px(px(15.))
-                                            .rounded(radii::pill())
-                                            .bg(colors::pill_surface())
-                                            .border_1()
-                                            .border_color(colors::border_medium())
-                                            .hover(|s| s.bg(colors::pill_hover()))
-                                            .flex()
-                                            .items_center()
-                                            .text_size(px(12.))
-                                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                                            .text_color(colors::text_primary())
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.error_msg = None;
-                                                this.mode = if is_servers_view {
-                                                    ProfileViewMode::Profiles
-                                                } else {
-                                                    ProfileViewMode::Servers
-                                                };
+                            .when(has_session, |r| {
+                                r.child(
+                                    icon_button("pm-close-btn", IconName::X, colors::text_secondary())
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.app_state.update(cx, |s, cx| {
+                                                s.active_modal = None;
                                                 cx.notify();
-                                            }))
-                                            .child(if is_servers_view {
-                                                "View Profiles"
-                                            } else {
-                                                "Manage Servers"
-                                            }),
-                                    )
-                                    .when(has_session, |r| {
-                                        r.child(
-                                            div()
-                                                .id("pm-close-btn")
-                                                .flex_shrink_0()
-                                                .cursor(CursorStyle::PointingHand)
-                                                .size(px(36.))
-                                                .rounded(radii::pill())
-                                                .bg(colors::pill_surface())
-                                                .border_1()
-                                                .border_color(colors::border_subtle())
-                                                .hover(|s| s.bg(colors::pill_hover()))
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.app_state.update(cx, |s, cx| {
-                                                        s.active_modal = None;
-                                                        cx.notify();
-                                                    });
-                                                }))
-                                                .child(icon(IconName::X, 15., colors::text_secondary())),
-                                        )
-                                    }),
-                            ),
+                                            });
+                                        })),
+                                )
+                            }),
                     )
-                    // BODY
                     .child(
                         div()
                             .id("pm-body-scroll")
                             .flex_1()
                             .min_h(px(0.))
                             .overflow_y_scroll()
-                            .child(match self.mode {
-                                ProfileViewMode::Servers => self
-                                    .render_servers_list(
-                                        &saved_servers,
-                                        &saved_profiles,
-                                        active_session.as_ref(),
-                                        cx,
-                                    )
-                                    .into_any_element(),
-                                ProfileViewMode::AddServer => {
-                                    self.render_server_form(false, cx).into_any_element()
-                                }
-                                ProfileViewMode::EditServer => {
-                                    self.render_server_form(true, cx).into_any_element()
-                                }
-                                ProfileViewMode::Password => {
-                                    self.render_password_view(cx).into_any_element()
-                                }
-                                ProfileViewMode::ManualLogin => {
-                                    self.render_manual_login_view(cx).into_any_element()
-                                }
-                                ProfileViewMode::Profiles => self
-                                    .render_profiles_view(
-                                        &saved_servers,
-                                        &saved_profiles,
-                                        active_session.as_ref(),
-                                        cx,
-                                    )
-                                    .into_any_element(),
-                            }),
-                    )
-                    // FOOTER (matches screenshots 1 & 3)
-                    .child(
-                        div()
-                            .px(px(28.))
-                            .py(px(18.))
-                            .border_t_1()
-                            .border_color(colors::border_faint())
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .id("pm-footer-settings")
-                                    .cursor(CursorStyle::PointingHand)
-                                    .h(px(38.))
-                                    .px(px(16.))
-                                    .rounded(radii::pill())
-                                    .bg(colors::pill_surface())
-                                    .border_1()
-                                    .border_color(colors::border_subtle())
-                                    .hover(|s| s.bg(colors::pill_hover()).border_color(colors::border_medium()))
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(8.))
-                                    .text_size(px(12.))
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(colors::text_secondary())
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.app_state.update(cx, |s, cx| {
-                                            s.active_modal =
-                                                Some(ActiveModal::Settings(SettingsTab::Preferences));
-                                            cx.notify();
-                                        });
-                                    }))
-                                    .child(icon(IconName::Settings, 14., colors::text_muted()))
-                                    .child("Settings & Preferences"),
-                            )
-                            .when(has_session, |r| {
-                                let armed = self.sign_out_armed;
-                                r.child(
-                                    div()
-                                        .id("pm-footer-signout")
-                                        .cursor(CursorStyle::PointingHand)
-                                        .h(px(38.))
-                                        .px(px(16.))
-                                        .rounded(radii::pill())
-                                        .bg(colors::red_tint())
-                                        .border_1()
-                                        .border_color(colors::red_border())
-                                        .hover(|s| s.bg(colors::with_alpha(colors::red(), 0.19)))
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(8.))
-                                        .text_size(px(12.))
-                                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                                        .text_color(colors::red_light())
-                                        .when(armed, |b| b.bg(colors::with_alpha(colors::red(), 0.26)))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            if this.sign_out_armed {
-                                                this.sign_out_armed = false;
-                                                this.app_state.update(cx, |s, cx| s.sign_out(cx));
-                                                return;
-                                            }
-                                            // Signing out revokes the token and forgets the saved
-                                            // profile, so ask for a second click.
-                                            this.sign_out_armed = true;
-                                            cx.notify();
-                                            cx.spawn(async move |this: gpui::WeakEntity<Self>, cx| {
-                                                cx.background_executor()
-                                                    .timer(std::time::Duration::from_secs(4))
-                                                    .await;
-                                                let _ = this.update(cx, |this, cx| {
-                                                    if this.sign_out_armed {
-                                                        this.sign_out_armed = false;
-                                                        cx.notify();
-                                                    }
-                                                });
-                                            })
-                                            .detach();
-                                        }))
-                                        .child(icon(IconName::LogOut, 14., colors::red_light()))
-                                        .child(if armed {
-                                            "Click again to sign out"
-                                        } else {
-                                            "Sign Out Current Profile"
-                                        }),
-                                )
-                            }),
+                            .child(body),
                     )
                     .with_animation(
                         "prof-fade-in",
@@ -871,55 +1371,325 @@ impl Render for ProfileSwitcherModal {
 }
 
 impl ProfileSwitcherModal {
-    fn render_servers_list(
-        &self,
-        servers: &[JellyfinServer],
-        saved_profiles: &[JellyfinSession],
-        active_session: Option<&JellyfinSession>,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let state_ref = self.app_state.read(cx);
+    fn render_home(&self, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .p(px(24.))
             .flex()
             .flex_col()
-            .gap(px(14.))
-            .when_some(self.error_msg.as_ref(), |col, err| {
+            .gap(px(22.))
+            .when_some(self.error_msg.clone(), |col, err| col.child(error_box(err)))
+            .child(self.render_profiles_section(cx))
+            .child(self.render_servers_section(cx))
+            .child(self.render_unified_section(cx))
+    }
+
+    /// Every profile saved on this device, the signed-in one first: one click switches.
+    fn render_profiles_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let st = self.app_state.read(cx);
+        let servers = st.saved_servers.clone();
+        let active = st.active_session.clone();
+        let auth_failed = st.session_auth_failed;
+        let server_rank = |url: &str| {
+            servers
+                .iter()
+                .position(|s| s.matches_url(url))
+                .unwrap_or(usize::MAX)
+        };
+        let is_current = |p: &JellyfinSession| {
+            active.as_ref().is_some_and(|a| {
+                a.user_id == p.user_id && same_server(&servers, &a.server_url, &p.server_url)
+            })
+        };
+        let mut profiles = st.saved_profiles.clone();
+        profiles.sort_by_key(|p| {
+            (
+                !is_current(p),
+                server_rank(&p.server_url),
+                p.username.to_lowercase(),
+            )
+        });
+        let rows: Vec<_> = profiles
+            .into_iter()
+            .map(|p| {
+                let label = servers
+                    .iter()
+                    .find(|s| s.matches_url(&p.server_url))
+                    .map(|s| st.server_display_label(s))
+                    .or_else(|| p.server_name.clone())
+                    .unwrap_or_else(|| p.server_url.clone());
+                let current = is_current(&p);
+                (p, label, current)
+            })
+            .collect();
+        let add_target = st
+            .active_session
+            .as_ref()
+            .and_then(|a| servers.iter().find(|s| s.matches_url(&a.server_url)))
+            .or(servers.first())
+            .cloned();
+        let has_session = active.is_some();
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(section_header("PROFILES").when_some(add_target, |h, srv| {
+                h.child(
+                    button("pm-add-profile", Btn::Plain)
+                        .child(icon(IconName::Plus, 13., colors::text_primary()))
+                        .child("Add profile")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.select_target_server(srv.clone(), true, cx);
+                            this.adding_to_unified = false;
+                        })),
+                )
+            }))
+            .when(rows.is_empty(), |col| {
                 col.child(
                     div()
-                        .px(px(12.))
-                        .py(px(8.))
-                        .rounded(radii::control())
-                        .bg(colors::red_tint())
-                        .border_1()
-                        .border_color(colors::red_border())
-                        .text_size(px(12.))
-                        .text_color(colors::red_light())
-                        .child(err.clone()),
+                        .py(px(6.))
+                        .text_size(px(ft(13.)))
+                        .text_color(colors::text_muted())
+                        .child("No one is signed in on this device yet. Add a profile to start watching."),
                 )
             })
-            .children(servers.iter().enumerate().map(|(idx, srv)| {
-                let is_active = active_session
-                    .map(|a| srv.matches_url(&a.server_url))
-                    .unwrap_or(false);
-                let ping = self.ping_states.get(&srv.id).cloned();
-                let (local_ep, remote_ep) = srv.normalized_endpoints();
-                let srv_profiles: Vec<_> = saved_profiles
-                    .iter()
-                    .filter(|p| srv.matches_url(&p.server_url))
-                    .cloned()
-                    .collect();
-                let has_saved_prof = state_ref.preferred_profile_for_server(srv).is_some();
-
-                let srv_select = srv.clone();
-                let srv_edit = srv.clone();
-                let srv_profiles_btn = srv.clone();
-                let srv_key = srv.id.clone();
+            .children(rows.into_iter().map(|(p, server_label, current)| {
+                let key = profile_key(&p.server_url, &p.user_id);
+                let armed = self.armed_profile.as_deref() == Some(key.as_str());
+                let needs_sign_in = p.token.is_empty() || (current && auth_failed);
+                let av = build_user_avatar_url(&p.server_url, &p.user_id, p.primary_image_tag.as_deref())
+                    .unwrap_or_default();
+                let clickable = !current && !needs_sign_in;
+                let row_switch = p.clone();
+                let action = p.clone();
+                let forget = p.clone();
+                let action_key = key.clone();
+                let forget_key = key.clone();
 
                 div()
-                    .id(SharedString::from(format!("srv-card-{}-{}", idx, srv.id)))
-                    .p(px(18.))
-                    .rounded(radii::modal())
+                    .id(SharedString::from(format!("pm-profile-{key}")))
+                    .px(px(14.))
+                    .py(px(10.))
+                    .rounded(radii::control())
+                    .bg(colors::modal_wizard())
+                    .border_1()
+                    .border_color(if current {
+                        colors::emerald_border()
+                    } else {
+                        colors::border_subtle()
+                    })
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .when(clickable, |r| {
+                        r.cursor(CursorStyle::PointingHand)
+                            .hover(|s| s.border_color(colors::border_medium()).bg(colors::pill_surface()))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.switch_to_profile(row_switch.clone(), cx);
+                            }))
+                    })
+                    .child(avatar(
+                        SharedString::from(format!("pm-av-{key}")),
+                        av,
+                        &p.username,
+                        40.,
+                        if current { colors::emerald_light() } else { colors::border_subtle() },
+                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .min_w_0()
+                                    .child(
+                                        // A flex wrapper, not a block: taffy's block sizing pass re-lays
+                                        // its child at min-content and a cached final layout keeps that "…".
+                                        div()
+                                            .flex()
+                                            .min_w_0()
+                                            .max_w(px(260.))
+                                            .text_size(px(ft(14.)))
+                                            .font_weight(gpui::FontWeight::BOLD)
+                                            .text_color(colors::text_primary())
+                                            .truncate()
+                                            .child(ellipsis(p.username.clone())),
+                                    )
+                                    .when(current && !needs_sign_in, |r| {
+                                        r.child(tag("Signed in", colors::emerald_light(), colors::emerald_tint()))
+                                    })
+                                    .when(needs_sign_in, |r| {
+                                        r.child(tag("Signed out", colors::amber_light(), colors::amber_tint()))
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(ft(12.)))
+                                    .text_color(colors::text_muted())
+                                    .truncate()
+                                    .child(ellipsis(server_label)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("pm-actions-{key}")))
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(12.))
+                            // The buttons change width as Forget arms and disarms: a click that
+                            // lands beside them must not fall through to the row's switch.
+                            .on_click(|_, _, cx| cx.stop_propagation())
+                            .map(|row| {
+                            if needs_sign_in {
+                                row.child(
+                                    button(SharedString::from(format!("pm-reauth-{key}")), Btn::Primary)
+                                        .child("Sign in again")
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            cx.stop_propagation();
+                                            this.reauthenticate(&action, cx, window);
+                                        })),
+                                )
+                            } else if current {
+                                row.child(
+                                    button(
+                                        SharedString::from(format!("pm-signout-{key}")),
+                                        if armed { Btn::DangerArmed } else { Btn::Danger },
+                                    )
+                                    .child(icon(
+                                        IconName::LogOut,
+                                        13.,
+                                        if armed { colors::white() } else { colors::red_light() },
+                                    ))
+                                    .child(if armed { "Click again to sign out" } else { "Sign out" })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        if this.armed_profile.as_deref() == Some(action_key.as_str()) {
+                                            // Revokes the token and forgets the saved profile.
+                                            this.armed_profile = None;
+                                            this.app_state.update(cx, |s, cx| s.sign_out(cx));
+                                        } else {
+                                            this.arm_profile(action_key.clone(), cx);
+                                        }
+                                    })),
+                                )
+                            } else {
+                                row.child(
+                                    button(SharedString::from(format!("pm-switch-{key}")), Btn::Plain)
+                                        .child(if has_session { "Switch" } else { "Continue" })
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.switch_to_profile(action.clone(), cx);
+                                        })),
+                                )
+                            }
+                        })
+                        .when(!current, |row| {
+                            row.child(if armed {
+                                button(SharedString::from(format!("pm-forget-{key}")), Btn::DangerArmed)
+                                    .child("Forget")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.forget_profile(&forget, cx);
+                                    }))
+                                    .into_any_element()
+                            } else {
+                                icon_button(
+                                    SharedString::from(format!("pm-forget-{key}")),
+                                    IconName::Trash2,
+                                    colors::text_muted(),
+                                )
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.arm_profile(forget_key.clone(), cx);
+                                }))
+                                .into_any_element()
+                            })
+                        })
+                    )
+            }))
+    }
+
+    fn render_servers_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let st = self.app_state.read(cx);
+        let servers = st.saved_servers.clone();
+        let active = st.active_session.clone();
+        let is_admin = st.is_admin_for(None) == Some(true);
+        let rows: Vec<_> = servers
+            .iter()
+            .map(|srv| {
+                let is_active = active
+                    .as_ref()
+                    .is_some_and(|a| srv.matches_url(&a.server_url));
+                let signed_in = st
+                    .saved_profiles
+                    .iter()
+                    .any(|p| srv.matches_url(&p.server_url) && !p.token.is_empty());
+                (srv.clone(), st.server_display_label(srv), is_active, signed_in)
+            })
+            .collect();
+        // The server in use first, as the profile list puts the signed-in profile first.
+        let mut rows = rows;
+        rows.sort_by_key(|(_, _, is_active, _)| !*is_active);
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(
+                section_header("SERVERS").child(
+                    button("pm-add-server-btn", Btn::Plain)
+                        .child(icon(IconName::Plus, 13., colors::text_primary()))
+                        .child("Add server")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_server_form(None, window, cx);
+                        })),
+                ),
+            )
+            .children(rows.into_iter().map(|(srv, label, is_active, signed_in)| {
+                let (local_ep, remote_ep) = srv.normalized_endpoints();
+                let addresses = [local_ep, remote_ep]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join("  ·  ");
+                let (status, fg, bg) = match self.ping_states.get(&srv.id) {
+                    Some(ServerPingState::Online { ms, is_local, .. }) => (
+                        format!(
+                            "Online · {ms} ms · {}",
+                            if *is_local { "home network" } else { "internet" }
+                        ),
+                        colors::emerald_light(),
+                        colors::emerald_tint(),
+                    ),
+                    Some(ServerPingState::Offline) => {
+                        ("Offline".to_string(), colors::red_light(), colors::red_tint())
+                    }
+                    _ => (
+                        "Checking…".to_string(),
+                        colors::text_muted(),
+                        colors::pill_surface(),
+                    ),
+                };
+                let version = match self.ping_states.get(&srv.id) {
+                    Some(ServerPingState::Online { version, .. }) => Some(version.clone()),
+                    _ => srv.version.clone(),
+                };
+                let sign_in_srv = srv.clone();
+                let edit_srv = srv.clone();
+                let sid = srv.id.clone();
+
+                div()
+                    .id(SharedString::from(format!("srv-card-{sid}")))
+                    .px(px(14.))
+                    .py(px(12.))
+                    .rounded(radii::control())
                     .bg(colors::modal_wizard())
                     .border_1()
                     .border_color(if is_active {
@@ -929,339 +1699,394 @@ impl ProfileSwitcherModal {
                     })
                     .flex()
                     .items_center()
-                    .justify_between()
-                    .gap(px(16.))
+                    .gap(px(12.))
+                    .child(
+                        div()
+                            .size(px(40.))
+                            .flex_shrink_0()
+                            .rounded(radii::control())
+                            .bg(colors::pill_surface())
+                            .border_1()
+                            .border_color(colors::border_subtle())
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(icon(IconName::Server, 18., colors::text_secondary())),
+                    )
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .flex()
-                            .items_center()
-                            .gap(px(16.))
+                            .flex_col()
+                            .gap(px(4.))
                             .child(
                                 div()
-                                    .size(px(46.))
-                                    .rounded(radii::control())
-                                    .bg(colors::pill_surface())
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .min_w_0()
+                                    .child(
+                                        // A flex wrapper, not a block: taffy's block sizing pass re-lays
+                                        // its child at min-content and a cached final layout keeps that "…".
+                                        div()
+                                            .flex()
+                                            .min_w_0()
+                                            .max_w(px(240.))
+                                            .text_size(px(ft(14.)))
+                                            .font_weight(gpui::FontWeight::BOLD)
+                                            .text_color(colors::text_primary())
+                                            .truncate()
+                                            .child(ellipsis(label)),
+                                    )
+                                    .child(tag(status, fg, bg)),
+                            )
+                            .child(
+                                div()
+                                    .font_family(theme::FONT_MONO)
+                                    .text_size(px(ft(11.)))
+                                    .text_color(colors::text_muted())
+                                    .truncate()
+                                    .child(ellipsis(match version {
+                                        Some(v) => format!("{addresses}  ·  Jellyfin {v}"),
+                                        None => addresses,
+                                    })),
+                            ),
+                    )
+                    .when(is_active && is_admin, |r| {
+                        r.child(
+                            button(SharedString::from(format!("srv-dash-{sid}")), Btn::Plain)
+                                .child(icon(IconName::Activity, 13., colors::text_primary()))
+                                .child("Dashboard")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.app_state.update(cx, |s, cx| {
+                                        s.active_modal = Some(ActiveModal::ServerDashboard);
+                                        cx.notify();
+                                    });
+                                })),
+                        )
+                    })
+                    .when(!signed_in, |r| {
+                        r.child(
+                            button(SharedString::from(format!("srv-signin-{sid}")), Btn::Primary)
+                                .child("Sign in")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.select_target_server(sign_in_srv.clone(), true, cx);
+                                })),
+                        )
+                    })
+                    .child(
+                        icon_button(
+                            SharedString::from(format!("srv-edit-{sid}")),
+                            IconName::Edit3,
+                            colors::text_secondary(),
+                        )
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_server_form(Some(edit_srv.clone()), window, cx);
+                        })),
+                    )
+            }))
+    }
+
+    /// One switch to show every ticked server's libraries together, and which profile each
+    /// server uses. Only there once a second server is saved.
+    fn render_unified_section(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let st = self.app_state.read(cx);
+        let servers = st.saved_servers.clone();
+        let Some(active) = st.active_session.clone().filter(|_| servers.len() > 1) else {
+            return div().into_any_element();
+        };
+        let enabled = st.federation_settings.enabled;
+        let primary_name = st.active_server_display_label();
+        struct Row {
+            srv: JellyfinServer,
+            is_primary: bool,
+            included: bool,
+            label: String,
+            user: Option<String>,
+            expired: bool,
+            health: Option<(bool, Option<u64>, Option<String>)>,
+        }
+        let mut rows: Vec<Row> = servers
+            .iter()
+            .map(|srv| {
+                let is_primary = srv.matches_url(&active.server_url);
+                Row {
+                    srv: srv.clone(),
+                    is_primary,
+                    included: is_primary || st.is_federation_member(srv),
+                    label: st.server_display_label(srv),
+                    user: if is_primary {
+                        Some(active.username.clone())
+                    } else {
+                        st.linked_user(srv)
+                            .and_then(|uid| {
+                                st.saved_profiles
+                                    .iter()
+                                    .find(|p| p.user_id == uid && srv.matches_url(&p.server_url))
+                            })
+                            .map(|p| p.username.clone())
+                    },
+                    expired: st
+                        .federated_sessions
+                        .iter()
+                        .any(|m| m.tag.server_id == srv.id && m.auth_failed),
+                    health: st
+                        .federated_sessions
+                        .iter()
+                        .find(|m| m.tag.server_id == srv.id)
+                        .filter(|_| enabled)
+                        .map(|m| {
+                            let (online, ms) = st.member_health(m);
+                            (online, ms, m.last_error.clone())
+                        }),
+                }
+            })
+            .collect();
+        rows.sort_by_key(|r| !r.is_primary);
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(
+                section_header("UNIFIED LIBRARY").child(
+                    switch("pm-unified-toggle", enabled)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.app_state
+                                .update(cx, |s, cx| s.set_federation_enabled(!enabled, cx));
+                            cx.notify();
+                        })),
+                ),
+            )
+            .child(
+                div()
+                    .id("pm-unified-card")
+                    .p(px(14.))
+                    .rounded(radii::control())
+                    .bg(colors::modal_wizard())
+                    .border_1()
+                    .border_color(if enabled { colors::accent_border() } else { colors::border_subtle() })
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .text_size(px(ft(12.)))
+                            .text_color(colors::text_secondary())
+                            .child("Browse the ticked servers' titles together as one library, each through the profile shown."),
+                    )
+                    .children(rows.into_iter().map(|row| {
+                        let Row { srv, is_primary, included, label, user, expired, health } = row;
+                        let change = srv.clone();
+                        let toggle = srv.clone();
+                        div()
+                            .id(SharedString::from(format!("pm-unified-srv-{}", srv.id)))
+                            .px(px(12.))
+                            .py(px(8.))
+                            .rounded(radii::control())
+                            .bg(colors::pill_surface())
+                            .border_1()
+                            .border_color(colors::border_faint())
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .when(!is_primary, |r| {
+                                r.cursor(CursorStyle::PointingHand)
+                                    .hover(|s| s.bg(colors::pill_hover()))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if this.is_logging_in {
+                                            return;
+                                        }
+                                        if included {
+                                            this.app_state.update(cx, |s, cx| {
+                                                s.set_member_profile(&toggle, None, cx);
+                                            });
+                                            cx.notify();
+                                        } else {
+                                            this.select_target_server(toggle.clone(), true, cx);
+                                            this.adding_to_unified = true;
+                                        }
+                                    }))
+                            })
+                            .child(
+                                div()
+                                    .size(px(18.))
+                                    .flex_shrink_0()
+                                    .rounded(px(5.))
                                     .border_1()
-                                    .border_color(colors::border_subtle())
+                                    .border_color(if included { colors::accent() } else { colors::border_medium() })
+                                    .bg(if included { colors::accent() } else { gpui::transparent_black() })
+                                    .opacity(if is_primary { 0.6 } else { 1.0 })
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .child(icon(IconName::Server, 20., colors::text_secondary())),
+                                    .when(included, |b| b.child(icon(IconName::Check, 12., colors::on_accent()))),
                             )
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(5.))
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(8.))
-                                            .child(
-                                                div()
-                                                    .text_size(px(16.))
-                                                    .font_weight(gpui::FontWeight::BLACK)
-                                                    .text_color(colors::text_primary())
-                                                    .child(srv.name.clone()),
-                                            )
-                                            .when(is_active, |r| {
-                                                r.child(
-                                                    div()
-                                                        .px(px(8.))
-                                                        .py(px(2.))
-                                                        .rounded(radii::pill())
-                                                        .bg(colors::emerald_tint())
-                                                        .border_1()
-                                                        .border_color(colors::emerald_border())
-                                                        .font_family(theme::FONT_MONO)
-                                                        .text_size(px(10.))
-                                                        .font_weight(gpui::FontWeight::BOLD)
-                                                        .text_color(colors::emerald_light())
-                                                        .child("ACTIVE"),
-                                                )
-                                            })
-                                            .child(match ping {
-                                                Some(ServerPingState::Online { ms, version, is_local }) => div()
-                                                    .px(px(8.))
-                                                    .py(px(2.))
-                                                    .rounded(radii::pill())
-                                                    .bg(colors::emerald_tint())
-                                                    .font_family(theme::FONT_MONO)
-                                                    .text_size(px(11.))
-                                                    .text_color(colors::emerald_light())
-                                                    .child(format!(
-                                                        "• {}ms • {} • {}",
-                                                        ms,
-                                                        if is_local { "Local" } else { "Remote" },
-                                                        version
-                                                    ))
-                                                    .into_any_element(),
-                                                Some(ServerPingState::Offline) => div()
-                                                    .px(px(8.))
-                                                    .py(px(2.))
-                                                    .rounded(radii::pill())
-                                                    .bg(colors::red_tint())
-                                                    .font_family(theme::FONT_MONO)
-                                                    .text_size(px(11.))
-                                                    .text_color(colors::red_light())
-                                                    .child("• OFFLINE")
-                                                    .into_any_element(),
-                                                _ => div()
-                                                    .px(px(8.))
-                                                    .py(px(2.))
-                                                    .rounded(radii::pill())
-                                                    .bg(colors::pill_surface())
-                                                    .font_family(theme::FONT_MONO)
-                                                    .text_size(px(11.))
-                                                    .text_color(colors::text_muted())
-                                                    .child("CHECKING")
-                                                    .into_any_element(),
-                                            }),
+                                    .text_size(px(ft(13.)))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(colors::text_primary())
+                                    .child(ellipsis(match user {
+                                        Some(name) => format!("{label} · {name}"),
+                                        None => label,
+                                    })),
+                            )
+                            .when_some(health.filter(|_| included && !expired), |r, (online, ms, err)| {
+                                r.child(if online {
+                                    tag(
+                                        ms.map(|m| format!("{m} ms")).unwrap_or_else(|| "Online".into()),
+                                        colors::emerald_light(),
+                                        colors::emerald_tint(),
                                     )
-                                    .when_some(local_ep, |col, l| {
-                                        col.child(
-                                            div()
-                                                .font_family(theme::FONT_MONO)
-                                                .text_size(px(11.))
-                                                .text_color(colors::text_muted())
-                                                .truncate()
-                                                .child(ellipsis(format!("LAN   {}", l))),
-                                        )
-                                    })
-                                    .when_some(remote_ep, |col, r| {
-                                        col.child(
-                                            div()
-                                                .font_family(theme::FONT_MONO)
-                                                .text_size(px(11.))
-                                                .text_color(colors::text_muted())
-                                                .truncate()
-                                                .child(ellipsis(format!("HTTPS {}", r))),
-                                        )
-                                    })
-                                    .when(!srv_profiles.is_empty(), |col| {
-                                        col.child(
-                                            div()
-                                                .pt(px(2.))
-                                                .flex()
-                                                .flex_wrap()
-                                                .items_center()
-                                                .gap(px(6.))
-                                                .child(
-                                                    div()
-                                                        .font_family(theme::FONT_MONO)
-                                                        .text_size(px(10.))
-                                                        .text_color(colors::text_subtle())
-                                                        .child("PROFILES:"),
-                                                )
-                                                .children(srv_profiles.into_iter().map(|prof| {
-                                                    let p_login = prof.clone();
-                                                    let p_del_url = prof.server_url.clone();
-                                                    let p_del_uid = prof.user_id.clone();
-                                                    div()
-                                                        .px(px(9.))
-                                                        .py(px(3.))
-                                                        .rounded(px(7.))
-                                                        .bg(colors::pill_surface())
-                                                        .border_1()
-                                                        .border_color(colors::border_subtle())
-                                                        .flex()
-                                                        .items_center()
-                                                        .gap(px(6.))
-                                                        .text_size(px(11.))
-                                                        .font_weight(gpui::FontWeight::MEDIUM)
-                                                        .text_color(colors::text_primary())
-                                                        .child(
-                                                            div()
-                                                                .id(SharedString::from(format!("sp-pick-{}-{}", srv_key, prof.user_id)))
-                                                                .cursor(CursorStyle::PointingHand)
-                                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                                    this.app_state.update(cx, |s, cx| {
-                                                                        s.activate_session(p_login.clone(), cx);
-                                                                    });
-                                                                }))
-                                                                .child(prof.username),
-                                                        )
-                                                        .child(
-                                                            div()
-                                                                .id(SharedString::from(format!("sp-del-{}-{}", srv_key, prof.user_id)))
-                                                                .cursor(CursorStyle::PointingHand)
-                                                                .text_color(colors::text_muted())
-                                                                .hover(|s| s.text_color(colors::red_light()))
-                                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                                    cx.stop_propagation();
-                                                                    this.app_state.update(cx, |s, cx| {
-                                                                        let is_cur = s
-                                                                            .active_session
-                                                                            .as_ref()
-                                                                            .map(|a| {
-                                                                                a.user_id == p_del_uid
-                                                                                    && crate::backend::normalizer::server_urls_equal(&a.server_url, &p_del_url)
-                                                                            })
-                                                                            .unwrap_or(false);
-                                                                        if is_cur {
-                                                                            s.sign_out(cx);
-                                                                        } else {
-                                                                            let _ = s.cache.delete_profile(
-                                                                                Some(&p_del_url),
-                                                                                &p_del_uid,
-                                                                            );
-                                                                            s.persist_from_cache();
-                                                                            cx.notify();
-                                                                        }
-                                                                    });
-                                                                }))
-                                                                .child("×"),
-                                                        )
-                                                })),
-                                        )
-                                    }),
-                            ),
-                    )
-                    // Right buttons
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .when(!is_active, |r| {
-                                let s_pick = srv_select.clone();
-                                r.child(
+                                    .into_any_element()
+                                } else {
                                     div()
-                                        .id(SharedString::from(format!("srv-sel-{}-{}", idx, srv.id)))
-                                        .cursor(CursorStyle::PointingHand)
-                                        .h(px(36.))
-                                        .px(px(16.))
-                                        .rounded(radii::pill())
-                                        .bg(colors::accent())
-                                        .hover(|s| s.bg(colors::accent_hover()))
                                         .flex()
                                         .items_center()
-                                        .text_size(px(12.))
-                                        .font_weight(gpui::FontWeight::EXTRA_BOLD)
-                                        .text_color(colors::on_accent())
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.switch_to_server(s_pick.clone(), cx);
-                                        }))
-                                        .child(if has_saved_prof { "Switch Server" } else { "Connect" }),
-                                )
+                                        .gap(px(6.))
+                                        .min_w_0()
+                                        .when_some(err, |d, e| {
+                                            d.child(
+                                                div()
+                                                    .max_w(px(200.))
+                                                    .text_size(px(ft(11.)))
+                                                    .text_color(colors::text_muted())
+                                                    .child(ellipsis(e)),
+                                            )
+                                        })
+                                        .child(tag("Offline", colors::red_light(), colors::red_tint()))
+                                        .into_any_element()
+                                })
                             })
-                            .child(
-                                div()
-                                    .id(SharedString::from(format!("srv-prof-{}-{}", idx, srv.id)))
-                                    .cursor(CursorStyle::PointingHand)
-                                    .h(px(36.))
-                                    .px(px(16.))
-                                    .rounded(radii::pill())
-                                    .bg(colors::pill_surface())
-                                    .border_1()
-                                    .border_color(colors::border_medium())
-                                    .hover(|s| s.bg(colors::pill_hover()))
-                                    .flex()
-                                    .items_center()
-                                    .text_size(px(12.))
-                                    .font_weight(gpui::FontWeight::BOLD)
-                                    .text_color(colors::text_primary())
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.select_target_server(srv_profiles_btn.clone(), true, cx);
-                                    }))
-                                    .child(if is_active { "View Profiles" } else { "Profiles" }),
-                            )
-                            .child(
-                                div()
-                                    .id(SharedString::from(format!("srv-edit-{}-{}", idx, srv.id)))
-                                    .cursor(CursorStyle::PointingHand)
-                                    .size(px(36.))
-                                    .rounded(radii::pill())
-                                    .bg(colors::pill_surface())
-                                    .border_1()
-                                    .border_color(colors::border_subtle())
-                                    .hover(|s| s.bg(colors::pill_hover()))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        let (l, r) = srv_edit.normalized_endpoints();
-                                        this.target_server = Some(srv_edit.clone());
-                                        this.srv_name_input.update(cx, |i, cx| i.set_text(srv_edit.name.clone(), cx));
-                                        this.srv_local_url_input.update(cx, |i, cx| {
-                                            if let Some(lu) = l {
-                                                i.set_text(lu, cx);
+                            .map(|r| {
+                                if is_primary {
+                                    r.child(tag("Signed in here", colors::emerald_light(), colors::emerald_tint()))
+                                } else {
+                                    r.child(
+                                        button(SharedString::from(format!("pm-choose-{}", srv.id)), Btn::Plain)
+                                            .child(if expired {
+                                                "Sign in again"
+                                            } else if included {
+                                                "Change profile"
                                             } else {
-                                                i.clear(cx);
-                                            }
-                                            i.focus(window);
-                                        });
-                                        this.srv_remote_url_input.update(cx, |i, cx| {
-                                            if let Some(ru) = r {
-                                                i.set_text(ru, cx);
-                                            } else {
-                                                i.clear(cx);
-                                            }
-                                        });
-                                        this.error_msg = None;
-                                        this.delete_confirm_server_id = None;
-                                        this.mode = ProfileViewMode::EditServer;
-                                        cx.notify();
-                                    }))
-                                    .child(icon(IconName::Edit3, 14., colors::text_secondary())),
-                            ),
-                    )
-            }))
+                                                "Choose profile"
+                                            })
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                if this.is_logging_in {
+                                                    return;
+                                                }
+                                                this.select_target_server(change.clone(), true, cx);
+                                                this.adding_to_unified = true;
+                                            })),
+                                    )
+                                }
+                            })
+                    }))
+                    .child(
+                        div()
+                            .text_size(px(ft(11.)))
+                            .text_color(colors::text_subtle())
+                            .child(format!(
+                                "Home layout, preferences and the dashboard follow {primary_name}. Pick which server's copy plays under Video Versions on a title's page."
+                            )),
+                    ),
+            )
+            .into_any_element()
     }
 
-    fn render_profiles_view(
-        &self,
-        servers: &[JellyfinServer],
-        saved_profiles: &[JellyfinSession],
-        active_session: Option<&JellyfinSession>,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let srv_url = self
-            .target_server
+    /// Who is signing in to the target server: its people, then a username and password or
+    /// Quick Connect.
+    fn render_sign_in(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let st = self.app_state.read(cx);
+        let servers = st.saved_servers.clone();
+        let active = st.active_session.clone();
+        let target = self.target_server.clone();
+        let srv_url = target
             .as_ref()
             .map(|s| normalize_server_url(&s.url))
             .unwrap_or_default();
-        let state_ref = self.app_state.read(cx);
-        let srv_label = self
-            .target_server
+        let target_label = self.target_label(cx);
+        let linking = self.adding_to_unified;
+        let library_on = st.federation_settings.enabled || self.enable_library_after_link;
+        let other_server = active
             .as_ref()
-            .map(|s| state_ref.server_display_label(s))
-            .unwrap_or_else(|| "Server".to_string());
+            .zip(target.as_ref())
+            .is_some_and(|(a, t)| !t.matches_url(&a.server_url));
+        let active_label = st.active_server_display_label();
+        let strip: Vec<(JellyfinServer, String)> = servers
+            .iter()
+            .map(|s| (s.clone(), st.server_display_label(s)))
+            .collect();
+
+        // The server's people, plus saved profiles it doesn't list (hidden users).
+        let saved_here: Vec<JellyfinSession> = st
+            .saved_profiles
+            .iter()
+            .filter(|p| target.as_ref().is_some_and(|s| s.matches_url(&p.server_url)))
+            .cloned()
+            .collect();
+        let mut people = self.public_users.clone();
+        for p in &saved_here {
+            if !people.iter().any(|u| u.id == p.user_id) {
+                people.push(user_of(p));
+            }
+        }
+        let expired_member = |uid: &str| {
+            st.federated_sessions.iter().any(|m| {
+                m.auth_failed
+                    && m.session.user_id == uid
+                    && target.as_ref().is_some_and(|s| s.id == m.tag.server_id)
+            })
+        };
+        let entries: Vec<_> = people
+            .into_iter()
+            .map(|u| {
+                let is_cur = active.as_ref().is_some_and(|a| {
+                    a.user_id == u.id && target.as_ref().is_some_and(|s| s.matches_url(&a.server_url))
+                });
+                let saved = saved_here
+                    .iter()
+                    .find(|p| p.user_id == u.id && !p.token.is_empty())
+                    .filter(|_| !(is_cur && st.session_auth_failed))
+                    .filter(|_| !(linking && expired_member(&u.id)))
+                    .cloned();
+                (u, saved, is_cur)
+            })
+            .collect();
 
         div()
             .p(px(24.))
             .flex()
             .flex_col()
             .gap(px(16.))
-            // Quick Server switcher strip
-            .when(servers.len() > 1, |col| {
+            // Which server to sign in to; a server being linked stays fixed.
+            .when(!linking && strip.len() > 1, |col| {
                 col.child(
                     div()
                         .flex()
                         .flex_wrap()
                         .items_center()
                         .gap(px(8.))
-                        .children(servers.iter().enumerate().map(|(idx, s)| {
-                            let active = crate::backend::normalizer::server_urls_equal(&s.url, &srv_url);
+                        .children(strip.into_iter().map(|(s, label)| {
+                            let selected = target.as_ref().is_some_and(|t| t.id == s.id);
                             let sc = s.clone();
-                            let label = state_ref.server_display_label(s);
                             div()
-                                .id(SharedString::from(format!("pstrip-{}-{}", idx, s.id)))
+                                .id(SharedString::from(format!("pstrip-{}", s.id)))
                                 .cursor(CursorStyle::PointingHand)
                                 .px(px(12.))
                                 .py(px(5.))
                                 .rounded(radii::pill())
-                                .bg(if active { colors::accent() } else { colors::pill_surface() })
+                                .bg(if selected { colors::accent() } else { colors::pill_surface() })
                                 .border_1()
-                                .border_color(if active { colors::accent() } else { colors::border_subtle() })
-                                .text_size(px(12.))
+                                .border_color(if selected { colors::accent() } else { colors::border_subtle() })
+                                .text_size(px(ft(12.)))
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(if active { colors::on_accent() } else { colors::text_secondary() })
+                                .text_color(if selected { colors::on_accent() } else { colors::text_secondary() })
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.select_target_server(sc.clone(), false, cx);
                                 }))
@@ -1269,59 +2094,68 @@ impl ProfileSwitcherModal {
                         })),
                 )
             })
-            .when(!srv_url.is_empty(), |col| {
+            .when(other_server, |col| {
+                let (text, flip) = if linking {
+                    (
+                        if library_on {
+                            format!("You stay signed in to {active_label}, and {target_label}'s titles join your Unified Library.")
+                        } else {
+                            format!("You stay signed in to {active_label}. {target_label} is added to your Unified Library, which is off; turn it on to see its titles.")
+                        },
+                        format!("Switch to {target_label} instead"),
+                    )
+                } else {
+                    (
+                        format!("Signing in switches CrustyFin to {target_label}."),
+                        format!("Combine it with {active_label} instead"),
+                    )
+                };
                 col.child(
                     div()
-                        .px(px(12.))
-                        .py(px(7.))
+                        .px(px(14.))
+                        .py(px(10.))
                         .rounded(radii::control())
-                        .bg(colors::ink_alpha(0.03))
+                        .bg(colors::accent_tint())
                         .border_1()
-                        .border_color(colors::border_faint())
+                        .border_color(colors::accent_border())
                         .flex()
+                        .flex_wrap()
                         .items_center()
                         .justify_between()
                         .gap(px(10.))
                         .child(
                             div()
-                                .text_size(px(12.))
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(colors::text_secondary())
-                                .child(format!("Server: {}", srv_label)),
+                                .flex_1()
+                                .min_w(px(240.))
+                                .text_size(px(ft(12.)))
+                                .text_color(colors::text_primary())
+                                .child(text),
                         )
                         .child(
-                            div()
-                                .font_family(theme::FONT_MONO)
-                                .text_size(px(11.))
-                                .text_color(colors::text_muted())
-                                .truncate()
-                                .child(ellipsis(srv_url.clone())),
+                            button("pm-flip-link", Btn::Plain)
+                                .child(flip)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if this.is_logging_in {
+                                        return;
+                                    }
+                                    this.adding_to_unified = !linking;
+                                    this.enable_library_after_link = !linking;
+                                    this.error_msg = None;
+                                    cx.notify();
+                                })),
                         ),
                 )
             })
-            .when_some(self.error_msg.as_ref(), |col, err| {
-                col.child(
-                    div()
-                        .px(px(12.))
-                        .py(px(8.))
-                        .rounded(radii::control())
-                        .bg(colors::red_tint())
-                        .border_1()
-                        .border_color(colors::red_border())
-                        .text_size(px(12.))
-                        .text_color(colors::red_light())
-                        .child(err.clone()),
-                )
-            })
-            .when(self.loading_users && self.public_users.is_empty(), |col| {
+            .when_some(self.error_msg.clone(), |col, err| col.child(error_box(err)))
+            .when(self.loading_users && entries.is_empty(), |col| {
                 col.child(
                     div()
                         .py(px(24.))
                         .flex()
                         .justify_center()
-                        .text_size(px(12.))
+                        .text_size(px(ft(12.)))
                         .text_color(colors::text_muted())
-                        .child("Loading server profiles..."),
+                        .child("Loading this server's profiles…"),
                 )
             })
             .child(
@@ -1331,91 +2165,66 @@ impl ProfileSwitcherModal {
                     .items_center()
                     .justify_center()
                     .gap(px(20.))
-                    .py(px(10.))
-                    .children(self.public_users.iter().map(|u| {
-                        let saved_match = saved_profiles.iter().find(|p| {
-                            crate::backend::normalizer::server_urls_equal(&p.server_url, &srv_url)
-                                && (p.user_id == u.id || p.username.eq_ignore_ascii_case(&u.name))
-                        });
-                        let is_cur = active_session
-                            .map(|a| {
-                                crate::backend::normalizer::server_urls_equal(&a.server_url, &srv_url)
-                                    && a.user_id == u.id
-                            })
-                            .unwrap_or(false);
+                    .py(px(6.))
+                    .children(entries.into_iter().map(|(u, saved, is_cur)| {
                         let av = build_user_avatar_url(&srv_url, &u.id, u.primary_image_tag.as_deref())
                             .unwrap_or_default();
-                        let init = u
-                            .name
-                            .chars()
-                            .next()
-                            .map(|c| c.to_uppercase().to_string())
-                            .unwrap_or_else(|| "U".into());
-                        let u_clone = u.clone();
-                        let saved_opt = saved_match.cloned();
-
+                        let u_click = u.clone();
+                        let saved_click = saved.clone();
+                        let has_saved = saved.is_some();
                         div()
                             .id(SharedString::from(format!("pm-prof-{}-{}", srv_url, u.id)))
                             .cursor(CursorStyle::PointingHand)
-                            .w(px(110.))
+                            .w(px(104.))
                             .flex()
                             .flex_col()
                             .items_center()
                             .gap(px(8.))
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                if let Some(sess) = saved_opt.clone() {
-                                    this.app_state.update(cx, |s, cx| s.activate_session(sess, cx));
-                                } else if u_clone.has_password.unwrap_or(true) {
-                                    this.selected_user = Some(u_clone.clone());
-                                    this.error_msg = None;
-                                    this.pass_input.update(cx, |i, cx| {
-                                        i.clear(cx);
-                                        i.focus(window);
-                                    });
-                                    this.mode = ProfileViewMode::Password;
-                                    cx.notify();
-                                } else {
-                                    this.login_with_credentials(
-                                        u_clone.name.clone(),
+                                if this.is_logging_in {
+                                    return;
+                                }
+                                match saved_click.clone() {
+                                    Some(sess) if this.adding_to_unified => {
+                                        this.link_saved_profile(&sess.user_id, cx);
+                                    }
+                                    Some(_) if is_cur => {
+                                        this.app_state.update(cx, |s, cx| {
+                                            s.active_modal = None;
+                                            cx.notify();
+                                        });
+                                    }
+                                    Some(sess) => this.switch_to_profile(sess, cx),
+                                    None if u_click.has_password.unwrap_or(true) => {
+                                        this.selected_user = Some(u_click.clone());
+                                        this.error_msg = None;
+                                        this.pass_input.update(cx, |i, cx| {
+                                            i.clear(cx);
+                                            i.focus(window);
+                                        });
+                                        this.mode = ProfileViewMode::Password;
+                                        cx.notify();
+                                    }
+                                    None => this.login_with_credentials(
+                                        u_click.name.clone(),
                                         String::new(),
                                         cx,
-                                    );
+                                    ),
                                 }
                             }))
-                            .child({
-                                let prof_img_id: SharedString = format!("pm-av-{}-{}", srv_url, u.id).into();
+                            .child(
                                 div()
                                     .relative()
-                                    .size(px(80.))
+                                    .size(px(76.))
                                     .child(
-                                        div()
-                                            .size(px(80.))
-                                            .rounded(radii::pill())
-                                            .bg(colors::modal_wizard())
-                                            .border_2()
-                                            .border_color(if is_cur {
-                                                colors::emerald_light()
-                                            } else {
-                                                colors::border_subtle()
-                                            })
-                                            .hover(|s| s.border_color(colors::accent()))
-                                            .overflow_hidden()
-                                            .child(
-                                                circle_avatar_img(prof_img_id, av).with_fallback(
-                                                    move || {
-                                                        div()
-                                                            .size_full()
-                                                            .flex()
-                                                            .items_center()
-                                                            .justify_center()
-                                                            .text_size(px(26.))
-                                                            .font_weight(gpui::FontWeight::BOLD)
-                                                            .text_color(colors::text_primary())
-                                                            .child(init.clone())
-                                                            .into_any_element()
-                                                    },
-                                                ),
-                                            ),
+                                        avatar(
+                                            SharedString::from(format!("pm-av-{}-{}", srv_url, u.id)),
+                                            av,
+                                            &u.name,
+                                            76.,
+                                            if is_cur { colors::emerald_light() } else { colors::border_subtle() },
+                                        )
+                                        .hover(|s| s.border_color(colors::accent())),
                                     )
                                     .child(
                                         div()
@@ -1431,50 +2240,55 @@ impl ProfileSwitcherModal {
                                             .items_center()
                                             .justify_center()
                                             .child(icon(
-                                                if is_cur {
+                                                if is_cur && has_saved {
                                                     IconName::Check
-                                                } else if saved_match.is_some() {
+                                                } else if has_saved {
                                                     IconName::KeyRound
                                                 } else {
                                                     IconName::Lock
                                                 },
                                                 12.,
-                                                if is_cur || saved_match.is_some() {
+                                                if has_saved {
                                                     colors::emerald_light()
                                                 } else {
                                                     colors::text_secondary()
                                                 },
                                             )),
-                                    )
-                            })
+                                    ),
+                            )
                             .child(
                                 div()
-                                    .text_size(px(13.))
+                                    .max_w_full()
+                                    .text_size(px(ft(13.)))
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(colors::text_primary())
                                     .truncate()
                                     .child(ellipsis(u.name.clone())),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(ft(11.)))
+                                    .text_color(if has_saved { colors::emerald_light() } else { colors::text_muted() })
+                                    .child(if is_cur && has_saved {
+                                        "Signed in"
+                                    } else if has_saved {
+                                        "Saved"
+                                    } else {
+                                        "Password"
+                                    }),
                             )
                     })),
             )
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .justify_center()
+                    .gap(px(8.))
                     .child(
-                        div()
-                            .id("pm-open-manual")
-                            .cursor(CursorStyle::PointingHand)
-                            .px(px(14.))
-                            .py(px(7.))
-                            .rounded(radii::pill())
-                            .bg(colors::pill_surface())
-                            .border_1()
-                            .border_color(colors::border_subtle())
-                            .hover(|s| s.bg(colors::pill_hover()))
-                            .text_size(px(12.))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(colors::text_secondary())
+                        button("pm-open-manual", Btn::Plain)
+                            .child(icon(IconName::User, 13., colors::text_secondary()))
+                            .child("Use a username and password")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.error_msg = None;
                                 this.mode = ProfileViewMode::ManualLogin;
@@ -1483,10 +2297,72 @@ impl ProfileSwitcherModal {
                                     i.focus(window);
                                 });
                                 cx.notify();
-                            }))
-                            .child("Sign in with username & password"),
+                            })),
+                    )
+                    .child(
+                        button("pm-open-quick-connect", Btn::Plain)
+                            .child(icon(IconName::Smartphone, 13., colors::text_secondary()))
+                            .child("Use Quick Connect")
+                            .on_click(cx.listener(|this, _, _, cx| this.start_quick_connect(cx))),
                     ),
             )
+            .child(
+                div()
+                    .flex()
+                    .justify_center()
+                    .font_family(theme::FONT_MONO)
+                    .text_size(px(ft(11.)))
+                    .text_color(colors::text_subtle())
+                    .child(srv_url),
+            )
+    }
+
+    fn render_quick_connect_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .p(px(28.))
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(14.))
+            .when_some(self.qc_code.clone(), |col, code| {
+                col.child(
+                    div()
+                        .px(px(22.))
+                        .py(px(12.))
+                        .rounded(radii::control())
+                        .bg(colors::modal_wizard())
+                        .border_1()
+                        .border_color(colors::accent_border())
+                        .font_family(theme::FONT_MONO)
+                        .text_size(px(ft(34.)))
+                        .font_weight(gpui::FontWeight::BLACK)
+                        .text_color(colors::text_primary())
+                        .child(code),
+                )
+                .child(
+                    div()
+                        .max_w(px(460.))
+                        .text_size(px(ft(12.)))
+                        .text_color(colors::text_muted())
+                        .child("On a phone, browser or TV already signed in to this server as you, open your profile's Quick Connect page and enter this code. No password is sent from this device."),
+                )
+            })
+            .when_some(self.qc_status.clone(), |col, status| {
+                col.child(
+                    div()
+                        .text_size(px(ft(12.)))
+                        .text_color(colors::text_subtle())
+                        .child(status),
+                )
+            })
+            .when_some(self.error_msg.clone(), |col, err| col.child(error_box(err)))
+            .when(self.qc_code.is_none() && self.qc_status.is_none(), |col| {
+                col.child(
+                    button("pm-qc-retry", Btn::Primary)
+                        .child("Get a new code")
+                        .on_click(cx.listener(|this, _, _, cx| this.start_quick_connect(cx))),
+                )
+            })
     }
 
     fn render_password_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1500,12 +2376,6 @@ impl ProfileSwitcherModal {
             .unwrap_or_default();
         let av = build_user_avatar_url(&srv_url, &u.id, u.primary_image_tag.as_deref())
             .unwrap_or_default();
-        let init = u
-            .name
-            .chars()
-            .next()
-            .map(|c| c.to_uppercase().to_string())
-            .unwrap_or_else(|| "U".into());
 
         div()
             .p(px(28.))
@@ -1513,71 +2383,21 @@ impl ProfileSwitcherModal {
             .flex_col()
             .items_center()
             .gap(px(14.))
+            .child(avatar(
+                SharedString::from(format!("pm-pw-{}", u.id)),
+                av,
+                &u.name,
+                84.,
+                colors::emerald_border(),
+            ))
             .child(
                 div()
-                    .size(px(84.))
-                    .rounded(radii::pill())
-                    .bg(colors::modal_wizard())
-                    .border_2()
-                    .border_color(colors::emerald_border())
-                    .overflow_hidden()
-                    .child(
-                        circle_avatar_img(SharedString::from(format!("pm-pw-{}", u.id)), av)
-                            .with_fallback(move || {
-                                div()
-                                    .size_full()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .text_size(px(26.))
-                                    .font_weight(gpui::FontWeight::BOLD)
-                                    .text_color(colors::text_primary())
-                                    .child(init.clone())
-                                    .into_any_element()
-                            }),
-                    ),
-            )
-            .child(
-                div()
-                    .text_size(px(18.))
+                    .text_size(px(ft(18.)))
                     .font_weight(gpui::FontWeight::BOLD)
                     .text_color(colors::text_primary())
                     .child(u.name.clone()),
             )
-            .when_some(self.error_msg.as_ref(), |col, err| {
-                col.child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(colors::red_light())
-                        .child(err.clone()),
-                )
-            })
-            .when(
-                {
-                    let r_norm = normalize_server_url(self.srv_remote_url_input.read(cx).text().trim());
-                    let l_norm = normalize_server_url(self.srv_local_url_input.read(cx).text().trim());
-                    (!r_norm.is_empty()
-                        && r_norm.to_ascii_lowercase().starts_with("http://")
-                        && !crate::backend::normalizer::is_probable_local_url(&r_norm))
-                        || (!l_norm.is_empty()
-                            && l_norm.to_ascii_lowercase().starts_with("http://")
-                            && !crate::backend::normalizer::is_probable_local_url(&l_norm))
-                },
-                |col| {
-                    col.child(
-                        div()
-                            .px(px(10.))
-                            .py(px(6.))
-                            .rounded(px(8.))
-                            .bg(colors::amber_tint())
-                            .border_1()
-                            .border_color(colors::amber_border())
-                            .text_size(px(11.))
-                            .text_color(colors::amber_light())
-                            .child("Remote URL uses unencrypted HTTP — HTTPS (e.g. Cloudflare Tunnel) is recommended."),
-                    )
-                },
-            )
+            .when_some(self.error_msg.clone(), |col, err| col.child(error_box(err)))
             .child(
                 div()
                     .w(px(300.))
@@ -1592,51 +2412,10 @@ impl ProfileSwitcherModal {
                     .child(div().flex_1().h_full().flex().items_center().child(self.pass_input.clone())),
             )
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .child(
-                        div()
-                            .id("pm-pw-back")
-                            .cursor(CursorStyle::PointingHand)
-                            .h(px(38.))
-                            .px(px(16.))
-                            .rounded(radii::pill())
-                            .bg(colors::pill_surface())
-                            .border_1()
-                            .border_color(colors::border_subtle())
-                            .flex()
-                            .items_center()
-                            .text_size(px(12.))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(colors::text_secondary())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.mode = ProfileViewMode::Profiles;
-                                this.error_msg = None;
-                                cx.notify();
-                            }))
-                            .child("Back"),
-                    )
-                    .child(
-                        div()
-                            .id("pm-pw-submit")
-                            .cursor(CursorStyle::PointingHand)
-                            .h(px(38.))
-                            .px(px(24.))
-                            .rounded(radii::pill())
-                            .bg(colors::accent())
-                            .hover(|s| s.bg(colors::accent_hover()))
-                            .flex()
-                            .items_center()
-                            .text_size(px(13.))
-                            .font_weight(gpui::FontWeight::EXTRA_BOLD)
-                            .text_color(colors::on_accent())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.submit_password_login(cx);
-                            }))
-                            .child(if self.is_logging_in { "Signing in..." } else { "Sign In" }),
-                    ),
+                button("pm-pw-submit", Btn::Primary)
+                    .px(px(28.))
+                    .child(if self.is_logging_in { "Signing in…" } else { "Sign in" })
+                    .on_click(cx.listener(|this, _, _, cx| this.submit_password_login(cx))),
             )
             .into_any_element()
     }
@@ -1647,371 +2426,95 @@ impl ProfileSwitcherModal {
             .flex()
             .flex_col()
             .gap(px(14.))
-            .when_some(self.error_msg.as_ref(), |col, err| {
-                col.child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(colors::red_light())
-                        .child(err.clone()),
-                )
-            })
-            .when(
-                {
-                    let r_norm = normalize_server_url(self.srv_remote_url_input.read(cx).text().trim());
-                    let l_norm = normalize_server_url(self.srv_local_url_input.read(cx).text().trim());
-                    (!r_norm.is_empty()
-                        && r_norm.to_ascii_lowercase().starts_with("http://")
-                        && !crate::backend::normalizer::is_probable_local_url(&r_norm))
-                        || (!l_norm.is_empty()
-                            && l_norm.to_ascii_lowercase().starts_with("http://")
-                            && !crate::backend::normalizer::is_probable_local_url(&l_norm))
-                },
-                |col| {
-                    col.child(
-                        div()
-                            .px(px(10.))
-                            .py(px(6.))
-                            .rounded(px(8.))
-                            .bg(colors::amber_tint())
-                            .border_1()
-                            .border_color(colors::amber_border())
-                            .text_size(px(11.))
-                            .text_color(colors::amber_light())
-                            .child("Remote URL uses unencrypted HTTP — HTTPS (e.g. Cloudflare Tunnel) is recommended."),
-                    )
-                },
-            )
+            .when_some(self.error_msg.clone(), |col, err| col.child(error_box(err)))
+            .child(field("Username", self.manual_user_input.clone(), None))
+            .child(field("Password", self.manual_pass_input.clone(), None))
             .child(
-                div()
-                    .h(px(44.))
-                    .px(px(14.))
-                    .rounded(radii::control())
-                    .bg(colors::modal_wizard())
-                    .border_1()
-                    .border_color(colors::border_medium())
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .child(icon(IconName::User, 14., colors::text_muted()))
-                    .child(div().flex_1().h_full().flex().items_center().child(self.manual_user_input.clone())),
-            )
-            .child(
-                div()
-                    .h(px(44.))
-                    .px(px(14.))
-                    .rounded(radii::control())
-                    .bg(colors::modal_wizard())
-                    .border_1()
-                    .border_color(colors::border_medium())
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .child(icon(IconName::Lock, 14., colors::text_muted()))
-                    .child(div().flex_1().h_full().flex().items_center().child(self.manual_pass_input.clone())),
-            )
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap(px(10.))
-                    .child(
-                        div()
-                            .id("pm-man-back")
-                            .cursor(CursorStyle::PointingHand)
-                            .h(px(38.))
-                            .px(px(16.))
-                            .rounded(radii::pill())
-                            .bg(colors::pill_surface())
-                            .border_1()
-                            .border_color(colors::border_subtle())
-                            .flex()
-                            .items_center()
-                            .text_size(px(12.))
-                            .text_color(colors::text_secondary())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.error_msg = None;
-                                this.manual_pass_input.update(cx, |i, cx| i.clear(cx));
-                                this.mode = ProfileViewMode::Profiles;
-                                cx.notify();
-                            }))
-                            .child("Back"),
-                    )
-                    .child(
-                        div()
-                            .id("pm-man-go")
-                            .cursor(CursorStyle::PointingHand)
-                            .h(px(38.))
-                            .px(px(22.))
-                            .rounded(radii::pill())
-                            .bg(colors::accent())
-                            .hover(|s| s.bg(colors::accent_hover()))
-                            .flex()
-                            .items_center()
-                            .text_size(px(12.))
-                            .font_weight(gpui::FontWeight::EXTRA_BOLD)
-                            .text_color(colors::on_accent())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.submit_manual_login(cx);
-                            }))
-                            .child(if self.is_logging_in { "Signing in..." } else { "Sign In" }),
-                    ),
+                div().flex().justify_end().child(
+                    button("pm-man-go", Btn::Primary)
+                        .px(px(24.))
+                        .child(if self.is_logging_in { "Signing in…" } else { "Sign in" })
+                        .on_click(cx.listener(|this, _, _, cx| this.submit_manual_login(cx))),
+                ),
             )
     }
 
     fn render_server_form(&self, is_edit: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let srv_id = self.target_server.as_ref().map(|s| s.id.clone());
-        let confirming_del = srv_id.as_ref().is_some() && self.delete_confirm_server_id == srv_id;
+        let confirming_del = srv_id.is_some() && self.delete_confirm_server_id == srv_id;
+        let insecure = is_plain_http_off_lan(self.srv_addr_input.read(cx).text())
+            || is_plain_http_off_lan(self.srv_alt_input.read(cx).text());
 
         div()
-            .p(px(28.))
+            .p(px(24.))
             .flex()
             .flex_col()
-            .gap(px(14.))
-            .when_some(self.error_msg.as_ref(), |col, err| {
+            .gap(px(16.))
+            .when_some(self.error_msg.clone(), |col, err| col.child(error_box(err)))
+            .child(field("Server address", self.srv_addr_input.clone(), None))
+            .child(field(
+                "Name",
+                self.srv_name_input.clone(),
+                Some("Optional. How the server appears in CrustyFin."),
+            ))
+            .child(field(
+                "Other address",
+                self.srv_alt_input.clone(),
+                Some("Optional. If you reach this server differently at home and away (say 192.168.1.20 and jellyfin.example.com), add the other one. CrustyFin uses the home address when it can."),
+            ))
+            .when(insecure, |col| {
                 col.child(
                     div()
-                        .text_size(px(12.))
-                        .text_color(colors::red_light())
-                        .child(err.clone()),
+                        .px(px(12.))
+                        .py(px(8.))
+                        .rounded(radii::control())
+                        .bg(colors::amber_tint())
+                        .border_1()
+                        .border_color(colors::amber_border())
+                        .text_size(px(ft(12.)))
+                        .text_color(colors::amber_light())
+                        .child("An address outside your home network starts with http://, so passwords would travel unencrypted. Use https:// if your server has it."),
                 )
             })
-            .when(
-                {
-                    let r_norm = normalize_server_url(self.srv_remote_url_input.read(cx).text().trim());
-                    let l_norm = normalize_server_url(self.srv_local_url_input.read(cx).text().trim());
-                    (!r_norm.is_empty()
-                        && r_norm.to_ascii_lowercase().starts_with("http://")
-                        && !crate::backend::normalizer::is_probable_local_url(&r_norm))
-                        || (!l_norm.is_empty()
-                            && l_norm.to_ascii_lowercase().starts_with("http://")
-                            && !crate::backend::normalizer::is_probable_local_url(&l_norm))
-                },
-                |col| {
-                    col.child(
-                        div()
-                            .px(px(10.))
-                            .py(px(6.))
-                            .rounded(px(8.))
-                            .bg(colors::amber_tint())
-                            .border_1()
-                            .border_color(colors::amber_border())
-                            .text_size(px(11.))
-                            .text_color(colors::amber_light())
-                            .child("Remote URL uses unencrypted HTTP — HTTPS (e.g. Cloudflare Tunnel) is recommended."),
-                    )
-                },
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(5.))
-                    .child(
-                        div()
-                            .font_family(theme::FONT_MONO)
-                            .text_size(px(10.))
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .text_color(colors::text_muted())
-                            .child("SERVER NAME / ALIAS"),
-                    )
-                    .child(
-                        div()
-                            .h(px(42.))
-                            .px(px(14.))
-                            .rounded(radii::control())
-                            .bg(colors::modal_wizard())
-                            .border_1()
-                            .border_color(colors::border_medium())
-                            .flex()
-                            .items_center()
-                            .child(div().flex_1().h_full().flex().items_center().child(self.srv_name_input.clone())),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(5.))
-                    .child(
-                        div()
-                            .font_family(theme::FONT_MONO)
-                            .text_size(px(10.))
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .text_color(colors::text_muted())
-                            .child("LOCAL URL (LAN — PRIORITIZED FIRST)"),
-                    )
-                    .child(
-                        div()
-                            .h(px(42.))
-                            .px(px(14.))
-                            .rounded(radii::control())
-                            .bg(colors::modal_wizard())
-                            .border_1()
-                            .border_color(colors::border_medium())
-                            .flex()
-                            .items_center()
-                            .child(div().flex_1().h_full().flex().items_center().child(self.srv_local_url_input.clone())),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(5.))
-                    .child(
-                        div()
-                            .font_family(theme::FONT_MONO)
-                            .text_size(px(10.))
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .text_color(colors::text_muted())
-                            .child("REMOTE HTTPS URL (FALLBACK OVER INTERNET)"),
-                    )
-                    .child(
-                        div()
-                            .h(px(42.))
-                            .px(px(14.))
-                            .rounded(radii::control())
-                            .bg(colors::modal_wizard())
-                            .border_1()
-                            .border_color(colors::border_subtle())
-                            .flex()
-                            .items_center()
-                            .child(div().flex_1().h_full().flex().items_center().child(self.srv_remote_url_input.clone())),
-                    ),
-            )
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(
-                        div()
-                            .when(is_edit, |d| {
-                                if confirming_del {
-                                    d.child(
-                                        div()
-                                            .id("pm-confirm-del-srv")
-                                            .cursor(CursorStyle::PointingHand)
-                                            .h(px(36.))
-                                            .px(px(14.))
-                                            .rounded(radii::pill())
-                                            .bg(colors::red())
-                                            .flex()
-                                            .items_center()
-                                            .text_size(px(12.))
-                                            .font_weight(gpui::FontWeight::BOLD)
-                                            .text_color(colors::white())
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                if let Some(s) = this.target_server.clone() {
-                                                    this.app_state.update(cx, |st, cx| {
-                                                        let _ = st.cache.remove_server(&s.id);
-                                                        let removed_active = st
-                                                            .active_session
-                                                            .as_ref()
-                                                            .map(|a| s.matches_url(&a.server_url))
-                                                            .unwrap_or(false);
-                                                        st.persist_from_cache();
-                                                        if removed_active {
-                                                            let _ = st.cache.set_active_session(None);
-                                                            st.active_session = None;
-                                                            st.session_auth_failed = false;
-                                                            st.server_ping_ms = None;
-                                                            st.server_version = None;
-                                                            st.is_loading_content = false;
-                                                            st.clear_server_session_content();
-                                                            st.content_generation = st.content_generation.wrapping_add(1);
-                                                            if st.saved_servers.is_empty() {
-                                                                st.active_modal = Some(ActiveModal::StartupWizard);
-                                                            }
-                                                        }
-                                                        cx.notify();
-                                                    });
-                                                    this.delete_confirm_server_id = None;
-                                                    this.target_server = this
-                                                        .app_state
-                                                        .read(cx)
-                                                        .saved_servers
-                                                        .first()
-                                                        .cloned();
-                                                    this.mode = ProfileViewMode::Servers;
-                                                    this.ping_all_servers(cx);
-                                                    cx.notify();
-                                                }
-                                            }))
-                                            .child("Confirm Remove"),
-                                    )
-                                } else {
-                                    d.child(
-                                        div()
-                                            .id("pm-del-srv")
-                                            .cursor(CursorStyle::PointingHand)
-                                            .h(px(36.))
-                                            .px(px(14.))
-                                            .rounded(radii::pill())
-                                            .bg(colors::red_tint())
-                                            .border_1()
-                                            .border_color(colors::red_border())
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(6.))
-                                            .text_size(px(12.))
-                                            .text_color(colors::red_light())
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.delete_confirm_server_id =
-                                                    this.target_server.as_ref().map(|s| s.id.clone());
-                                                cx.notify();
-                                            }))
-                                            .child(icon(IconName::Trash2, 13., colors::red_light()))
-                                            .child("Remove Server"),
-                                    )
-                                }
-                            }),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(10.))
-                            .child(
-                                div()
-                                    .id("pm-srv-cancel")
-                                    .cursor(CursorStyle::PointingHand)
-                                    .h(px(38.))
-                                    .px(px(16.))
-                                    .rounded(radii::pill())
-                                    .bg(colors::pill_surface())
-                                    .border_1()
-                                    .border_color(colors::border_subtle())
-                                    .flex()
-                                    .items_center()
-                                    .text_size(px(12.))
-                                    .text_color(colors::text_secondary())
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.error_msg = None;
-                                        this.mode = ProfileViewMode::Servers;
-                                        cx.notify();
-                                    }))
-                                    .child("Cancel"),
+                    .gap(px(10.))
+                    .child(div().when(is_edit, |d| {
+                        if confirming_del {
+                            d.child(
+                                button("pm-confirm-del-srv", Btn::DangerArmed)
+                                    .child("Click again to remove")
+                                    .on_click(cx.listener(|this, _, _, cx| this.remove_target_server(cx))),
                             )
-                            .child(
-                                div()
-                                    .id("pm-srv-save")
-                                    .cursor(CursorStyle::PointingHand)
-                                    .h(px(38.))
-                                    .px(px(22.))
-                                    .rounded(radii::pill())
-                                    .bg(colors::accent())
-                                    .hover(|s| s.bg(colors::accent_hover()))
-                                    .flex()
-                                    .items_center()
-                                    .text_size(px(12.))
-                                    .font_weight(gpui::FontWeight::EXTRA_BOLD)
-                                    .text_color(colors::on_accent())
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.save_new_or_edited_server(is_edit, cx);
-                                    }))
-                                    .child(if self.is_logging_in { "Testing..." } else { "Save Server" }),
-                            ),
+                        } else {
+                            d.child(
+                                button("pm-del-srv", Btn::Danger)
+                                    .child(icon(IconName::Trash2, 13., colors::red_light()))
+                                    .child("Remove server")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.delete_confirm_server_id =
+                                            this.target_server.as_ref().map(|s| s.id.clone());
+                                        cx.notify();
+                                    })),
+                            )
+                        }
+                    }))
+                    .child(
+                        button("pm-srv-save", Btn::Primary)
+                            .px(px(22.))
+                            .child(if self.is_logging_in {
+                                "Checking…"
+                            } else if is_edit {
+                                "Save"
+                            } else {
+                                "Add server"
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.save_new_or_edited_server(is_edit, cx);
+                            })),
                     ),
             )
     }
