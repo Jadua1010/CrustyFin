@@ -5,6 +5,7 @@ use std::borrow::Cow;
 
 #[derive(RustEmbed)]
 #[folder = "assets"]
+#[exclude = "Marketing/**"]
 pub struct EmbeddedAssets;
 
 impl AssetSource for EmbeddedAssets {
@@ -61,6 +62,11 @@ mod tests {
     use crate::ui::icons::IconName;
 
     #[test]
+    fn marketing_files_stay_out_of_the_app() {
+        assert!(!EmbeddedAssets::iter().any(|path| path.starts_with("Marketing/")));
+    }
+
+    #[test]
     fn embeds_player_skip_icons() {
         assert!(EmbeddedAssets::get(IconName::Rewind10.asset_path()).is_some());
         assert!(EmbeddedAssets::get(IconName::Forward10.asset_path()).is_some());
@@ -69,6 +75,18 @@ mod tests {
         assert!(EmbeddedAssets::get(IconName::SkipForward.asset_path()).is_some());
         assert!(EmbeddedAssets::get(IconName::Repeat.asset_path()).is_some());
         assert!(EmbeddedAssets::get(IconName::RepeatOne.asset_path()).is_some());
+    }
+
+    #[test]
+    fn embeds_window_control_icons() {
+        for name in [
+            IconName::WindowMinimize,
+            IconName::WindowMaximize,
+            IconName::WindowRestore,
+            IconName::PipExit,
+        ] {
+            assert!(EmbeddedAssets::get(name.asset_path()).is_some(), "{name:?}");
+        }
     }
 
     #[test]

@@ -28,6 +28,8 @@ pub fn render_top_nav(
     let compact = metrics.vw < 1120.0;
     let pill_h = metrics.nav_pill_h;
     let nav_h = metrics.nav_height;
+    // The app-drawn title bar, where there is one, takes the top of the nav.
+    let title_bar_h = crate::ui::widgets::window_frame::title_bar_height();
     let pad_x = if compact {
         metrics.s(16.0)
     } else {
@@ -73,6 +75,7 @@ pub fn render_top_nav(
         .occlude()
         .w_full()
         .h(px(nav_h))
+        .pt(px(title_bar_h))
         .px(px(pad_x))
         .bg(header_bg)
         .border_b_1()
@@ -86,7 +89,7 @@ pub fn render_top_nav(
         .gap(px(metrics.s(12.)))
         .child({
             // Left navigation pills (pad scroll viewport so hover expand + glow aren't clipped)
-            let v_pad = ((nav_h - pill_h - 1.0) * 0.5).floor().max(metrics.s(10.));
+            let v_pad = ((nav_h - title_bar_h - pill_h - 1.0) * 0.5).floor().max(metrics.s(10.));
             let h_pad = metrics.s(4.);
             div()
                 .id("nav-links-scroll")

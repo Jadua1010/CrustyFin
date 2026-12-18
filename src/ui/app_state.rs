@@ -304,6 +304,7 @@ pub struct CrustyFinState {
     pub user_is_admin: Option<bool>,
     pub server_online: bool,
     load_epoch: u64,
+    pub(super) catalog_revision: u64,
     availability_epoch: u64,
     pub view_epoch: u64,
     details_epoch: u64,
@@ -500,6 +501,7 @@ impl CrustyFinState {
             user_is_admin: None,
             server_online: false,
             load_epoch: 0,
+            catalog_revision: 0,
             availability_epoch: 0,
             view_epoch: 0,
             details_epoch: 0,
@@ -2850,6 +2852,9 @@ impl CrustyFinState {
                 .into_iter()
                 .filter_map(|o| {
                     let (t, s) = pool.get(Some(&o.server_id))?;
+                    if o.user_id.as_ref().is_some_and(|uid| uid != &s.user_id) {
+                        return None;
+                    }
                     Some((t.clone(), s.clone(), o.item_id))
                 })
                 .collect();
@@ -2877,7 +2882,7 @@ impl CrustyFinState {
                             async move {
                                 let (url, uid, tok) =
                                     (&sess.server_url, &sess.user_id, &sess.token);
-                                if let Ok(next) = jf.fetch_next_up(url, uid, tok, 16).await
+                                if let Ok(next) = jf.fetch_next_up(url, uid, tok, 1, Some(&series_id)).await
                                     && let Some(mut ep) = next
                                         .into_iter()
                                         .find(|ep| ep.series_id.as_ref() == Some(&series_id))
@@ -4344,15 +4349,17 @@ fn shuffle_slice_deterministic<T>(slice: &mut [T], seed: u64) {
     }
 }
 
-pub fn filter_and_sort_catalog(
-    items: &[MediaItem],
+// Rendering the grid only needs references. Cloning a whole library on every
+// trackpad tick also copies each title's source, stream and cast metadata.
+pub fn filter_and_sort_catalog<'a>(
+    items: &'a [MediaItem],
     filter: CatalogFilterMode,
     sort: CatalogSortBy,
     genre: Option<&str>,
     query: &str,
-) -> Vec<MediaItem> {
+) -> Vec<&'a MediaItem> {
     let q = query.trim().to_lowercase();
-    let mut out: Vec<MediaItem> = items
+    let mut out: Vec<_> = items
         .iter()
         .filter(|m| match filter {
             CatalogFilterMode::All => true,
@@ -4378,15 +4385,14 @@ pub fn filter_and_sort_catalog(
                         .unwrap_or(false)
             }
         })
-        .cloned()
         .collect();
 
     match sort {
         CatalogSortBy::TitleAsc => {
-            out.sort_by_key(|a| a.title.to_lowercase());
+            out.sort_by_cached_key(|a| a.title.to_lowercase());
         }
         CatalogSortBy::TitleDesc => {
-            out.sort_by_key(|a| std::cmp::Reverse(a.title.to_lowercase()));
+            out.sort_by_cached_key(|a| std::cmp::Reverse(a.title.to_lowercase()));
         }
         CatalogSortBy::RatingDesc => {
             out.sort_by(|a, b| {

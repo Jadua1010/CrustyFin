@@ -91,11 +91,13 @@ pub fn render_poster_card_scaled(
     let circle_sz = 26.0 * ui_scale;
     let badge_icon_sz = 12.0 * ui_scale;
 
-    let item_for_details = item.clone();
-    let item_for_play = item.clone();
-    let item_for_fav = item.clone();
-    let item_for_watch = item.clone();
-    let item_for_ctx = item.clone();
+    let hover_item = std::rc::Rc::new(item.clone());
+    let hover_state = entity.clone();
+    let item_for_details = hover_item.clone();
+    let item_for_play = hover_item.clone();
+    let item_for_fav = hover_item.clone();
+    let item_for_watch = hover_item.clone();
+    let item_for_ctx = hover_item.clone();
     let st_play = entity.clone();
     let st_fav = entity.clone();
     let st_watch = entity.clone();
@@ -129,6 +131,7 @@ pub fn render_poster_card_scaled(
                         .bg(colors::card_placeholder())
                         .shadow(hover_glow(colors::hover_glow(), card_hover_t, 1.0))
                         .on_hover(move |hovered, window, cx| {
+                            crate::ui::artwork::card_hover(&hover_state, &hover_item, *hovered, cx);
                             transitions::set_target(
                                 &card_hover_key,
                                 if *hovered { 1.0 } else { 0.0 },
@@ -138,14 +141,14 @@ pub fn render_poster_card_scaled(
                             );
                         })
                         .on_click(move |_, _, cx| {
-                            st_open.update(cx, |s, cx| s.open_details(item_for_details.clone(), cx));
+                            st_open.update(cx, |s, cx| s.open_details((*item_for_details).clone(), cx));
                         })
                         .on_mouse_down(MouseButton::Right, move |ev, _, cx| {
                             cx.stop_propagation();
                             let pos = ev.position;
                             st_ctx.update(cx, |s, cx| {
                                 s.context_menu = Some(ContextMenuState {
-                                    item: item_for_ctx.clone(),
+                                    item: (*item_for_ctx).clone(),
                                     position: pos,
                                 });
                                 cx.notify();
@@ -246,7 +249,7 @@ pub fn render_poster_card_scaled(
                                 .on_click(move |_, _, cx| {
                                     cx.stop_propagation();
                                     st_fav.update(cx, |s, cx| {
-                                        s.toggle_favorite(item_for_fav.clone(), cx);
+                                        s.toggle_favorite((*item_for_fav).clone(), cx);
                                     });
                                 })
                                 .child(hover_pill_layer(
@@ -302,7 +305,7 @@ pub fn render_poster_card_scaled(
                                 .on_click(move |_, _, cx| {
                                     cx.stop_propagation();
                                     st_watch.update(cx, |s, cx| {
-                                        s.toggle_watched(item_for_watch.clone(), cx);
+                                        s.toggle_watched((*item_for_watch).clone(), cx);
                                     });
                                 })
                                 .child(hover_pill_layer(
@@ -365,7 +368,7 @@ pub fn render_poster_card_scaled(
                                     .on_click(move |_, _, cx| {
                                         cx.stop_propagation();
                                         st_play.update(cx, |s, cx| {
-                                            s.play_item(item_for_play.clone(), None, None, None, true, cx);
+                                            s.play_item((*item_for_play).clone(), None, None, None, true, cx);
                                         });
                                     })
                                     .child(hover_pill_layer(
@@ -456,6 +459,8 @@ pub fn render_poster_card_scaled(
                     div()
                         .flex()
                         .items_center()
+                        // One line tall even when empty: grid rows must all be the same height.
+                        .min_h(px(sub_px * 1.618))
                         .gap(px(6.))
                         .text_size(px(sub_px))
                         .text_color(colors::text_muted())

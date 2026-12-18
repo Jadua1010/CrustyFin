@@ -103,10 +103,12 @@ pub fn render_shows_catalog(
                                 let st_watch = entity.clone();
                                 let st_ctx = entity.clone();
                                 let st_remove = entity.clone();
-                                let ep_open = ep.clone();
-                                let ep_play = ep.clone();
-                                let ep_watch = ep.clone();
-                                let ep_ctx = ep.clone();
+                                let hover_item = std::rc::Rc::new(ep.clone());
+                                let hover_state = entity.clone();
+                                let ep_open = hover_item.clone();
+                                let ep_play = hover_item.clone();
+                                let ep_watch = hover_item.clone();
+                                let ep_ctx = hover_item.clone();
 
                                 let thumb = ep
                                     .thumb_url
@@ -146,6 +148,7 @@ pub fn render_shows_catalog(
                                             .w_full()
                                             .h(px(wide_h))
                                             .on_hover(move |hovered, window, cx| {
+                                                crate::ui::artwork::card_hover(&hover_state, &hover_item, *hovered, cx);
                                                 transitions::set_target(
                                                     &card_key_hover,
                                                     if *hovered { 1.0 } else { 0.0 },
@@ -155,14 +158,14 @@ pub fn render_shows_catalog(
                                                 );
                                             })
                                             .on_click(move |_, _, cx| {
-                                                st_open.update(cx, |s, cx| s.open_details(ep_open.clone(), cx));
+                                                st_open.update(cx, |s, cx| s.open_details((*ep_open).clone(), cx));
                                             })
                                             .on_mouse_down(MouseButton::Right, move |ev, _, cx| {
                                                 cx.stop_propagation();
                                                 let pos = ev.position;
                                                 st_ctx.update(cx, |s, cx| {
                                                     s.context_menu = Some(ContextMenuState {
-                                                        item: ep_ctx.clone(),
+                                                        item: (*ep_ctx).clone(),
                                                         position: pos,
                                                     });
                                                     cx.notify();
@@ -276,7 +279,7 @@ pub fn render_shows_catalog(
                                                                     .on_click(move |_, _, cx| {
                                                                         cx.stop_propagation();
                                                                         st_watch.update(cx, |s, cx| {
-                                                                            s.toggle_watched(ep_watch.clone(), cx);
+                                                                            s.toggle_watched((*ep_watch).clone(), cx);
                                                                         });
                                                                     })
                                                                     .child(hover_pill_layer(
@@ -353,7 +356,7 @@ pub fn render_shows_catalog(
                                                                                 .on_click(move |_, _, cx| {
                                                                                     cx.stop_propagation();
                                                                                     st_play.update(cx, |s, cx| {
-                                                                                        s.play_item(ep_play.clone(), None, None, None, true, cx);
+                                                                                        s.play_item((*ep_play).clone(), None, None, None, true, cx);
                                                                                     });
                                                                                 })
                                                                                 .child(hover_pill_layer(
@@ -574,29 +577,25 @@ pub fn render_shows_catalog(
                 let visible_limit = state.shows_visible_limit.min(total_filtered);
                 let st_more = entity.clone();
 
-                col.child(
-                    div()
-                        .grid()
-                        .grid_cols(cols_poster)
-                        .gap(px(18.))
-                        .children(
-                            filtered
-                                .iter()
-                                .take(visible_limit)
-                                .map(|m| {
-                                    render_poster_card_scaled(
-                                        m,
-                                        "shw",
-                                        None,
-                                        poster_h,
-                                        card_title_px,
-                                        card_sub_px,
-                                        ui_scale,
-                                        entity.clone(),
-                                    )
-                                }),
-                        ),
-                )
+                col.child(crate::ui::widgets::virtual_grid::virtual_grid(
+                    "shows-grid",
+                    visible_limit,
+                    cols_poster,
+                    18.,
+                    |i| {
+                        render_poster_card_scaled(
+                            filtered[i],
+                            "shw",
+                            None,
+                            poster_h,
+                            card_title_px,
+                            card_sub_px,
+                            ui_scale,
+                            entity.clone(),
+                        )
+                        .into_any_element()
+                    },
+                ))
                 .when(visible_limit < total_filtered, |c| {
                     c.child(
                         div()

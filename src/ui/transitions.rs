@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
-use gpui::{App, ScrollHandle, Window, point, px};
+use gpui::{App, Div, ScrollHandle, SharedString, Stateful, Window, point, prelude::*, px};
 
 #[derive(Debug, Clone)]
 struct TransitionEntry {
@@ -186,6 +186,46 @@ pub fn compute_horizontal_scroll_target(
     Some(next)
 }
 
+fn horizontal_delta(x: f32, y: f32, shift: bool) -> f32 {
+    if x.abs() > y.abs() {
+        x
+    } else if shift {
+        // Some platforms already translate Shift+wheel to an X delta.
+        y
+    } else {
+        0.0
+    }
+}
+
+/// GPUI's built-in X scroller applies even the tiny X component of a vertical
+/// swipe. Track the clipped row ourselves so only intentional X gestures move
+/// it, and let the page handle vertical gestures over the cards.
+pub fn horizontal_strip(
+    row: Stateful<Div>,
+    handle: &ScrollHandle,
+    key: impl Into<SharedString>,
+) -> Stateful<Div> {
+    let handle = handle.clone();
+    let key = key.into();
+    row.overflow_hidden()
+        .track_scroll(&handle)
+        .on_scroll_wheel(move |event, window, cx| {
+            let delta = event.delta.pixel_delta(window.line_height());
+            let dx = horizontal_delta(delta.x.into(), delta.y.into(), event.modifiers.shift);
+            if dx == 0.0 {
+                return;
+            }
+            cx.stop_propagation();
+            cancel_horizontal_scroll(key.as_ref());
+            let offset = handle.offset();
+            let x = (offset.x + px(dx)).clamp(-handle.max_offset().width, px(0.));
+            if x != offset.x {
+                handle.set_offset(point(x, offset.y));
+                window.refresh();
+            }
+        })
+}
+
 /// Immediately cancels any active button-triggered horizontal scroll animation for `key`
 /// so manual wheel/trackpad scrolling takes over smoothly without contention.
 pub fn cancel_horizontal_scroll(key: &str) {
@@ -287,7 +327,18 @@ pub fn animate_horizontal_scroll(
 
 #[cfg(test)]
 mod tests {
-    use super::{compute_horizontal_scroll_target, ease_out_quint};
+    use super::{compute_horizontal_scroll_target, ease_out_quint, horizontal_delta};
+
+    #[test]
+    fn trackpad_drift_passes_vertical_swipes_to_the_page() {
+        for (x, y) in [(0., -10.), (0.3, -12.), (-1., 16.), (4., 4.), (0., 0.)] {
+            assert_eq!(horizontal_delta(x, y, false), 0.);
+        }
+        assert_eq!(horizontal_delta(-8., 1., false), -8.);
+        assert_eq!(horizontal_delta(8., -2., false), 8.);
+        assert_eq!(horizontal_delta(0., -20., true), -20.);
+        assert_eq!(horizontal_delta(20., 0., true), 20.);
+    }
 
     #[test]
     fn ease_out_quint_is_monotonic_and_clamped() {

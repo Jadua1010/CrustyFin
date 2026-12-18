@@ -222,29 +222,25 @@ pub fn render_movies_catalog(
                 let st_more = entity.clone();
                 let st_all_btn = entity.clone();
 
-                col.child(
-                    div()
-                        .grid()
-                        .grid_cols(cols)
-                        .gap(px(18.))
-                        .children(
-                            filtered
-                                .iter()
-                                .take(visible_limit)
-                                .map(|m| {
-                                    render_poster_card_scaled(
-                                        m,
-                                        "mov",
-                                        None,
-                                        col_h,
-                                        card_title_px,
-                                        card_sub_px,
-                                        ui_scale,
-                                        entity.clone(),
-                                    )
-                                }),
-                        ),
-                )
+                col.child(crate::ui::widgets::virtual_grid::virtual_grid(
+                    "movies-grid",
+                    visible_limit,
+                    cols,
+                    18.,
+                    |i| {
+                        render_poster_card_scaled(
+                            filtered[i],
+                            "mov",
+                            None,
+                            col_h,
+                            card_title_px,
+                            card_sub_px,
+                            ui_scale,
+                            entity.clone(),
+                        )
+                        .into_any_element()
+                    },
+                ))
                 .when(visible_limit < total_filtered, |c| {
                     c.child(
                         div()
@@ -896,29 +892,25 @@ pub fn render_custom_collection_catalog(
                 let visible_limit = state.custom_visible_limit.min(total_filtered);
                 let st_more = entity.clone();
 
-                col.child(
-                    div()
-                        .grid()
-                        .grid_cols(cols)
-                        .gap(px(18.))
-                        .children(
-                            filtered
-                                .iter()
-                                .take(visible_limit)
-                                .map(|m| {
-                                    render_poster_card_scaled(
-                                        m,
-                                        "cust",
-                                        None,
-                                        col_h,
-                                        card_title_px,
-                                        card_sub_px,
-                                        ui_scale,
-                                        entity.clone(),
-                                    )
-                                }),
-                        ),
-                )
+                col.child(crate::ui::widgets::virtual_grid::virtual_grid(
+                    "collection-grid",
+                    visible_limit,
+                    cols,
+                    18.,
+                    |i| {
+                        render_poster_card_scaled(
+                            filtered[i],
+                            "cust",
+                            None,
+                            col_h,
+                            card_title_px,
+                            card_sub_px,
+                            ui_scale,
+                            entity.clone(),
+                        )
+                        .into_any_element()
+                    },
+                ))
                 .when(visible_limit < total_filtered, |c| {
                     c.child(
                         div()

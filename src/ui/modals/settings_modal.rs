@@ -2969,6 +2969,35 @@ impl Render for SettingsModal {
                                                     .child("Applies to the built-in player. Up next appears when the credits start (if your server has their timestamps) or near the end. Press N or the next button to skip ahead any time."),
                                             ),
                                     )
+                                    .when(cfg!(target_os = "windows"), |col| {
+                                        col.child(
+                                            div()
+                                                .flex()
+                                                .flex_col()
+                                                .gap(px(10.))
+                                                .child(
+                                                    div()
+                                                        .text_size(px(crate::ui::theme::ft(12.)))
+                                                        .font_weight(gpui::FontWeight::BOLD)
+                                                        .text_color(colors::text_muted())
+                                                        .child("TITLE BAR WHILE WATCHING"),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .grid()
+                                                        .grid_cols(2)
+                                                        .gap(px(10.))
+                                                        .child(title_bar_card(false, "Always Show", "Keep the title bar and its buttons", prefs.hide_title_bar_during_playback, cx))
+                                                        .child(title_bar_card(true, "Hide With Controls", "Hide it whenever the player's controls hide", prefs.hide_title_bar_during_playback, cx)),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_size(px(crate::ui::theme::ft(11.)))
+                                                        .text_color(colors::text_muted())
+                                                        .child("For watching or streaming in a window. Applies to the built-in player when the window isn't maximized; moving the mouse brings the title bar back."),
+                                                ),
+                                        )
+                                    })
                                     .child(
                                         div()
                                             .flex()
@@ -5202,6 +5231,29 @@ fn next_episode_card(
         cx.listener(move |this, _, _, cx| {
             this.app_state.update(cx, |s, cx| {
                 s.media_prefs.auto_play_next = auto_play;
+                s.save_media_prefs();
+                cx.notify();
+            });
+            this.flash_saved(cx);
+        }),
+    )
+}
+
+fn title_bar_card(
+    hide: bool,
+    title: &'static str,
+    desc: &'static str,
+    cur_hide: bool,
+    cx: &mut Context<SettingsModal>,
+) -> impl IntoElement {
+    choice_card(
+        format!("st-title-bar-{}", if hide { "hide" } else { "show" }),
+        title,
+        desc,
+        cur_hide == hide,
+        cx.listener(move |this, _, _, cx| {
+            this.app_state.update(cx, |s, cx| {
+                s.media_prefs.hide_title_bar_during_playback = hide;
                 s.save_media_prefs();
                 cx.notify();
             });

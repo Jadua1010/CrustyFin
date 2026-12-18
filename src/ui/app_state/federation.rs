@@ -92,19 +92,34 @@ impl PoolView {
         if targets.is_empty() {
             anyhow::bail!("The server this title is on isn't connected");
         }
+        // A series card already identifies the show. Load its seasons while
+        // Jellyfin returns the details and episode preview for that same copy.
+        let known_series = item
+            .media_type
+            .as_deref()
+            .is_some_and(|t| t.eq_ignore_ascii_case("Series"));
         let results = join_all(targets.iter().map(|(t, s, id)| async move {
-            let mut d = jf
-                .fetch_typed_item_details(&s.server_url, &s.user_id, id, &s.token)
-                .await?;
+            let details = jf.fetch_typed_item_details(&s.server_url, &s.user_id, id, &s.token);
+            let (mut d, seasons) = if known_series {
+                tokio::try_join!(details, async {
+                    anyhow::Ok(Self::tagged_seasons(jf, t, s, id).await)
+                })?
+            } else {
+                (details.await?, Vec::new())
+            };
             federation::tag_item(&mut d, t);
-            anyhow::Ok(d)
+            anyhow::Ok((d, seasons))
         }))
         .await;
         let mut first_err = None;
         let mut copies = Vec::new();
+        let mut season_lists = Vec::new();
         for r in results {
             match r {
-                Ok(d) => copies.push(d),
+                Ok((d, seasons)) => {
+                    copies.push(d);
+                    season_lists.push(seasons);
+                }
                 Err(e) if first_err.is_none() => first_err = Some(e),
                 Err(_) => {}
             }
@@ -122,7 +137,11 @@ impl PoolView {
             return Ok((details, Vec::new(), None, Vec::new()));
         }
         let series_origins = federation::item_origins(&details);
-        let seasons = self.fetch_merged_seasons(jf, &series_origins).await;
+        let seasons = if known_series {
+            federation::merge_seasons(season_lists)
+        } else {
+            self.fetch_merged_seasons(jf, &series_origins).await
+        };
         let chosen = preferred_season
             .and_then(|want| {
                 seasons
@@ -144,6 +163,25 @@ impl PoolView {
         Ok((details, seasons, chosen, episodes))
     }
 
+    async fn tagged_seasons(
+        jf: &JellyfinService,
+        tag: &OriginTag,
+        session: &JellyfinSession,
+        series_id: &str,
+    ) -> Vec<SeasonItem> {
+        let mut seasons = jf
+            .fetch_typed_show_seasons(&session.server_url, &session.user_id, series_id, &session.token)
+            .await
+            .unwrap_or_default();
+        for season in &mut seasons {
+            if season.series_id.is_empty() {
+                season.series_id = series_id.to_owned();
+            }
+        }
+        federation::tag_seasons(&mut seasons, tag);
+        seasons
+    }
+
     /// A show's seasons from every server holding it, matched by number.
     pub async fn fetch_merged_seasons(
         &self,
@@ -157,20 +195,7 @@ impl PoolView {
                 if o.user_id.as_ref().is_some_and(|uid| uid != &s.user_id) {
                     return None;
                 }
-                let (t, s, series_id) = (t.clone(), s.clone(), o.item_id.clone());
-                Some(async move {
-                    let mut seasons = jf
-                        .fetch_typed_show_seasons(&s.server_url, &s.user_id, &series_id, &s.token)
-                        .await
-                        .unwrap_or_default();
-                    for season in seasons.iter_mut() {
-                        if season.series_id.is_empty() {
-                            season.series_id = series_id.clone();
-                        }
-                    }
-                    federation::tag_seasons(&mut seasons, &t);
-                    seasons
-                })
+                Some(Self::tagged_seasons(jf, t, s, &o.item_id))
             })
             .collect();
         federation::merge_seasons(join_all(futs).await)
@@ -482,7 +507,7 @@ pub(super) async fn load_member_snapshot(
     let (views_r, cw_r, next_r, rec_r, rec_m_r, rec_s_r, mov_r, shw_r) = tokio::join!(
         jf.get_user_views(&url, &uid, &tok),
         jf.fetch_continue_watching(&url, &uid, &tok),
-        jf.fetch_next_up(&url, &uid, &tok, next_up_limit),
+        jf.fetch_next_up(&url, &uid, &tok, next_up_limit, None),
         jf.fetch_library_media(&url, &uid, &tok, None, Some("recently_added"), Some(32)),
         jf.fetch_library_media(
             &url,
@@ -974,6 +999,7 @@ impl CrustyFinState {
     /// Build the Home rows, catalogs and library tabs from the servers' latest snapshots. With
     /// one server this is that server's lists as they came.
     pub(super) fn rebuild_merged_content(&mut self) {
+        self.catalog_revision = self.catalog_revision.wrapping_add(1);
         let order: Vec<String> = self
             .federated_sessions
             .iter()
@@ -1391,12 +1417,14 @@ mod tests {
         let foreign_tokens = Arc::new(Mutex::new(Vec::new()));
         let seen = Arc::new(Mutex::new(Vec::new()));
         let (ft, sn) = (foreign_tokens.clone(), seen.clone());
+        let series_requests = Arc::new(tokio::sync::Barrier::new(2));
         let task = tokio::spawn(async move {
             loop {
                 let Ok((mut sock, _)) = listener.accept().await else {
                     break;
                 };
                 let (ft, sn, movies) = (ft.clone(), sn.clone(), movies.clone());
+                let series_requests = series_requests.clone();
                 tokio::spawn(async move {
                     let mut buf = vec![0u8; 16 * 1024];
                     let n = sock.read(&mut buf).await.unwrap_or(0);
@@ -1411,12 +1439,21 @@ mod tests {
                         ft.lock().unwrap().push(line.clone());
                     }
                     let uid = format!("/Users/u-{key}");
+                    // The parallel-series fixture won't answer either request until
+                    // both arrive, so the test doesn't rely on wall-clock timings.
+                    if path.starts_with(&format!("{uid}/Items/parallel-series?"))
+                        || path.starts_with("/Shows/parallel-series/Seasons?")
+                    {
+                        series_requests.wait().await;
+                    }
                     let body = if public {
                         serde_json::json!({ "ServerName": format!("Server {key}"), "Version": "10.10.3", "Id": format!("jf-{key}") })
                     } else if path.starts_with("/Users/Me") {
                         serde_json::json!({ "Id": format!("u-{key}"), "Name": "viewer", "Policy": { "IsAdministrator": admin } })
                     } else if path.starts_with(&format!("{uid}/Views")) {
                         serde_json::json!({ "Items": [{ "Id": format!("view-movies-{key}"), "Name": "Movies", "CollectionType": "movies" }] })
+                    } else if path.starts_with("/Shows/parallel-series/Seasons?") {
+                        serde_json::json!({ "Items": [{ "Id": "season-1", "IndexNumber": 1 }] })
                     } else if let Some(rest) = path.strip_prefix(&format!("{uid}/Items/")) {
                         let id = rest.split('?').next().unwrap_or("");
                         match movies.iter().find(|m| m["Id"] == id) {
@@ -1583,6 +1620,29 @@ mod tests {
         assert!(result.views.is_empty() && result.movies.is_empty());
         assert_eq!(a.seen.lock().unwrap().len(), 2);
         a.task.abort();
+    }
+
+    #[tokio::test]
+    async fn known_series_fetches_seasons_alongside_details_for_the_right_profile() {
+        let series = serde_json::json!({
+            "Id": "parallel-series", "Name": "Show", "Type": "Series"
+        });
+        let server = mock_server("a", false, vec![series.clone()]).await;
+        let a = member("a", &server.url);
+        let mut card = crate::backend::normalizer::normalize_jellyfin_item(&series, &server.url);
+        federation::tag_item(&mut card, &a.0);
+        let pool = PoolView { members: vec![a], primary_offline: false };
+        let jf = JellyfinService::new();
+        let (_, seasons, selected, _) = tokio::time::timeout(
+            Duration::from_secs(5),
+            pool.fetch_details_bundle(&jf, &card, None),
+        ).await.unwrap().unwrap();
+        assert_eq!(seasons.len(), 1);
+        assert_eq!(seasons[0].series_id, "parallel-series");
+        assert_eq!(seasons[0].origin_user_id.as_deref(), Some("u-a"));
+        assert_eq!(selected, Some(seasons[0].key()));
+        assert!(server.foreign_tokens.lock().unwrap().is_empty());
+        server.task.abort();
     }
 
     fn collision_fixture() -> (PoolView, MediaItem) {

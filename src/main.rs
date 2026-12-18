@@ -17,6 +17,7 @@ use http::ReqwestHttpClient;
 actions!(
     crusty_global,
     [
+        Quit,
         QuickSearch,
         EscapePressed,
         ToggleFullscreen,
@@ -70,6 +71,20 @@ fn main() {
             cx.set_http_client(ReqwestHttpClient::new());
             ui::widgets::text_input::register_key_bindings(cx);
 
+            if cfg!(target_os = "macos") {
+                // Application-wide, including when the player, PiP or a dialog has focus.
+                cx.bind_keys([gpui::KeyBinding::new("cmd-q", Quit, None)]);
+                cx.on_action(|_: &Quit, cx| cx.quit());
+                cx.set_menus(vec![gpui::Menu {
+                    name: "CrustyFin".into(),
+                    items: vec![
+                        gpui::MenuItem::os_submenu("Services", gpui::SystemMenuType::Services),
+                        gpui::MenuItem::separator(),
+                        gpui::MenuItem::action("Quit CrustyFin", Quit),
+                    ],
+                }]);
+            }
+
             cx.bind_keys([
                 gpui::KeyBinding::new("secondary-k", QuickSearch, None),
                 gpui::KeyBinding::new("escape", EscapePressed, None),
@@ -100,15 +115,24 @@ fn main() {
                     gpui::WindowAppearance::Light | gpui::WindowAppearance::VibrantLight
                 );
                 let app = cx.new(|cx| ui::app_view::CrustyFinApp::new(sys_is_light, cx));
-                let state = app.read(cx).state_entity();
+                let state = app.read(cx).state_entity().downgrade();
                 configure_native_window_chrome(window, !ui::theme::is_light_mode());
+                let finish_playback = move |cx: &mut App| {
+                    if let Some(state) = state.upgrade() {
+                        ui::app_view::finish_playback_before_close(&state, cx);
+                    }
+                };
+                // macOS application termination can bypass the window close callback.
+                if cfg!(target_os = "macos") {
+                    let finish = finish_playback.clone();
+                    cx.on_app_quit(move |cx| {
+                        finish(cx);
+                        std::future::ready(())
+                    })
+                    .detach();
+                }
                 window.on_window_should_close(cx, move |_win, cx| {
-                    let player_view = state.read(cx).active_inbuilt_player.clone();
-                    let stopped_inbuilt =
-                        player_view.and_then(|pv| pv.update(cx, |v, cx| v.close_from_state(cx)));
-                    state.update(cx, |s, _| {
-                        s.flush_active_playback_on_app_close(stopped_inbuilt);
-                    });
+                    finish_playback(cx);
                     true
                 });
                 app
@@ -184,6 +208,72 @@ pub(crate) fn update_native_window_theme(window: &Window, dark_mode: bool) {
         );
     }
 }
+
+/// Takes the title bar off the window, or puts it back, keeping the picture where it is on
+/// screen: the window grows or shrinks around its unchanged client area.
+#[cfg(target_os = "windows")]
+pub(crate) fn set_native_title_bar_hidden(window: &Window, hidden: bool) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows::Win32::Foundation::{HWND, POINT, RECT};
+    use windows::Win32::Graphics::Gdi::ClientToScreen;
+    use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GWL_EXSTYLE, GWL_STYLE, GetClientRect, GetWindowLongPtrW, SWP_FRAMECHANGED,
+        SWP_NOACTIVATE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos, WINDOW_EX_STYLE,
+        WINDOW_STYLE, WS_CAPTION,
+    };
+
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return;
+    };
+    let RawWindowHandle::Win32(win32) = handle.as_raw() else {
+        return;
+    };
+    let hwnd = HWND(win32.hwnd.get() as *mut core::ffi::c_void);
+    unsafe {
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+        let caption = WS_CAPTION.0 as isize;
+        let new_style = if hidden { style & !caption } else { style | caption };
+        if new_style == style {
+            return;
+        }
+        let mut client = RECT::default();
+        if GetClientRect(hwnd, &mut client).is_err() {
+            return;
+        }
+        let mut origin = POINT { x: 0, y: 0 };
+        let _ = ClientToScreen(hwnd, &mut origin);
+        let mut outer = RECT {
+            left: origin.x,
+            top: origin.y,
+            right: origin.x + client.right,
+            bottom: origin.y + client.bottom,
+        };
+        let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let adjusted = AdjustWindowRectExForDpi(
+            &mut outer,
+            WINDOW_STYLE(new_style as u32),
+            false,
+            WINDOW_EX_STYLE(ex_style as u32),
+            GetDpiForWindow(hwnd),
+        );
+        SetWindowLongPtrW(hwnd, GWL_STYLE, new_style);
+        if adjusted.is_ok() {
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                outer.left,
+                outer.top,
+                outer.right - outer.left,
+                outer.bottom - outer.top,
+                SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn set_native_title_bar_hidden(_window: &Window, _hidden: bool) {}
 
 #[cfg(not(target_os = "windows"))]
 fn configure_native_window_chrome(_window: &mut Window, _dark_mode: bool) {}

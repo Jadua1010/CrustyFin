@@ -46,6 +46,7 @@ pub enum IconName {
     MoreVertical,
     Music,
     Pip,
+    PipExit,
     Play,
     PlayFilled,
     Plus,
@@ -79,6 +80,9 @@ pub enum IconName {
     Volume2,
     VolumeX,
     Wifi,
+    WindowMaximize,
+    WindowMinimize,
+    WindowRestore,
     X,
 }
 
@@ -127,6 +131,7 @@ impl IconName {
             Self::MoreVertical => "icons/more-vertical.svg",
             Self::Music => "icons/music.svg",
             Self::Pip => "icons/pip.svg",
+            Self::PipExit => "icons/pip-exit.svg",
             Self::Play => "icons/play.svg",
             Self::PlayFilled => "icons/play-filled.svg",
             Self::Plus => "icons/plus.svg",
@@ -160,6 +165,9 @@ impl IconName {
             Self::Volume2 => "icons/volume2.svg",
             Self::VolumeX => "icons/volume-x.svg",
             Self::Wifi => "icons/wifi.svg",
+            Self::WindowMaximize => "icons/window-maximize.svg",
+            Self::WindowMinimize => "icons/window-minimize.svg",
+            Self::WindowRestore => "icons/window-restore.svg",
             Self::X => "icons/x.svg",
         }
     }

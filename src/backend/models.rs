@@ -1225,6 +1225,10 @@ pub struct UserMediaPreferences {
     /// Start the next episode when one ends (with an "Up next" countdown during the credits).
     #[serde(default = "default_true")]
     pub auto_play_next: bool,
+    /// Take the window's title bar away while the player's controls are hidden (Windows), for
+    /// watching or streaming in a window without the minimize/maximize/close buttons showing.
+    #[serde(default)]
+    pub hide_title_bar_during_playback: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1259,6 +1263,7 @@ impl Default for UserMediaPreferences {
             auto_skip_intros: false,
             series_intro_choices: std::collections::BTreeMap::new(),
             auto_play_next: true,
+            hide_title_bar_during_playback: false,
         }
     }
 }

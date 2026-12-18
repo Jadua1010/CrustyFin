@@ -1,5 +1,5 @@
 use gpui::{
-    CursorStyle, Entity, IntoElement, IsZero, MouseButton, ScrollHandle, SharedString, div,
+    CursorStyle, Entity, IntoElement, MouseButton, ScrollHandle, SharedString, div,
     linear_color_stop, linear_gradient, prelude::*, px,
 };
 use crate::ui::widgets::ellipsis_text::ellipsis;
@@ -194,19 +194,7 @@ pub fn render_thumbnail_feed(
             div()
                 .id(SharedString::from(format!("{}-scroll-row", id_prefix)))
                 .w_full()
-                .overflow_x_scroll()
-                .map(|mut d| {
-                    d.style().restrict_scroll_to_axis = Some(true);
-                    d
-                })
-                .on_scroll_wheel(move |ev, _, cx| {
-                    let delta = ev.delta.pixel_delta(px(20.));
-                    if !delta.x.is_zero() || ev.modifiers.shift {
-                        transitions::cancel_horizontal_scroll(scroll_anim_wheel.as_ref());
-                        cx.stop_propagation();
-                    }
-                })
-                .track_scroll(&sh_track)
+                .map(|row| transitions::horizontal_strip(row, &sh_track, scroll_anim_wheel))
                 .pt(px(metrics.s(8.)))
                 .pb(px(metrics.s(14.)))
                 .px(px(header_pad_x))
@@ -220,11 +208,13 @@ pub fn render_thumbnail_feed(
                     let st_watch = entity.clone();
                     let st_ctx = entity.clone();
                     let st_remove = entity.clone();
-                    let item_open = item.clone();
-                    let item_play = item.clone();
-                    let item_fav = item.clone();
-                    let item_watch = item.clone();
-                    let item_ctx = item.clone();
+                    let hover_item = std::rc::Rc::new(item.clone());
+                    let hover_state = entity.clone();
+                    let item_open = hover_item.clone();
+                    let item_play = hover_item.clone();
+                    let item_fav = hover_item.clone();
+                    let item_watch = hover_item.clone();
+                    let item_ctx = hover_item.clone();
 
                     let (thumb, fb_poster) = landscape_thumbnail_urls(item);
 
@@ -308,6 +298,7 @@ pub fn render_thumbnail_feed(
                                         .bg(colors::card_placeholder())
                                         .shadow(hover_glow(colors::hover_glow(), card_t, 1.0))
                                         .on_hover(move |hovered, window, cx| {
+                                            crate::ui::artwork::card_hover(&hover_state, &hover_item, *hovered, cx);
                                             transitions::set_target(
                                                 &c_key_hover,
                                                 if *hovered { 1.0 } else { 0.0 },
@@ -317,14 +308,14 @@ pub fn render_thumbnail_feed(
                                             );
                                         })
                                         .on_click(move |_, _, cx| {
-                                            st_open.update(cx, |s, cx| s.open_details(item_open.clone(), cx));
+                                            st_open.update(cx, |s, cx| s.open_details((*item_open).clone(), cx));
                                         })
                                         .on_mouse_down(MouseButton::Right, move |ev, _, cx| {
                                             cx.stop_propagation();
                                             let pos = ev.position;
                                             st_ctx.update(cx, |s, cx| {
                                                 s.context_menu = Some(ContextMenuState {
-                                                    item: item_ctx.clone(),
+                                                    item: (*item_ctx).clone(),
                                                     position: pos,
                                                 });
                                                 cx.notify();
@@ -411,7 +402,7 @@ pub fn render_thumbnail_feed(
                                                                 .on_click(move |_, _, cx| {
                                                                     cx.stop_propagation();
                                                                     st_fav.update(cx, |s, cx| {
-                                                                        s.toggle_favorite(item_fav.clone(), cx);
+                                                                        s.toggle_favorite((*item_fav).clone(), cx);
                                                                     });
                                                                 })
                                                                 .child(hover_pill_layer(
@@ -467,7 +458,7 @@ pub fn render_thumbnail_feed(
                                                                 .on_click(move |_, _, cx| {
                                                                     cx.stop_propagation();
                                                                     st_watch.update(cx, |s, cx| {
-                                                                        s.toggle_watched(item_watch.clone(), cx);
+                                                                        s.toggle_watched((*item_watch).clone(), cx);
                                                                     });
                                                                 })
                                                                 .child(hover_pill_layer(
@@ -530,7 +521,7 @@ pub fn render_thumbnail_feed(
                                                                     .on_click(move |_, _, cx| {
                                                                         cx.stop_propagation();
                                                                         st_play.update(cx, |s, cx| {
-                                                                            s.play_item(item_play.clone(), None, None, None, true, cx);
+                                                                            s.play_item((*item_play).clone(), None, None, None, true, cx);
                                                                         });
                                                                     })
                                                                     .child(hover_pill_layer(

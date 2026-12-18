@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Title bar on GNOME (Wayland)**: GNOME draws no title bar or resize borders for apps that don't draw their own, so CrustyFin now does. Drag it to move the window, double-click it to maximize, right-click it for the window menu, and resize from any edge. Other desktops keep their own title bar. ([#5](https://github.com/denindavis01/CrustyFin/issues/5))
+- **Title bar while watching** in **Settings → Audio & Subtitles** (Windows): **Hide With Controls** takes the title bar away whenever the player's controls hide, for watching or streaming in a window. The picture stays where it is, and moving the mouse brings the title bar back. ([#3](https://github.com/denindavis01/CrustyFin/issues/3))
+
+### Changed
+- **Picture-in-picture on macOS** now follows you to every desktop (Space) and can sit beside a fullscreen window. Its button for returning to the main player has its own icon instead of the fullscreen one. ([#6](https://github.com/denindavis01/CrustyFin/issues/6))
+- **Faster playback start**: the player starts without holding up the window, and a show's next episode comes from one request instead of a search through recommendations and the full episode list. Seek-bar previews and the episode list load once the video is playing.
+- **Posters load ahead**: the first posters of Movies and Shows download in the background from Home, so the pages open with their artwork.
+
+### Fixed
+- **Subtitles** move above the seek bar while the player's controls show, and back down when they hide. ([#1](https://github.com/denindavis01/CrustyFin/issues/1))
+- **Choppy scrolling** in Movies, Shows and collections: only the rows near the screen are built, so scrolling stays smooth however far down the page you go. ([#9](https://github.com/denindavis01/CrustyFin/issues/9))
+- **Trackpad scrolling** over a row of cards scrolls the page unless the swipe is mostly sideways. Before, any sideways movement made the row take over.
+- **Cmd+Q** quits CrustyFin on macOS from anywhere, including the player and picture-in-picture, and saves the position of what's playing first. The app menu has **Quit CrustyFin**.
+- **Picture-in-picture on Linux** can be moved by dragging its top strip, and resized from its edges on GNOME.
+
 ## [0.9.1] - 2026-12-17
 
 ### Added

@@ -2088,22 +2088,28 @@ impl JellyfinService {
         Ok(items)
     }
 
-    /// Normalized Next Up episodes, `limit` at most.
+    /// Home asks for all shows. Play on a series asks only for that show's
+    /// next episode, even when it is far down the account's Next Up list.
     pub async fn fetch_next_up(
         &self,
         server_url: &str,
         user_id: &str,
         token: &str,
         limit: usize,
+        series_id: Option<&str>,
     ) -> Result<Vec<MediaItem>> {
         let clean = normalize_server_url(server_url);
-        let url = format!(
+        let mut url = format!(
             "{}/Shows/NextUp?userId={}&Limit={}&Fields={}",
             clean,
             urlencoding::encode(user_id),
             limit,
             Self::RICH_FIELDS
         );
+        if let Some(series) = series_id {
+            url.push_str("&seriesId=");
+            url.push_str(&urlencoding::encode(series));
+        }
         let resp = self
             .client
             .get(&url)
@@ -3455,6 +3461,41 @@ mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn series_play_scopes_next_up_without_changing_home() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            for scoped in [true, false] {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = Vec::new();
+                while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    assert!(buf.len() < 8192 && sock.read_buf(&mut buf).await.unwrap() > 0);
+                }
+                let request = String::from_utf8(buf).unwrap();
+                let path = request.split_whitespace().nth(1).unwrap();
+                assert!(path.starts_with("/Shows/NextUp?userId=user&"));
+                assert!(request.contains("Token=\"test-token\""));
+                if scoped {
+                    assert!(path.contains("&Limit=1&"));
+                    assert!(path.ends_with("&seriesId=a%26b"));
+                } else {
+                    assert!(path.contains("&Limit=16&"));
+                    assert!(!path.contains("seriesId"));
+                }
+                let body = r#"{"Items":[{"Id":"ep","SeriesId":"a&b","Type":"Episode","Name":"Pilot"}]}"#;
+                let response = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                sock.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+        let jf = JellyfinService::new();
+        for (limit, series) in [(1, Some("a&b")), (16, None)] {
+            let episodes = jf.fetch_next_up(&url, "user", "test-token", limit, series).await.unwrap();
+            assert_eq!(episodes[0].series_id.as_deref(), Some("a&b"));
+        }
+        server.await.unwrap();
+    }
 
     async fn spawn_mock_info_server(name: &'static str, id: &'static str) -> (String, tokio::task::JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

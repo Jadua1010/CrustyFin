@@ -15,7 +15,7 @@ static CROP_CACHE: LazyLock<Mutex<HashMap<(usize, u32), Arc<RenderImage>>>> =
 struct SharedCoverCache(Entity<RetainAllImageCache>);
 impl Global for SharedCoverCache {}
 
-fn load_cached_uri(
+pub(crate) fn load_cached_uri(
     uri: &SharedUri,
     window: &mut Window,
     cx: &mut App,

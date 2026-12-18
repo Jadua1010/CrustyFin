@@ -1,5 +1,5 @@
 use gpui::{
-    Animation, AnimationExt, CursorStyle, Entity, IntoElement, IsZero, MouseButton, ObjectFit,
+    Animation, AnimationExt, CursorStyle, Entity, IntoElement, MouseButton, ObjectFit,
     SharedString, SharedUri, div, img, linear_color_stop, linear_gradient, prelude::*, px,
 };
 use crate::ui::widgets::ellipsis_text::ellipsis;
@@ -2720,22 +2720,14 @@ pub fn render_details_page(
                     )
                     .child(
                         {
-                            let mut sc = div()
+                            let sc = div()
                                 .id("det-cast-scroll")
                                 .w_full()
-                                .overflow_x_scroll()
-                                .track_scroll(&cast_track)
-                                .on_scroll_wheel(|ev, _, cx| {
-                                    if !ev.delta.pixel_delta(px(20.)).x.is_zero() || ev.modifiers.shift {
-                                        transitions::cancel_horizontal_scroll("det-cast-scroll");
-                                        cx.stop_propagation();
-                                    }
-                                })
+                                .map(|row| transitions::horizontal_strip(row, &cast_track, "det-cast-scroll"))
                                 .pb(px(6.))
                                 .flex()
                                 .flex_row()
                                 .gap(px(14.));
-                            sc.style().restrict_scroll_to_axis = Some(true);
                             sc.children(people.iter().take(20).map(|person| {
                                 let primary = person.image_url.clone().unwrap_or_default();
                                 let fallback = person.fallback_image_url.clone().unwrap_or_default();

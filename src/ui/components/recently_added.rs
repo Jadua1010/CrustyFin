@@ -1,4 +1,4 @@
-use gpui::{Entity, IntoElement, IsZero, ScrollHandle, SharedString, div, prelude::*, px};
+use gpui::{Entity, IntoElement, ScrollHandle, SharedString, div, prelude::*, px};
 
 use crate::backend::models::MediaItem;
 use crate::ui::app_state::CrustyFinState;
@@ -74,20 +74,7 @@ pub fn render_recently_added_feed(
             div()
                 .id(SharedString::from(format!("{}-scroll-row", id_prefix)))
                 .w_full()
-                .overflow_x_scroll()
-                .map(|mut d| {
-                    // Prevent vertical mouse wheel from scrolling horizontal slider; Shift+wheel or horizontal trackpad still scrolls X
-                    d.style().restrict_scroll_to_axis = Some(true);
-                    d
-                })
-                .on_scroll_wheel(move |ev, _, cx| {
-                    let delta = ev.delta.pixel_delta(px(20.));
-                    if !delta.x.is_zero() || ev.modifiers.shift {
-                        transitions::cancel_horizontal_scroll(scroll_anim_wheel.as_ref());
-                        cx.stop_propagation();
-                    }
-                })
-                .track_scroll(&sh_track)
+                .map(|row| transitions::horizontal_strip(row, &sh_track, scroll_anim_wheel))
                 .pt(px(metrics.s(8.)))
                 .pb(px(metrics.s(14.)))
                 .px(px(header_pad_x))

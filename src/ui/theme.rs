@@ -1246,7 +1246,9 @@ impl DisplayMetrics {
 
         let page_pad_x = (32.0 * scale).clamp(20.0, 56.0);
         let section_gap = (28.0 * scale).round();
-        let nav_height = (68.0 * scale).round();
+        // An app-drawn title bar sits on the top nav's background, so the nav grows by its height.
+        let nav_height =
+            (68.0 * scale).round() + crate::ui::widgets::window_frame::title_bar_height();
         let nav_pill_h = (34.0 * scale).round();
 
         // Hero banner fills most of the viewport while keeping the first slider peeking clearly

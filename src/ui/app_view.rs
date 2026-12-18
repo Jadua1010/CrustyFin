@@ -44,6 +44,7 @@ use crate::ui::theme::{
 };
 use crate::ui::transitions;
 use crate::ui::widgets::media_card::render_poster_card_scaled;
+use crate::ui::widgets::window_frame;
 use crate::ui::widgets::text_input::{self, TextInput, TextInputEvent};
 
 /// Base text sizes (before font scaling) of the session-long search inputs.
@@ -65,7 +66,10 @@ pub struct CrustyFinApp {
     state: Entity<CrustyFinState>,
     focus_handle: FocusHandle,
     main_image_cache: Entity<RetainAllImageCache>,
+    pub(super) artwork: super::artwork::ArtworkPrefetch,
     main_scroll: ScrollHandle,
+    /// Whether the desktop's title bar is currently taken away for playback.
+    native_title_bar_hidden: bool,
     cw_scroll: ScrollHandle,
     rec_all_scroll: ScrollHandle,
     rec_mov_scroll: ScrollHandle,
@@ -169,6 +173,7 @@ impl CrustyFinApp {
                 .update(cx, |i, cx| i.set_text_size(episode_px, cx));
             if cur_gen != this.last_content_generation {
                 this.last_content_generation = cur_gen;
+                this.artwork = Default::default();
                 this.youtube_search_input.update(cx, |i, cx| i.clear(cx));
                 this.music_search_input.update(cx, |i, cx| i.clear(cx));
                 this.details_episode_search_input.update(cx, |i, cx| i.clear(cx));
@@ -224,11 +229,15 @@ impl CrustyFinApp {
         });
 
         let main_image_cache = RetainAllImageCache::new(cx);
+        let sub_hover = cx.subscribe(&state, |this, _, event: &super::artwork::CardHover, cx| {
+            this.artwork.on_hover(event, cx);
+        });
 
         let mut app = Self {
             state,
             focus_handle: cx.focus_handle(),
             main_image_cache,
+            artwork: Default::default(),
             main_scroll: ScrollHandle::new(),
             cw_scroll: ScrollHandle::new(),
             rec_all_scroll: ScrollHandle::new(),
@@ -249,6 +258,7 @@ impl CrustyFinApp {
             last_details_season_key: (None, None),
             smooth_scroll_token: 0,
             appearance_observed: false,
+            native_title_bar_hidden: false,
             last_applied_is_light: None,
             music_seek_bounds: Rc::new(Cell::new(Bounds::default())),
             music_vol_bounds: Rc::new(Cell::new(Bounds::default())),
@@ -257,7 +267,7 @@ impl CrustyFinApp {
             music_seek_hovered: false,
             music_vol_hovered: false,
             music_poll_running: false,
-            _subs: vec![sub_state, sub_y, sub_mu, sub_ep],
+            _subs: vec![sub_state, sub_y, sub_mu, sub_ep, sub_hover],
         };
         app.sync_modal(cx);
         app
@@ -747,6 +757,7 @@ impl Focusable for CrustyFinApp {
 
 impl Render for CrustyFinApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        window_frame::sync_main_window(window);
         // Images that failed while the server was unreachable are cached as failures by GPUI; once
         // the server answers again, evict them from every image cache so they reload.
         let retry = crate::http::take_retryable_image_failures();
@@ -811,6 +822,8 @@ impl Render for CrustyFinApp {
             self.focus_handle.focus(window);
         }
 
+        self.artwork.warm(&self.state, &self.main_image_cache, window, cx);
+
         let nav_key = {
             let st = self.state.read(cx);
             (
@@ -831,6 +844,7 @@ impl Render for CrustyFinApp {
         };
         if nav_key != self.last_nav_key {
             self.last_nav_key = nav_key;
+            crate::ui::widgets::virtual_grid::reset();
             self.smooth_scroll_token = self.smooth_scroll_token.wrapping_add(1);
             self.main_scroll.set_offset(point(px(0.), px(0.)));
             self.cast_scroll.set_offset(point(px(0.), px(0.)));
@@ -912,6 +926,10 @@ impl Render for CrustyFinApp {
             vp.height.into(),
             &state.home_prefs,
         );
+        crate::ui::widgets::virtual_grid::begin_frame(
+            f32::from(self.main_scroll.offset().y),
+            f32::from(vp.height),
+        );
         let show_details = state.selected_media_for_details.is_some();
         let active_cat = state.active_view_category();
         let in_music_drill = active_cat == ViewCategory::Music && state.music_drill_title.is_some();
@@ -962,8 +980,37 @@ impl Render for CrustyFinApp {
             .map(|p| p.page_deep)
             .unwrap_or_else(colors::canvas);
 
+        // Desktops that leave the title bar to the app (GNOME on Wayland) get ours. Over the
+        // player it comes and goes with the player's controls.
+        let player_hud = inbuilt_player.as_ref().map(|p| p.read(cx).hud_visible());
+        let bar_surface = match player_hud {
+            None => Some(window_frame::BarSurface::Page),
+            Some(hud) => hud.then_some(window_frame::BarSurface::Video),
+        };
+        // Optionally the desktop's own title bar goes too while the controls are hidden (#3).
+        let hide_native_bar = state.media_prefs.hide_title_bar_during_playback
+            && player_hud == Some(false)
+            && !window.is_fullscreen()
+            && !window.is_maximized();
+        if self.native_title_bar_hidden != hide_native_bar {
+            self.native_title_bar_hidden = hide_native_bar;
+            crate::set_native_title_bar_hidden(window, hide_native_bar);
+        }
+        let frame_bar = bar_surface
+            .filter(|_| window_frame::title_bar_height() > 0.0)
+            .map(|surface| {
+                let st = self.state.clone();
+                window_frame::title_bar(
+                    window,
+                    surface,
+                    Rc::new(move |window, cx| close_main_window(&st, window, cx)),
+                )
+            });
+        let frame_edges = window_frame::resize_edges(window);
+
         image_cache(self.main_image_cache.clone())
             .size_full()
+            .relative()
             .child(
                 div()
                     .id("crustyfin-root")
@@ -1076,7 +1123,7 @@ impl Render for CrustyFinApp {
                             .size_full()
                             .overflow_y_scroll()
                             .track_scroll(&self.main_scroll)
-                            .on_scroll_wheel(cx.listener(|this, _, window, cx| {
+                            .on_scroll_wheel(cx.listener(|this, event: &gpui::ScrollWheelEvent, _, cx| {
                                 this.smooth_scroll_token = this.smooth_scroll_token.wrapping_add(1);
                                 let st_read = this.state.read(cx);
                                 if this.mounted_modal.is_some()
@@ -1087,20 +1134,25 @@ impl Render for CrustyFinApp {
                                     cx.stop_propagation();
                                     return;
                                 }
+                                if st_read.selected_media_for_details.is_some()
+                                    || event.delta.pixel_delta(px(20.)).y >= px(0.)
+                                {
+                                    return;
+                                }
                                 let off_y: f32 = this.main_scroll.offset().y.into();
                                 let max_y: f32 = this.main_scroll.max_offset().height.into();
-                                let vh: f32 = window.viewport_size().height.into();
-                                if -off_y + vh + 500.0 >= max_y {
+                                // GPUI already subtracts the viewport from max_offset.
+                                if max_y + off_y <= 500.0 {
                                     this.state.update(cx, |s, cx| {
                                         match s.active_view_category() {
                                             ViewCategory::Movies => {
-                                                if s.movies_visible_limit < s.movies_catalog.len() {
+                                                if s.movies_visible_limit < s.active_movies_items().len() {
                                                     s.movies_visible_limit += 80;
                                                     cx.notify();
                                                 }
                                             }
                                             ViewCategory::TvShows
-                                                if s.shows_visible_limit < s.shows_catalog.len() => {
+                                                if s.shows_visible_limit < s.active_shows_items().len() => {
                                                     s.shows_visible_limit += 80;
                                                     cx.notify();
                                                 }
@@ -1586,7 +1638,22 @@ impl Render for CrustyFinApp {
                 )
             }),
             )
+            .children(frame_bar)
+            .children(frame_edges)
     }
+}
+
+/// Saves the position of whatever is playing and stops it, before the main window goes away.
+pub fn finish_playback_before_close(state: &Entity<CrustyFinState>, cx: &mut gpui::App) {
+    let player_view = state.read(cx).active_inbuilt_player.clone();
+    let stopped_inbuilt = player_view.and_then(|pv| pv.update(cx, |v, cx| v.close_from_state(cx)));
+    state.update(cx, |s, _| s.flush_active_playback_on_app_close(stopped_inbuilt));
+}
+
+/// What the app-drawn close button does: the same as the desktop's close button.
+pub fn close_main_window(state: &Entity<CrustyFinState>, window: &mut Window, cx: &mut gpui::App) {
+    finish_playback_before_close(state, cx);
+    window.remove_window();
 }
 
 fn resolve_backdrop_ambient(

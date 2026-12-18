@@ -24,3 +24,9 @@ Thumbs.db
 audit*.html
 preview.html
 top_crop.png
+
+# Marketing and launch-video work (kept local)
+/assets/Marketing/
+/brag-output*/
+/features.html
+/issues.html

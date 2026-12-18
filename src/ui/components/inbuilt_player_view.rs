@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use gpui::{
     Animation, AnimationExt, AnyWindowHandle, App, Bounds, ClipboardItem, ContentMask, Context,
     Corners, CursorStyle, Element, ElementId, Entity, FocusHandle, Focusable, GlobalElementId, Hitbox,
-    InspectorElementId, IntoElement, IsZero, KeyDownEvent, LayoutId, MouseButton, ObjectFit, Pixels, Render,
+    InspectorElementId, IntoElement, KeyDownEvent, LayoutId, MouseButton, ObjectFit, Pixels, Render,
     RenderImage, ScrollHandle, SharedString, SharedUri, Style, Window, WindowBounds,
     WindowControlArea, WindowKind, WindowOptions, div, img, linear_color_stop, linear_gradient,
     point, prelude::*, px, size,
@@ -241,6 +241,9 @@ pub struct InbuiltPlayerView {
     transferred_to_pip: bool,
     is_closed: bool,
     session_token: u64,
+    /// The `sub-pos` last sent, and to which player: subtitles move above the controls while
+    /// they show.
+    sub_pos_sent: Option<(usize, i64)>,
 }
 
 impl InbuiltPlayerView {
@@ -294,6 +297,7 @@ impl InbuiltPlayerView {
             up_next_dismissed: false,
             prefetching_seasons: HashSet::new(),
             last_activity: Instant::now(),
+            sub_pos_sent: None,
             paused_since: initial_paused,
             pre_dblclick_paused: None,
             transferred_to_pip: false,
@@ -301,21 +305,11 @@ impl InbuiltPlayerView {
             session_token: 1,
         };
 
-        view.start_poll_loop(cx);
-        // Defer episode fetching past open() so we never re-entrantly read app_state
-        // while CrustyFinState::activate_inbuilt_session holds an exclusive lease.
-        cx.spawn(async move |this, cx| {
-            let _ = this.update(cx, |this, cx| {
-                this.fetch_series_episodes_if_needed(cx);
-                this.fetch_media_segments(cx);
-                this.fetch_trickplay(cx);
-            });
-        })
-        .detach();
+        view.start_poll_loop(true, cx);
         view
     }
 
-    fn start_poll_loop(&mut self, cx: &mut Context<Self>) {
+    fn start_poll_loop(&mut self, load_drawer: bool, cx: &mut Context<Self>) {
         self.session_token = self.session_token.wrapping_add(1);
         let token = self.session_token;
         let initial_pos = self
@@ -327,6 +321,7 @@ impl InbuiltPlayerView {
         cx.spawn(async move |this, cx| {
             let mut ticks: u64 = 0;
             let mut throttle = LiveReportThrottle::new(initial_pos);
+            let mut metadata_requested = false;
             loop {
                 cx.background_executor().timer(Duration::from_millis(50)).await;
                 ticks += 1;
@@ -343,6 +338,17 @@ impl InbuiltPlayerView {
 
                     let new_seq = sess.player.frame_seq();
                     let snap = sess.player.snapshot();
+
+                    // Give the stream first access to the server. This also works when
+                    // returning from PiP with an already-loaded session.
+                    if snap.file_loaded && !metadata_requested {
+                        metadata_requested = true;
+                        if load_drawer {
+                            this.fetch_series_episodes_if_needed(cx);
+                        }
+                        this.fetch_media_segments(cx);
+                        this.fetch_trickplay(cx);
+                    }
 
                     if snap.paused {
                         if this.paused_since.is_none() {
@@ -601,9 +607,8 @@ impl InbuiltPlayerView {
                 self.paused_since = None;
                 self.episodes_drawer_open = false;
                 self.season_dropdown_open = false;
-                self.start_poll_loop(cx);
-                self.fetch_media_segments(cx);
-                self.fetch_trickplay(cx);
+                self.reset_media_segments();
+                self.start_poll_loop(false, cx);
                 cx.notify();
             }
             Err(e) => {
@@ -624,7 +629,7 @@ impl InbuiltPlayerView {
 
     /// Load the playing item's skippable segments. Each new item starts with none, so a slow or
     /// failed request never leaves the previous episode's intro behind.
-    fn fetch_media_segments(&mut self, cx: &mut Context<Self>) {
+    fn reset_media_segments(&mut self) {
         self.segments.clear();
         self.skip_prompt = None;
         self.skip_suppressed = None;
@@ -635,6 +640,9 @@ impl InbuiltPlayerView {
         self.show_skip_question_asked = false;
         self.skip_confirm = None;
         self.up_next_dismissed = false;
+    }
+
+    fn fetch_media_segments(&mut self, cx: &mut Context<Self>) {
         let Some(item) = self.session.as_ref().map(|s| s.item.clone()) else {
             return;
         };
@@ -1139,6 +1147,36 @@ impl InbuiltPlayerView {
         cx.notify();
     }
 
+    /// Keeps subtitles clear of the seek bar and transport row while they show (issue #1).
+    fn sync_subtitle_position(&mut self, hud_visible: bool, viewport_h: f32) {
+        let Some(sess) = self.session.as_ref() else { return };
+        let seek = self.seek_bar_bounds.get();
+        let pos = if hud_visible && seek.size.height > px(0.) {
+            subtitle_pos_above(viewport_h, f32::from(seek.origin.y))
+        } else {
+            100
+        };
+        let sent = (Arc::as_ptr(&sess.player) as usize, pos);
+        if self.sub_pos_sent != Some(sent) {
+            self.sub_pos_sent = Some(sent);
+            sess.player.set_subtitle_position(pos);
+        }
+    }
+
+    fn has_popover_open(&self) -> bool {
+        self.subtitles_menu_open || self.audio_menu_open || self.info_panel_open || self.episodes_drawer_open
+    }
+
+    /// Whether the controls are showing: while paused or in use, and for a while after the
+    /// pointer last moved. The app-drawn title bar, where there is one, follows them.
+    pub fn hud_visible(&self) -> bool {
+        self.snapshot.paused
+            || self.has_popover_open()
+            || self.dragging_seek
+            || self.dragging_volume
+            || self.last_activity.elapsed() < Duration::from_millis(IDLE_HUD_TIMEOUT_MS)
+    }
+
     pub fn focus(&self, window: &mut Window) {
         self.focus_handle.focus(window);
     }
@@ -1150,6 +1188,8 @@ impl InbuiltPlayerView {
         let Some(sess) = self.session.take() else {
             return;
         };
+        // The small window has no room to lift subtitles over its controls.
+        sess.player.set_subtitle_position(100);
         if window.is_fullscreen() {
             window.toggle_fullscreen();
         }
@@ -1512,15 +1552,9 @@ impl Render for InbuiltPlayerView {
         if !snap.paused && snap.file_loaded && !snap.eof_reached && snap.error.is_none() {
             window.request_animation_frame();
         }
-        let has_popover_open = self.subtitles_menu_open
-            || self.audio_menu_open
-            || self.info_panel_open
-            || self.episodes_drawer_open;
-        let hud_visible = snap.paused
-            || has_popover_open
-            || self.dragging_seek
-            || self.dragging_volume
-            || self.last_activity.elapsed() < Duration::from_millis(IDLE_HUD_TIMEOUT_MS);
+        let has_popover_open = self.has_popover_open();
+        let hud_visible = self.hud_visible();
+        self.sync_subtitle_position(hud_visible, f32::from(window.viewport_size().height));
 
         let show_pause_showcase = snap.paused
             && self
@@ -1872,7 +1906,7 @@ impl Render for InbuiltPlayerView {
                     div()
                         .id("inbuilt-top-hud")
                         .absolute()
-                        .top_0()
+                        .top(px(crate::ui::widgets::window_frame::title_bar_height()))
                         .left_0()
                         .right_0()
                         .px(px(hud_pad_x))
@@ -3633,18 +3667,8 @@ impl InbuiltPlayerView {
                             .id("ip-ep-cards-track")
                             .flex_1()
                             .min_w_0()
-                            .overflow_x_scroll()
-                            .map(|mut d| {
-                                d.style().restrict_scroll_to_axis = Some(true);
-                                d
-                            })
-                            .track_scroll(&self.episodes_scroll)
-                            .on_scroll_wheel(|ev, _, cx| {
-                                let delta = ev.delta.pixel_delta(px(20.));
-                                if !delta.x.is_zero() || ev.modifiers.shift {
-                                    transitions::cancel_horizontal_scroll("ip-ep-scroll");
-                                    cx.stop_propagation();
-                                }
+                            .map(|row| {
+                                transitions::horizontal_strip(row, &self.episodes_scroll, "ip-ep-scroll")
                             })
                             .flex()
                             .flex_row()
@@ -4671,7 +4695,8 @@ impl Render for InbuiltPipView {
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .child(pip_mini_button(
                                 "pip-expand-btn",
-                                IconName::Maximize2,
+                                // Not the fullscreen icon: this returns to the main player.
+                                IconName::PipExit,
                                 13.0,
                                 cx.listener(|this, _, window, cx| {
                                     this.expand_to_full(window, cx);
@@ -4685,6 +4710,7 @@ impl Render for InbuiltPipView {
                             .flex_1()
                             .h_full()
                             .window_control_area(WindowControlArea::Drag)
+                            .map(crate::ui::widgets::window_frame::drag_moves_window)
                             .flex()
                             .items_center()
                             .justify_center()
@@ -4892,6 +4918,8 @@ impl Render for InbuiltPipView {
                         ),
                 )
             })
+            // GNOME on Wayland leaves resizing the window to the app.
+            .children(crate::ui::widgets::window_frame::resize_edges(window))
     }
 }
 
@@ -5087,7 +5115,7 @@ fn configure_pip_window_topmost(window: &mut Window, main_hwnd_raw: Option<isize
 #[cfg(target_os = "macos")]
 #[allow(unexpected_cfgs)]
 fn configure_pip_window_topmost(window: &mut Window, _main_hwnd_raw: Option<isize>) {
-    use cocoa::appkit::{NSScreen, NSWindow};
+    use cocoa::appkit::{NSScreen, NSWindow, NSWindowCollectionBehavior};
     use cocoa::base::{id, nil};
     use cocoa::foundation::NSPoint;
     use objc::{msg_send, sel, sel_impl};
@@ -5107,6 +5135,13 @@ fn configure_pip_window_topmost(window: &mut Window, _main_hwnd_raw: Option<isiz
         }
         // NSFloatingWindowLevel = 3 so PiP floats above standard windows.
         NSWindow::setLevel_(ns_window, 3);
+        // Follow the user to every desktop (Space), and stay up beside a fullscreen window,
+        // as the system's own picture-in-picture does (issue #6).
+        NSWindow::setCollectionBehavior_(
+            ns_window,
+            NSWindowCollectionBehavior::NSWindowCollectionBehaviorCanJoinAllSpaces
+                | NSWindowCollectionBehavior::NSWindowCollectionBehaviorFullScreenAuxiliary,
+        );
         let screen: id = NSWindow::screen(ns_window);
         if screen != nil {
             let vis = NSScreen::visibleFrame(screen);
@@ -5343,6 +5378,23 @@ pub fn format_top_header_titles(item: &MediaItem, fallback_title: &str) -> (Stri
         };
         (item.title.clone(), sub)
     }
+}
+
+/// mpv `sub-pos` that puts the bottom line of subtitles just above `controls_top`, the top of
+/// the seek bar. mpv draws text subtitles a 22/720-of-the-height margin above the bottom and
+/// moves them up by `100 - sub-pos` percent of the height.
+pub fn subtitle_pos_above(viewport_h: f32, controls_top: f32) -> i64 {
+    if viewport_h <= 0.0 || controls_top <= 0.0 || controls_top >= viewport_h {
+        return 100;
+    }
+    const GAP: f32 = 12.0;
+    let margin = viewport_h * 22.0 / 720.0;
+    let lift = viewport_h - margin - (controls_top - GAP);
+    if lift <= 0.0 {
+        return 100;
+    }
+    // Round the lift up so the subtitle never ends up behind the bar.
+    (100.0 - (lift / viewport_h * 100.0).ceil()).clamp(50.0, 100.0) as i64
 }
 
 pub fn compute_seek_fractions(
@@ -5753,8 +5805,33 @@ impl Element for BoundsTracker {
 
 #[cfg(test)]
 mod tests {
-    use super::{compute_seek_fractions, fit_image_contain_bounds};
+    use super::{compute_seek_fractions, fit_image_contain_bounds, subtitle_pos_above};
     use gpui::{Bounds, point, px, size};
+
+    /// Where the bottom of a subtitle lands for a given `sub-pos`, by mpv's placement rule.
+    fn subtitle_bottom(viewport_h: f32, sub_pos: i64) -> f32 {
+        viewport_h - viewport_h * 22.0 / 720.0 - viewport_h * (100 - sub_pos) as f32 / 100.0
+    }
+
+    #[test]
+    fn subtitles_clear_the_seek_bar_while_the_controls_show() {
+        for (h, seek_top) in [(900.0, 800.0), (1080.0, 960.0), (2160.0, 1990.0), (600.0, 520.0)] {
+            let pos = subtitle_pos_above(h, seek_top);
+            let bottom = subtitle_bottom(h, pos);
+            assert!(bottom <= seek_top - 12.0, "h={h}: sub bottom {bottom} vs bar {seek_top}");
+            // Lifted no more than about one percent of the height past what's needed.
+            assert!(bottom >= seek_top - 12.0 - h * 0.011, "h={h}: lifted too far ({bottom})");
+        }
+    }
+
+    #[test]
+    fn subtitles_stay_put_without_a_measured_seek_bar() {
+        assert_eq!(subtitle_pos_above(900.0, 0.0), 100);
+        assert_eq!(subtitle_pos_above(0.0, 500.0), 100);
+        assert_eq!(subtitle_pos_above(900.0, 900.0), 100);
+        // Controls far below the subtitle line need no lift.
+        assert_eq!(subtitle_pos_above(900.0, 899.0), 100);
+    }
 
     #[test]
     fn fit_image_contain_preserves_aspect_without_stretching() {

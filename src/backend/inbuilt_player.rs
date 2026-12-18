@@ -516,10 +516,11 @@ unsafe extern "C" fn on_mpv_render_update(ctx: *mut c_void) {
     sig.signal();
 }
 
-struct MpvHandleCell(Mutex<Option<SendMpvHandle>>);
+// The handle and the library providing its wakeup function become available
+// together. Commands sent before initialization stay queued on the channel.
+struct MpvHandleCell(Mutex<Option<(SendMpvHandle, Arc<LibMpvApi>)>>);
 
 pub struct InbuiltMpvPlayer {
-    api: Arc<LibMpvApi>,
     snapshot: Arc<Mutex<PlayerSnapshot>>,
     latest_frame: Arc<Mutex<Option<RawVideoFrame>>>,
     frame_seq: Arc<AtomicU64>,
@@ -605,8 +606,19 @@ pub fn sw_stride_for_width(w: u32) -> usize {
 
 impl InbuiltMpvPlayer {
     pub fn start(req: InbuiltPlaybackRequest) -> Result<Self> {
-        let api = load_installed_libmpv()?;
+        Self::start_with_loader(req, load_installed_libmpv)
+    }
 
+    fn start_with_loader(
+        req: InbuiltPlaybackRequest,
+        load: impl FnOnce() -> Result<Arc<LibMpvApi>> + Send + 'static,
+    ) -> Result<Self> {
+        let url = url::Url::parse(&req.stream_url).ok();
+        if req.stream_url.contains('\0')
+            || !url.is_some_and(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some())
+        {
+            bail!("Refusing invalid playback stream URL");
+        }
         let snapshot = Arc::new(Mutex::new(PlayerSnapshot {
             item_id: req.item_id.clone(),
             title: req.title.clone(),
@@ -638,9 +650,6 @@ impl InbuiltMpvPlayer {
         let mpv_cell = Arc::new(MpvHandleCell(Mutex::new(None)));
 
         let (cmd_tx, cmd_rx) = mpsc::channel::<PlayerCmd>();
-        let (init_tx, init_rx) = mpsc::channel::<Result<()>>();
-
-        let api_t = api.clone();
         let snap_t = snapshot.clone();
         let frame_t = latest_frame.clone();
         let seq_t = frame_seq.clone();
@@ -654,29 +663,29 @@ impl InbuiltMpvPlayer {
         let ctrl_thread = thread::Builder::new()
             .name("crustyfin-inbuilt-mpv".into())
             .spawn(move || {
-                run_mpv_session(
-                    req, api_t, snap_t, frame_t, seq_t, tw_t, th_t, st_t, stop_t, sig_t, cell_t,
-                    cmd_rx, init_tx,
-                );
+                // Never wait for dynamic linking, GPU setup or loadfile on the
+                // UI thread. The player already displays buffering and errors
+                // from this snapshot, and reports Start only after FILE_LOADED.
+                let result = load().and_then(|api| {
+                    if stop_t.load(Ordering::Acquire) {
+                        return Ok(());
+                    }
+                    run_mpv_session(
+                        req, api, snap_t.clone(), frame_t, seq_t, tw_t, th_t, st_t,
+                        stop_t.clone(), sig_t, cell_t, cmd_rx,
+                    )
+                });
+                if let Err(err) = result {
+                    if let Ok(mut snap) = snap_t.lock() {
+                        snap.buffering = false;
+                        snap.error = Some(super::jellyfin::user_facing_error(&err));
+                    }
+                    stop_t.store(true, Ordering::Release);
+                }
             })
             .context("Failed spawning inbuilt MPV control thread")?;
 
-        match init_rx.recv() {
-            Ok(Ok(())) => {}
-            Ok(Err(e)) => {
-                stop_flag.store(true, Ordering::SeqCst);
-                let _ = ctrl_thread.join();
-                return Err(e);
-            }
-            Err(_) => {
-                stop_flag.store(true, Ordering::SeqCst);
-                let _ = ctrl_thread.join();
-                bail!("Inbuilt MPV thread exited before initialization");
-            }
-        }
-
         Ok(Self {
-            api,
             snapshot,
             latest_frame,
             frame_seq,
@@ -692,7 +701,9 @@ impl InbuiltMpvPlayer {
     }
 
     pub fn client_api_version_str(&self) -> String {
-        let v = unsafe { (self.api.client_api_version)() };
+        let guard = self.mpv_cell.0.lock().unwrap_or_else(|e| e.into_inner());
+        let Some((_, api)) = guard.as_ref() else { return "unavailable".into() };
+        let v = unsafe { (api.client_api_version)() };
         format!("{}.{}", v >> 16, v & 0xffff)
     }
 
@@ -746,8 +757,8 @@ impl InbuiltMpvPlayer {
     fn send_cmd(&self, cmd: PlayerCmd) {
         let _ = self.cmd_tx.send(cmd);
         if let Ok(guard) = self.mpv_cell.0.lock()
-            && let Some(handle) = guard.as_ref() {
-                unsafe { (self.api.wakeup)(handle.0) };
+            && let Some((handle, api)) = guard.as_ref() {
+                unsafe { (api.wakeup)(handle.0) };
             }
     }
 
@@ -803,6 +814,12 @@ impl InbuiltMpvPlayer {
 
     pub fn set_subtitle_track(&self, sid: &str) {
         self.send_cmd(PlayerCmd::SetPropertyStr("sid", sid.to_string()));
+    }
+
+    /// Raises subtitles: mpv's `sub-pos`, where 100 is the normal spot at the bottom and lower
+    /// values lift them by that share of the screen height.
+    pub fn set_subtitle_position(&self, sub_pos: i64) {
+        self.send_cmd(PlayerCmd::SetPropertyDouble("sub-pos", sub_pos.clamp(0, 100) as f64));
     }
 
     pub fn apply_subtitle_style(&self, style: SubtitleStyleSettings) {
@@ -1081,12 +1098,10 @@ fn run_mpv_session(
     render_signal: Arc<RenderSignal>,
     mpv_cell: Arc<MpvHandleCell>,
     cmd_rx: mpsc::Receiver<PlayerCmd>,
-    init_tx: Sender<Result<()>>,
-) {
+) -> Result<()> {
     let mpv = unsafe { (api.create)() };
     if mpv.is_null() {
-        let _ = init_tx.send(Err(anyhow::anyhow!("mpv_create returned null")));
-        return;
+        bail!("mpv_create returned null");
     }
 
     let setup_res = (|| -> Result<(*mut MpvRenderContext, RenderBackend)> {
@@ -1288,13 +1303,12 @@ fn run_mpv_session(
         Ok(pair) => pair,
         Err(e) => {
             unsafe { (api.terminate_destroy)(mpv) };
-            let _ = init_tx.send(Err(e));
-            return;
+            return Err(e);
         }
     };
 
     if let Ok(mut guard) = mpv_cell.0.lock() {
-        *guard = Some(SendMpvHandle(mpv));
+        *guard = Some((SendMpvHandle(mpv), api.clone()));
     }
 
     // Store callback pointer using Arc::into_raw when a video render context exists.
@@ -1322,16 +1336,10 @@ fn run_mpv_session(
         }
     };
 
-    // Validate stream URL scheme cleanly before passing to libmpv FFI
-    let valid_url = url::Url::parse(req.stream_url.trim())
-        .ok()
-        .filter(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some());
-    if valid_url.is_none() {
+    // The user may have closed the player while the renderer was starting.
+    if stop_flag.load(Ordering::Acquire) {
         cleanup_early(&api);
-        let _ = init_tx.send(Err(anyhow::anyhow!(
-            "Refusing invalid playback stream URL"
-        )));
-        return;
+        return Ok(());
     }
 
     // Load media URL
@@ -1341,19 +1349,12 @@ fn run_mpv_session(
             let rc = unsafe { (api.command)(mpv, args.as_ptr()) };
             if rc < 0 {
                 cleanup_early(&api);
-                let _ = init_tx.send(Err(anyhow::anyhow!(
-                    "Failed loading media stream: {}",
-                    api.err_msg(rc)
-                )));
-                return;
+                bail!("Failed loading media stream: {}", api.err_msg(rc));
             }
         }
         _ => {
             cleanup_early(&api);
-            let _ = init_tx.send(Err(anyhow::anyhow!(
-                "Stream URL contains invalid NUL byte"
-            )));
-            return;
+            bail!("Stream URL contains invalid NUL byte");
         }
     }
 
@@ -1489,8 +1490,6 @@ fn run_mpv_session(
     } else {
         None
     };
-
-    let _ = init_tx.send(Ok(()));
 
     // Control + event loop on mpv core handle
     let mut stats_poll_counter: u32 = 0;
@@ -1845,6 +1844,7 @@ fn run_mpv_session(
             drop(Arc::from_raw(cb as *const RenderSignal));
         }
     }
+    Ok(())
 }
 
 /// Loads the server's separate subtitle files as extra tracks. They are fetched like the video,
@@ -2001,6 +2001,57 @@ fn refresh_stream_stats(
 mod tests {
     use super::*;
 
+    fn video_request(url: &str) -> InbuiltPlaybackRequest {
+        InbuiltPlaybackRequest {
+            item_id: "test".into(),
+            stream_url: url.into(),
+            title: "Test".into(),
+            start_seconds: None,
+            hwdec: "no".into(),
+            cache_size: "16".into(),
+            audio_passthrough: false,
+            token: Some("test-token".into()),
+            audio_id: None,
+            subtitle_id: None,
+            audio_lang: None,
+            subtitle_lang: None,
+            subtitle_style: Default::default(),
+            external_subtitles: vec![],
+            audio_only: false,
+            initial_volume: None,
+            initial_muted: true,
+        }
+    }
+
+    #[test]
+    fn slow_engine_start_returns_a_buffering_player_and_surfaces_failure() {
+        let (release, waiting) = mpsc::channel();
+        let player = InbuiltMpvPlayer::start_with_loader(
+            video_request("https://example.invalid/video"),
+            move || {
+                waiting.recv_timeout(Duration::from_secs(3)).unwrap();
+                bail!("test engine failed")
+            },
+        ).unwrap();
+        let snap = player.snapshot();
+        assert!(snap.buffering && !snap.file_loaded && snap.error.is_none());
+        player.set_paused(true);
+        release.send(()).unwrap();
+        player.shutdown();
+        let snap = player.snapshot();
+        assert_eq!(snap.error.as_deref(), Some("test engine failed"));
+        assert!(!snap.buffering && !snap.file_loaded);
+    }
+
+    #[test]
+    fn invalid_stream_never_loads_the_engine() {
+        for url in ["file:///tmp/film", "https://example.invalid/\0bad", ""] {
+            assert!(InbuiltMpvPlayer::start_with_loader(video_request(url), || {
+                panic!("must reject before dispatch")
+            }).is_err());
+        }
+    }
+
     #[test]
     fn loader_errors_keep_only_the_reason_on_one_line() {
         let mac = "dlopen(/Applications/IINA.app/Contents/Frameworks/libmpv.2.dylib, 0x0005): Library not loaded: @rpath/libass.9.dylib\n  Referenced from: <5A1B> /Applications/IINA.app/Contents/Frameworks/libmpv.2.dylib\n  Reason: tried: '/usr/lib/swift/libass.9.dylib' (no such file)";
@@ -2076,7 +2127,7 @@ mod tests {
     }
 
     /// Ten 64x36 frames of uncompressed video.
-    fn write_test_y4m(path: &Path) {
+    fn test_y4m() -> Vec<u8> {
         let (w, h) = (64usize, 36usize);
         let mut y4m = b"YUV4MPEG2 W64 H36 F25:1 Ip A1:1 C420jpeg\n".to_vec();
         for frame in 0..10u8 {
@@ -2084,7 +2135,48 @@ mod tests {
             y4m.extend(std::iter::repeat_n(40 + frame * 16, w * h));
             y4m.extend(std::iter::repeat_n(128u8, w * h / 2));
         }
-        std::fs::write(path, y4m).unwrap();
+        y4m
+    }
+
+    /// Exercise the real player thread, authenticated stream and first frame.
+    /// The local server uses generated frames and no Jellyfin account.
+    #[tokio::test]
+    async fn video_starts_from_an_authenticated_http_stream() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let Some(lib) = std::env::var_os("CRUSTYFIN_TEST_LIBMPV") else { return };
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/video.y4m", server.local_addr().unwrap());
+        let start = std::time::Instant::now();
+        let player = InbuiltMpvPlayer::start_with_loader(video_request(&url), move || {
+            LibMpvApi::load(Path::new(&lib))
+        }).unwrap();
+        let returned = start.elapsed();
+        let timeout = Duration::from_secs(12);
+        tokio::time::timeout(timeout, async {
+            let (mut stream, _) = server.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                assert!(request.len() < 8192 && stream.read_buf(&mut request).await.unwrap() > 0);
+            }
+            let request = String::from_utf8(request).unwrap();
+            assert!(request.starts_with("GET /video.y4m HTTP/"));
+            assert!(request.contains("Token=\"test-token\""));
+            let data = test_y4m();
+            let header = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", data.len());
+            stream.write_all(header.as_bytes()).await.unwrap();
+            stream.write_all(&data).await.unwrap();
+            drop(stream);
+            loop {
+                let snap = player.snapshot();
+                assert!(snap.error.is_none(), "{:?}", snap.error);
+                if snap.file_loaded && player.frame_seq() > 0 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }).await.unwrap_or_else(|_| panic!("No first frame: {:?}", player.snapshot().error));
+        eprintln!("Returned in {returned:?}, first local frame in {:?}", start.elapsed());
+        player.shutdown();
     }
 
     fn load_file(api: &LibMpvApi, mpv: *mut MpvHandle, file: &Path) {
@@ -2125,7 +2217,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let (wav, y4m) = (dir.join("tone.wav"), dir.join("frames.y4m"));
         write_test_wav(&wav);
-        write_test_y4m(&y4m);
+        std::fs::write(&y4m, test_y4m()).unwrap();
 
         unsafe {
             let mpv = (api.create)();
