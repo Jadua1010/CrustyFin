@@ -351,11 +351,39 @@ jobs:
           EOF
           tar -czf dist/CrustyFin-linux-x86_64.tar.gz -C dist/linux_pkg .
 
+      # The same app as one file to download and run. Like the tarball it uses the system's
+      # libmpv, which the player loads at run time. Both tools are pinned by checksum.
+      - name: Build AppImage
+        env:
+          APPIMAGETOOL_URL: https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
+          APPIMAGETOOL_SHA256: ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
+          RUNTIME_URL: https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64
+          RUNTIME_SHA256: 2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d
+        run: |
+          sudo apt-get install -y file
+          mkdir -p dist/appimage_tools dist/AppDir/usr/bin
+          curl -fsSL -o dist/appimage_tools/appimagetool "$APPIMAGETOOL_URL"
+          curl -fsSL -o dist/appimage_tools/runtime "$RUNTIME_URL"
+          echo "$APPIMAGETOOL_SHA256  dist/appimage_tools/appimagetool" | sha256sum -c -
+          echo "$RUNTIME_SHA256  dist/appimage_tools/runtime" | sha256sum -c -
+          chmod +x dist/appimage_tools/appimagetool
+          install -m755 target/x86_64-unknown-linux-gnu/release/crustyfin dist/AppDir/usr/bin/crustyfin
+          install -m755 packaging/linux/AppRun dist/AppDir/AppRun
+          install -m644 packaging/macos/icon.png dist/AppDir/crustyfin.png
+          install -m644 packaging/linux/com.crustyfin.desktop.desktop dist/AppDir/com.crustyfin.desktop.desktop
+          ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 dist/appimage_tools/appimagetool --no-appstream \
+            --runtime-file dist/appimage_tools/runtime dist/AppDir dist/CrustyFin-x86_64.AppImage
+          # The image must open and hold the binary just built.
+          (cd dist && ./CrustyFin-x86_64.AppImage --appimage-extract usr/bin/crustyfin >/dev/null)
+          cmp dist/squashfs-root/usr/bin/crustyfin target/x86_64-unknown-linux-gnu/release/crustyfin
+          rm -rf dist/squashfs-root
+
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: CrustyFin-linux-x86_64
           path: |
             dist/CrustyFin-linux-x86_64.tar.gz
+            dist/CrustyFin-x86_64.AppImage
 
   publish-release:
     name: Publish GitHub Release
@@ -408,7 +436,7 @@ jobs:
                   "- **Windows (x86_64)**: `CrustyFin-windows-x86_64.zip` *(includes MPV and libmpv)* or standalone `CrustyFin.exe` *(install the inbuilt engine from Settings -> MPV Engine & Hardware)*",
                   "- **macOS (Apple Silicon M-series)**: `CrustyFin-macos-arm64.dmg` or `CrustyFin-macos-arm64.app.zip` *(includes MPV and libmpv)*",
                   "- **macOS (Intel)**: `CrustyFin-macos-x64.dmg` or `CrustyFin-macos-x64.app.zip` *(includes MPV and libmpv)*",
-                  "- **Linux (x86_64)**: `CrustyFin-linux-x86_64.tar.gz` *(requires system `mpv` / `libmpv2`)*",
+                  "- **Linux (x86_64)**: `CrustyFin-x86_64.AppImage` or `CrustyFin-linux-x86_64.tar.gz` *(both require system `mpv` / `libmpv2` and glibc 2.39+)*",
                   "",
                   "### Notes",
                   "- The macOS `.app` bundle uses ad-hoc signing; on first launch use Right-Click -> Open (or run `xattr -cr /Applications/CrustyFin.app`).",
@@ -431,4 +459,5 @@ jobs:
             release-assets/CrustyFin-macos-x64.dmg
             release-assets/CrustyFin-macos-x64.app.zip
             release-assets/CrustyFin-linux-x86_64.tar.gz
+            release-assets/CrustyFin-x86_64.AppImage
             release-assets/SHA256SUMS.txt

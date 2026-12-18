@@ -325,6 +325,30 @@ pub enum AppUpdateApplyResult {
     Revealed(PathBuf),
 }
 
+#[cfg(any(
+    test,
+    all(not(any(target_os = "windows", target_os = "macos")), target_arch = "x86_64")
+))]
+fn select_linux_x86_64_asset<'a>(
+    assets: &'a [GhReleaseAsset],
+    appimage_env: Option<&std::ffi::OsStr>,
+) -> Option<&'a GhReleaseAsset> {
+    // Running from an AppImage (its runtime sets a non-empty $APPIMAGE): offer the AppImage again.
+    let from_appimage = appimage_env.is_some_and(|v| !v.is_empty());
+    let appimage = from_appimage
+        .then(|| {
+            assets
+                .iter()
+                .find(|a| a.name.eq_ignore_ascii_case("CrustyFin-x86_64.AppImage"))
+        })
+        .flatten();
+    appimage.or_else(|| {
+        assets
+            .iter()
+            .find(|a| a.name.eq_ignore_ascii_case("CrustyFin-linux-x86_64.tar.gz"))
+    })
+}
+
 fn select_platform_app_asset(assets: &[GhReleaseAsset]) -> Option<&GhReleaseAsset> {
     #[cfg(target_os = "windows")]
     {
@@ -361,9 +385,8 @@ fn select_platform_app_asset(assets: &[GhReleaseAsset]) -> Option<&GhReleaseAsse
     }
     #[cfg(all(not(any(target_os = "windows", target_os = "macos")), target_arch = "x86_64"))]
     {
-        assets
-            .iter()
-            .find(|a| a.name.eq_ignore_ascii_case("CrustyFin-linux-x86_64.tar.gz"))
+        let appimage = std::env::var_os("APPIMAGE");
+        select_linux_x86_64_asset(assets, appimage.as_deref())
     }
     #[cfg(all(not(any(target_os = "windows", target_os = "macos")), target_arch = "aarch64"))]
     {
@@ -557,6 +580,11 @@ pub async fn download_and_install_app_update(info: &AppUpdateInfo) -> Result<App
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
+        // A new AppImage is ready to run from the folder shown.
+        if asset_name.ends_with(".AppImage") {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&archive_path, std::fs::Permissions::from_mode(0o755));
+        }
         let _ = open_directory(&updates_dir);
         Ok(AppUpdateApplyResult::Revealed(archive_path))
     }
@@ -873,6 +901,11 @@ mod tests {
                 browser_download_url: "https://example.com/linux.tar.gz".into(),
                 size: Some(32_000_000),
             },
+            GhReleaseAsset {
+                name: "CrustyFin-x86_64.AppImage".into(),
+                browser_download_url: "https://example.com/linux.AppImage".into(),
+                size: Some(33_000_000),
+            },
         ];
         let picked = select_platform_app_asset(&assets);
         #[cfg(any(
@@ -886,6 +919,45 @@ mod tests {
             not(any(target_arch = "x86_64", target_arch = "aarch64"))
         ))]
         assert!(picked.is_none());
+    }
+
+    #[test]
+    fn linux_x86_64_prefers_appimage_only_when_appimage_env_is_non_empty() {
+        use std::ffi::OsStr;
+
+        let both = vec![
+            GhReleaseAsset {
+                name: "CrustyFin-linux-x86_64.tar.gz".into(),
+                browser_download_url: "https://example.com/linux.tar.gz".into(),
+                size: Some(32_000_000),
+            },
+            GhReleaseAsset {
+                name: "CrustyFin-x86_64.AppImage".into(),
+                browser_download_url: "https://example.com/linux.AppImage".into(),
+                size: Some(33_000_000),
+            },
+        ];
+        assert_eq!(
+            select_linux_x86_64_asset(&both, Some(OsStr::new("/tmp/CrustyFin.AppImage")))
+                .map(|a| a.name.as_str()),
+            Some("CrustyFin-x86_64.AppImage")
+        );
+        assert_eq!(
+            select_linux_x86_64_asset(&both, Some(OsStr::new("")))
+                .map(|a| a.name.as_str()),
+            Some("CrustyFin-linux-x86_64.tar.gz")
+        );
+        assert_eq!(
+            select_linux_x86_64_asset(&both, None).map(|a| a.name.as_str()),
+            Some("CrustyFin-linux-x86_64.tar.gz")
+        );
+
+        let tarball_only = vec![both[0].clone()];
+        assert_eq!(
+            select_linux_x86_64_asset(&tarball_only, Some(OsStr::new("/tmp/CrustyFin.AppImage")))
+                .map(|a| a.name.as_str()),
+            Some("CrustyFin-linux-x86_64.tar.gz")
+        );
     }
 
     #[test]
