@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - **Title bar on GNOME (Wayland)**: GNOME draws no title bar or resize borders for apps that don't draw their own, so CrustyFin now does. Drag it to move the window, double-click it to maximize, right-click it for the window menu, and resize from any edge. Other desktops keep their own title bar. ([#5](https://github.com/denindavis01/CrustyFin/issues/5))
 - **Title bar while watching** in **Settings → Audio & Subtitles** (Windows): **Hide With Controls** takes the title bar away whenever the player's controls hide, for watching or streaming in a window. The picture stays where it is, and moving the mouse brings the title bar back. ([#3](https://github.com/denindavis01/CrustyFin/issues/3))
+- **Linux AppImage (`CrustyFin-x86_64.AppImage`)**: single-file executable published alongside the `.tar.gz` archive (uses system `mpv` / `libmpv2`, requires `glibc 2.39+`). Launching from an AppImage makes in-app update checks offer the AppImage and mark the download executable. ([#3](https://github.com/denindavis01/CrustyFin/issues/3), [#10](https://github.com/denindavis01/CrustyFin/pull/10))
+- **Linux desktop installer (`install.sh`)**: installs `crustyfin`, its icon, and a `.desktop` entry with resolved paths so desktop launchers work reliably, plus `./install.sh --uninstall` to remove them. ([#7](https://github.com/denindavis01/CrustyFin/pull/7))
 
 ### Changed
 - **Picture-in-picture on macOS** now follows you to every desktop (Space) and can sit beside a fullscreen window. Its button for returning to the main player has its own icon instead of the fullscreen one. ([#6](https://github.com/denindavis01/CrustyFin/issues/6))
@@ -22,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Trackpad scrolling** over a row of cards scrolls the page unless the swipe is mostly sideways. Before, any sideways movement made the row take over.
 - **Cmd+Q** quits CrustyFin on macOS from anywhere, including the player and picture-in-picture, and saves the position of what's playing first. The app menu has **Quit CrustyFin**.
 - **Picture-in-picture on Linux** can be moved by dragging its top strip, and resized from its edges on GNOME.
+- **Linux launch & dock grouping**: release binaries now build on Ubuntu 24.04 (`glibc 2.39+`) with a CI guard against newer `glibc` requirements, and the main and picture-in-picture windows share `com.crustyfin.desktop` so they group cleanly under the `.desktop` launcher. ([#7](https://github.com/denindavis01/CrustyFin/pull/7), [#8](https://github.com/denindavis01/CrustyFin/issues/8))
 
 ## [0.9.1] - 2026-12-17
 
