@@ -12,7 +12,7 @@ use crate::backend::{
     normalizer::{build_user_avatar_url, server_urls_equal},
 };
 use crate::ui::app_state::CrustyFinState;
-use crate::ui::icons::{IconName, app_logo, icon};
+use crate::ui::icons::{IconName, app_logo, icon, spinner};
 use crate::ui::theme::{self, colors, radii};
 use crate::ui::widgets::cover_image::circle_avatar_img;
 use crate::ui::widgets::text_input::{TextInput, TextInputEvent};
@@ -603,15 +603,13 @@ impl StartupWizardModal {
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.test_and_continue(false, cx);
                                     }))
-                                    .child(icon(
-                                        if self.is_testing {
-                                            IconName::Loader2
-                                        } else {
-                                            IconName::Wifi
-                                        },
-                                        14.,
-                                        colors::emerald_light(),
-                                    ))
+                                    .child(if self.is_testing {
+                                        spinner("wiz-test-spinner", 14., colors::emerald_light())
+                                            .into_any_element()
+                                    } else {
+                                        icon(IconName::Wifi, 14., colors::emerald_light())
+                                            .into_any_element()
+                                    })
                                     .child(if self.is_testing { "Testing..." } else { "Test" }),
                             ),
                     )

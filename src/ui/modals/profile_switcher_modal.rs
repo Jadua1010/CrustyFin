@@ -16,6 +16,7 @@ use crate::backend::{
     },
 };
 use crate::ui::app_state::{ActiveModal, CrustyFinState};
+use crate::ui::components::loading_skeleton::status_loading_pill;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::theme::{self, colors, ft, radii};
 use crate::ui::widgets::cover_image::circle_avatar_img;
@@ -2153,9 +2154,11 @@ impl ProfileSwitcherModal {
                         .py(px(24.))
                         .flex()
                         .justify_center()
-                        .text_size(px(ft(12.)))
-                        .text_color(colors::text_muted())
-                        .child("Loading this server's profiles…"),
+                        .child(status_loading_pill(
+                            "pm-profiles-loading",
+                            "Loading this server's profiles…".into(),
+                            1.0,
+                        )),
                 )
             })
             .child(

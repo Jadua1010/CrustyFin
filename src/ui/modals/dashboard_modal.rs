@@ -7,6 +7,7 @@ use crate::backend::models::{
     ActivityLogEntry, ScheduledTaskInfo, ServerSessionInfo, ServerSystemInfo, ServerVirtualFolder,
 };
 use crate::ui::app_state::CrustyFinState;
+use crate::ui::components::loading_skeleton::status_loading_pill;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::theme::{self, colors, format_relative_iso, format_ticks_hms, radii};
 
@@ -473,16 +474,24 @@ impl Render for ServerDashboardModal {
 impl ServerDashboardModal {
     fn render_sessions(&self, cx: &mut Context<Self>) -> impl IntoElement {
         if self.sessions.is_empty() {
+            if self.loading {
+                return div()
+                    .py(px(48.))
+                    .flex()
+                    .justify_center()
+                    .child(status_loading_pill(
+                        "dash-loading-pill",
+                        "Fetching active sessions...".into(),
+                        1.0,
+                    ))
+                    .into_any_element();
+            }
             return div()
                 .py(px(48.))
                 .text_center()
                 .text_size(px(crate::ui::theme::ft(13.)))
                 .text_color(colors::text_muted())
-                .child(if self.loading {
-                    "Fetching active sessions..."
-                } else {
-                    "No active client sessions connected right now."
-                })
+                .child("No active client sessions connected right now.")
                 .into_any_element();
         }
 

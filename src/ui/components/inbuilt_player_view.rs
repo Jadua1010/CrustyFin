@@ -32,7 +32,7 @@ use crate::backend::federation;
 use crate::backend::models::FederatedItemRef;
 use crate::backend::normalizer::build_image_url;
 use crate::ui::app_state::CrustyFinState;
-use crate::ui::icons::{IconName, icon};
+use crate::ui::icons::{IconName, icon, spinner};
 use crate::ui::theme::{
     self, colors, format_bytes, format_kbps, format_runtime_hm, hover_pill_layer, lerp_hsla,
     radii,
@@ -1762,6 +1762,38 @@ impl Render for InbuiltPlayerView {
                         viewport_px: self.viewport_px.clone(),
                     }),
             )
+            // Loading / buffering spinner overlay for PiP (suppressed on error)
+            .when(snap.error.is_none() && (snap.buffering || !snap.file_loaded), |root| {
+                root.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            div()
+                                .px(px(14.))
+                                .py(px(8.))
+                                .rounded(radii::pill())
+                                .bg(gpui::rgba(0x0B0B0ED8))
+                                .border_1()
+                                .border_color(colors::border_medium())
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .text_size(px(crate::ui::theme::ft(12.)))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(colors::white())
+                                .child(spinner("pip-stream-spinner", 14., colors::white()))
+                                .child(if snap.file_loaded {
+                                    "Buffering..."
+                                } else {
+                                    "Opening..."
+                                }),
+                        ),
+                )
+            })
             // Initial loading / buffering spinner overlay (suppressed on error)
             .when(snap.error.is_none() && (snap.buffering || !snap.file_loaded), |root| {
                 root.child(
@@ -1785,7 +1817,7 @@ impl Render for InbuiltPlayerView {
                                 .text_size(px(metrics.t(14.5)))
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .text_color(colors::white())
-                                .child(icon(IconName::Loader2, metrics.s(18.), colors::white()))
+                                .child(spinner("ip-stream-spinner", metrics.s(18.), colors::white()))
                                 .child(if snap.file_loaded {
                                     "Buffering..."
                                 } else {
@@ -4666,6 +4698,38 @@ impl Render for InbuiltPipView {
                         viewport_px: self.viewport_px.clone(),
                     }),
             )
+            // Loading / buffering spinner overlay for PiP (suppressed on error)
+            .when(snap.error.is_none() && (snap.buffering || !snap.file_loaded), |root| {
+                root.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            div()
+                                .px(px(14.))
+                                .py(px(8.))
+                                .rounded(radii::pill())
+                                .bg(gpui::rgba(0x0B0B0ED8))
+                                .border_1()
+                                .border_color(colors::border_medium())
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .text_size(px(crate::ui::theme::ft(12.)))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(colors::white())
+                                .child(spinner("pip-stream-spinner", 14., colors::white()))
+                                .child(if snap.file_loaded {
+                                    "Buffering..."
+                                } else {
+                                    "Opening..."
+                                }),
+                        ),
+                )
+            })
             // Always-present top drag grip + Expand / Close hover buttons
             .child(
                 div()

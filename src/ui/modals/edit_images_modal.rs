@@ -12,7 +12,7 @@ use crate::backend::{
     normalizer::normalize_server_url,
 };
 use crate::ui::app_state::{ActiveModal, CrustyFinState};
-use crate::ui::icons::{IconName, icon};
+use crate::ui::icons::{IconName, icon, spinner};
 use crate::ui::theme::{self, colors, radii};
 use crate::ui::widgets::text_input::TextInput;
 
@@ -576,6 +576,19 @@ impl EditImagesModal {
         let Some(sess) = self.app_state.read(cx).admin_session(self.origin.as_deref()) else {
             return div().into_any_element();
         };
+        if self.loading_local && self.local_images.is_empty() {
+            return div()
+                .py(px(64.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(px(8.))
+                .text_size(px(crate::ui::theme::ft(13.)))
+                .text_color(colors::text_muted())
+                .child(spinner("ei-local-spinner", 16., colors::accent()))
+                .child("Loading local artwork...")
+                .into_any_element();
+        }
         let clean = normalize_server_url(&sess.server_url);
 
         let standard: Vec<_> = self
@@ -902,7 +915,7 @@ impl EditImagesModal {
                             .gap(px(8.))
                             .text_size(px(crate::ui::theme::ft(13.)))
                             .text_color(colors::text_muted())
-                            .child(icon(IconName::Loader2, 16., colors::emerald_light()))
+                            .child(spinner("ei-remote-spinner", 16., colors::emerald_light()))
                             .child("Querying remote artwork providers..."),
                     )
                 } else if self.remote_images.is_empty() {
@@ -1020,21 +1033,29 @@ impl EditImagesModal {
                                                             );
                                                         }
                                                     }))
-                                                    .child(icon(
-                                                        if is_done {
-                                                            IconName::Check
-                                                        } else if is_dl {
-                                                            IconName::Loader2
-                                                        } else {
-                                                            IconName::CloudDownload
-                                                        },
-                                                        14.,
-                                                        if is_done {
-                                                            colors::emerald_light()
-                                                        } else {
-                                                            colors::on_accent()
-                                                        },
-                                                    )),
+                                                    .child(if is_dl {
+                                                        spinner(
+                                                            SharedString::from(format!("ei-dl-spin-{i}")),
+                                                            14.,
+                                                            colors::on_accent(),
+                                                        )
+                                                        .into_any_element()
+                                                    } else {
+                                                        icon(
+                                                            if is_done {
+                                                                IconName::Check
+                                                            } else {
+                                                                IconName::CloudDownload
+                                                            },
+                                                            14.,
+                                                            if is_done {
+                                                                colors::emerald_light()
+                                                            } else {
+                                                                colors::on_accent()
+                                                            },
+                                                        )
+                                                        .into_any_element()
+                                                    }),
                                             ),
                                     )
                             })),

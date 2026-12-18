@@ -4,7 +4,7 @@ use gpui::{
 
 use crate::backend::models::LiveTvChannel;
 use crate::ui::app_state::CrustyFinState;
-use crate::ui::icons::{IconName, icon};
+use crate::ui::icons::{IconName, icon, spinner};
 use crate::ui::theme::{
     self, DisplayMetrics, colors, hover_glow, hover_pill_layer, lerp_f32, lerp_hsla, radii,
     with_alpha,
@@ -212,9 +212,15 @@ fn channel_card(
                                 .justify_center()
                                 .when(tuning, |d| {
                                     d.bg(gpui::rgba(0x000000A8))
+                                        .gap(px(8.))
                                         .text_size(px(crate::ui::theme::ft(13.)))
                                         .font_weight(gpui::FontWeight::BOLD)
                                         .text_color(colors::white())
+                                        .child(spinner(
+                                            SharedString::from(format!("live-tune-{}", ch.ui_key())),
+                                            14.,
+                                            colors::white(),
+                                        ))
                                         .child("Tuning…")
                                 })
                                 .when(!tuning, |d| {
@@ -295,7 +301,11 @@ fn notice(ic: IconName, title: &str, detail: Option<String>) -> gpui::Div {
         .flex_col()
         .items_center()
         .gap(px(10.))
-        .child(icon(ic, 28., colors::text_muted()))
+        .child(if matches!(ic, IconName::Loader2) {
+            spinner("live-notice-spinner", 28., colors::text_muted()).into_any_element()
+        } else {
+            icon(ic, 28., colors::text_muted()).into_any_element()
+        })
         .child(
             div()
                 .text_size(px(crate::ui::theme::ft(16.)))

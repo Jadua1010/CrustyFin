@@ -1,6 +1,11 @@
 #![allow(dead_code)]
 
-use gpui::{Hsla, ImageSource, Img, Pixels, Resource, Styled, Svg, img, px, svg};
+use std::time::Duration;
+
+use gpui::{
+    Animation, AnimationExt, ElementId, Hsla, ImageSource, Img, IntoElement, Pixels, Resource,
+    Styled, Svg, Transformation, img, percentage, px, svg,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IconName {
@@ -183,6 +188,15 @@ pub fn icon_px(name: IconName, size: Pixels, color: Hsla) -> Svg {
         .size(size)
         .flex_shrink_0()
         .text_color(color)
+}
+
+/// Continuously rotating loader icon for indeterminate wait states.
+pub fn spinner(id: impl Into<ElementId>, size_px: f32, color: Hsla) -> impl IntoElement {
+    icon(IconName::Loader2, size_px, color).with_animation(
+        id,
+        Animation::new(Duration::from_millis(850)).repeat(),
+        |svg, delta| svg.with_transformation(Transformation::rotate(percentage(delta))),
+    )
 }
 
 /// Full-color CrustyFin brand mark rendered from the embedded vector logo.

@@ -11,6 +11,7 @@ use crate::backend::metadata::{
     remote_search_target, truncate_text_at_word,
 };
 use crate::ui::app_state::{ActiveModal, CrustyFinState};
+use crate::ui::components::loading_skeleton::status_loading_pill;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::theme::{self, colors, radii};
 use crate::ui::widgets::cover_image::cover_img;
@@ -897,9 +898,11 @@ impl EditMetadataModal {
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(px(crate::ui::theme::ft(13.)))
-                .text_color(colors::text_muted())
-                .child("Loading Jellyfin item metadata...")
+                .child(status_loading_pill(
+                    "em-loading-pill",
+                    "Loading Jellyfin item metadata...".into(),
+                    1.0,
+                ))
                 .into_any_element();
         }
 

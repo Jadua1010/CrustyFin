@@ -3,7 +3,7 @@ use crate::ui::widgets::ellipsis_text::ellipsis;
 
 use crate::backend::models::MediaItem;
 use crate::ui::app_state::CrustyFinState;
-use crate::ui::icons::{IconName, icon};
+use crate::ui::icons::{IconName, icon, spinner};
 use crate::ui::theme::{self, colors, format_bytes, format_kbps, radii};
 
 pub struct MediaInfoModal {
@@ -169,7 +169,7 @@ impl Render for MediaInfoModal {
                                             .gap(px(8.))
                                             .text_size(px(crate::ui::theme::ft(13.)))
                                             .text_color(colors::text_muted())
-                                            .child(icon(IconName::Loader2, 16., colors::blue_light()))
+                                            .child(spinner("mi-loading-spinner", 16., colors::blue_light()))
                                             .child("Reading media containers & streams..."),
                                     );
                                 }
