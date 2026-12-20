@@ -64,6 +64,9 @@ fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     install_panic_hook();
     backend::app_updater::cleanup_old_updater_files();
+    // Ask the compositor about window decorations before GPUI connects to it: GPUI takes an
+    // inherited WAYLAND_SOCKET for itself, and the probe has to see that variable to leave it be.
+    let _ = ui::widgets::window_frame::decorations_to_request();
 
     Application::new()
         .with_assets(EmbeddedAssets)
@@ -107,6 +110,7 @@ fn main() {
                     traffic_light_position: None,
                 }),
                 app_id: Some("com.crustyfin.desktop".into()),
+                window_decorations: ui::widgets::window_frame::decorations_to_request(),
                 ..Default::default()
             };
 

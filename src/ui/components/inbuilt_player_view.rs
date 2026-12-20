@@ -5085,6 +5085,7 @@ fn open_pip_window(
         is_resizable: true,
         is_minimizable: false,
         app_id: Some("com.crustyfin.desktop".into()),
+        window_decorations: crate::ui::widgets::window_frame::decorations_to_request(),
         ..Default::default()
     };
 

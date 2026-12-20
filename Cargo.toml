@@ -65,6 +65,9 @@ winresource = "0.1"
 libc = ">=0.2.183, <0.2.190"
 # Already in the tree through gpui's xdg-portal support; used to keep the screen awake during playback.
 zbus = "5"
+# Already in the tree through gpui's Wayland backend; used to ask the compositor whether it draws
+# window decorations.
+wayland-client = "0.31"
 
 [profile.release]
 # One codegen unit with fat LTO lets the compiler inline across crates (GPUI layout and paint

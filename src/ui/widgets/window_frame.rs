@@ -1,17 +1,18 @@
 //! A title bar and resize edges for desktops that leave window decorations to the app.
 //!
-//! GNOME on Wayland draws no title bar, buttons or resize borders for other apps' windows: GPUI
-//! reports those windows as having client-side decorations. Everywhere else (Windows, macOS, KDE,
-//! X11) the desktop draws them, `title_bar_height()` stays zero and nothing here renders.
+//! GNOME on Wayland draws no title bar, buttons or resize borders for other apps' windows. Windows
+//! opened there ask for client-side decorations (see `decorations_to_request`), GPUI then reports
+//! them as client-side, and this module draws them. Everywhere else (Windows, macOS, KDE, X11) the
+//! desktop draws them, `title_bar_height()` stays zero and nothing here renders.
 
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use gpui::{
-    AnyElement, App, CursorStyle, Decorations, Hsla, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, ResizeEdge, StatefulInteractiveElement, Styled, Tiling, Window,
-    div, prelude::FluentBuilder, px,
+    AnyElement, App, CursorStyle, Decorations, Hsla, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, ResizeEdge, StatefulInteractiveElement, Styled, Tiling, Window,
+    WindowDecorations, div, prelude::FluentBuilder, px,
 };
 
 use crate::ui::icons::{IconName, icon};
@@ -39,6 +40,64 @@ thread_local! {
 /// Page layouts reserve it under the top nav; the player keeps its header below it.
 pub fn title_bar_height() -> f32 {
     f32::from_bits(TITLE_BAR_HEIGHT.load(Ordering::Relaxed))
+}
+
+/// The decorations to ask for in `WindowOptions`. GPUI asks the desktop to draw them unless told
+/// otherwise, and on Wayland it goes on reporting server-side decorations even when the compositor
+/// has no xdg-decoration protocol to agree with (GNOME's Mutter). Then nothing draws a title bar or
+/// resize borders, so on those compositors ask for client-side decorations and draw them here.
+/// Compositors with the protocol keep drawing their own unless they ask the app to.
+pub fn decorations_to_request() -> Option<WindowDecorations> {
+    compositor_leaves_decorations_to_apps().then_some(WindowDecorations::Client)
+}
+
+#[cfg(target_os = "linux")]
+fn compositor_leaves_decorations_to_apps() -> bool {
+    static LEAVES: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *LEAVES.get_or_init(|| {
+        // Same choice GPUI makes between its Wayland and X11 backends. X11 window managers draw
+        // decorations themselves.
+        gpui::guess_compositor() == "Wayland" && wayland_offers_server_decorations() == Some(false)
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+fn compositor_leaves_decorations_to_apps() -> bool {
+    false
+}
+
+/// Whether the Wayland compositor advertises `zxdg_decoration_manager_v1`, from a short-lived
+/// connection of our own. `None` when it can't be asked, which keeps GPUI's default.
+#[cfg(target_os = "linux")]
+fn wayland_offers_server_decorations() -> Option<bool> {
+    use wayland_client::globals::{GlobalListContents, registry_queue_init};
+    use wayland_client::protocol::wl_registry::{self, WlRegistry};
+    use wayland_client::{Connection, Dispatch, QueueHandle};
+
+    struct Probe;
+    impl Dispatch<WlRegistry, GlobalListContents> for Probe {
+        fn event(
+            _: &mut Self,
+            _: &WlRegistry,
+            _: wl_registry::Event,
+            _: &GlobalListContents,
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+        }
+    }
+
+    // A WAYLAND_SOCKET is a single inherited connection; taking it here would leave none for GPUI.
+    // main() runs this before GPUI connects, so the variable is still set when there is one.
+    if std::env::var_os("WAYLAND_SOCKET").is_some() {
+        return None;
+    }
+    let conn = Connection::connect_to_env().ok()?;
+    let (globals, _queue) = registry_queue_init::<Probe>(&conn).ok()?;
+    Some(globals.contents().with_list(|list| {
+        list.iter()
+            .any(|global| global.interface == "zxdg_decoration_manager_v1")
+    }))
 }
 
 /// The window's tiling when the app must draw its own decorations.

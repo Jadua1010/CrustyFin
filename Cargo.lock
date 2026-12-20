@@ -1336,6 +1336,7 @@ dependencies = [
  "unicode-segmentation",
  "url",
  "urlencoding",
+ "wayland-client",
  "windows 0.61.3",
  "winresource",
  "zbus",
