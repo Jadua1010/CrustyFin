@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.4] - 2026-12-20
+
 ### Fixed
 - **Window titles on Linux**: on Wayland, the main and picture-in-picture windows now give the desktop their titles, so taskbars and window lists show "CrustyFin", or the video's name for picture-in-picture, instead of no title. On X11, titles with characters outside Latin-1, such as the dash in the picture-in-picture title, now show correctly. ([#11](https://github.com/denindavis01/CrustyFin/issues/11))
 - **Linux window-list icon**: `install.sh` also installs the icon under the app's ID, so window lists that look icons up that way, such as wf-shell's, can show the CrustyFin icon instead of a generic one. Run `./install.sh` again from the new release to add it. ([#11](https://github.com/denindavis01/CrustyFin/issues/11))
@@ -191,7 +193,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - Inbuilt `libmpv` player, redesigned series layout, Picture-in-Picture mode, and UI polish.
 
-[Unreleased]: https://github.com/denindavis01/CrustyFin/compare/v0.9.3...HEAD
+[Unreleased]: https://github.com/denindavis01/CrustyFin/compare/v0.9.4...HEAD
+[0.9.4]: https://github.com/denindavis01/CrustyFin/compare/v0.9.3...v0.9.4
 [0.9.3]: https://github.com/denindavis01/CrustyFin/compare/v0.9.2...v0.9.3
 [0.9.2]: https://github.com/denindavis01/CrustyFin/compare/v0.9.1...v0.9.2
 [0.9.1]: https://github.com/denindavis01/CrustyFin/compare/v0.9.0...v0.9.1
