@@ -318,6 +318,30 @@ impl InbuiltPlayerView {
             .map(|s| s.reporter.initial_position_secs())
             .unwrap_or(0.0);
 
+        if let Some(sess) = self.session.as_ref() {
+            let mut frames = sess.player.subscribe_frames();
+            cx.spawn(async move |this, cx| {
+                use futures::StreamExt;
+                while frames.next().await.is_some() {
+                    let alive = this
+                        .update(cx, |this, cx| {
+                            let alive = !this.is_closed
+                                && !this.transferred_to_pip
+                                && this.session_token == token;
+                            if alive {
+                                cx.notify();
+                            }
+                            alive
+                        })
+                        .unwrap_or(false);
+                    if !alive {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
+
         cx.spawn(async move |this, cx| {
             let mut ticks: u64 = 0;
             let mut throttle = LiveReportThrottle::new(initial_pos);
@@ -326,7 +350,7 @@ impl InbuiltPlayerView {
                 cx.background_executor().timer(Duration::from_millis(50)).await;
                 ticks += 1;
                 let mut should_stop = false;
-                let _ = this.update(cx, |this, cx| {
+                let updated = this.update(cx, |this, cx| {
                     if this.is_closed || this.transferred_to_pip || this.session_token != token {
                         should_stop = true;
                         return;
@@ -367,7 +391,9 @@ impl InbuiltPlayerView {
                         || snap.eof_reached != this.snapshot.eof_reached
                         || snap.tracks.len() != this.snapshot.tracks.len()
                         || snap.aid != this.snapshot.aid
-                        || snap.sid != this.snapshot.sid;
+                        || snap.sid != this.snapshot.sid
+                        || snap.muted != this.snapshot.muted
+                        || (snap.volume - this.snapshot.volume).abs() >= 0.5;
 
                     this.snapshot = snap.clone();
                     let auto_skip = this.auto_skip_intros_enabled(cx);
@@ -397,7 +423,8 @@ impl InbuiltPlayerView {
                         cx.notify();
                     }
                 });
-                if should_stop {
+                // The view is gone (closed, or its window removed): nothing left to poll.
+                if should_stop || updated.is_err() {
                     break;
                 }
             }
@@ -1538,6 +1565,7 @@ impl Focusable for InbuiltPlayerView {
 
 impl Render for InbuiltPlayerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _perf = crate::perf::span(crate::perf::Span::Player);
         if !self.focus_handle.is_focused(window)
             && self.app_state.read(cx).active_modal.is_none() {
             self.focus_handle.focus(window);
@@ -1548,10 +1576,8 @@ impl Render for InbuiltPlayerView {
         }
         self.pull_pending_frame(window, cx);
 
+        // New video frames redraw this view through the player's frame stream (start_poll_loop).
         let snap = self.snapshot.clone();
-        if !snap.paused && snap.file_loaded && !snap.eof_reached && snap.error.is_none() {
-            window.request_animation_frame();
-        }
         let has_popover_open = self.has_popover_open();
         let hud_visible = self.hud_visible();
         self.sync_subtitle_position(hud_visible, f32::from(window.viewport_size().height));
@@ -1690,6 +1716,12 @@ impl Render for InbuiltPlayerView {
             )
             .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
             .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, _, cx| {
+                // The view redraws per video frame, not per display refresh: wake it when this move
+                // brings back hidden controls or ends the pause showcase (each needs two seconds of
+                // stillness), so they show at once even when no frames arrive.
+                if this.last_activity.elapsed() >= Duration::from_millis(PAUSE_SHOWCASE_DELAY_MS) {
+                    cx.notify();
+                }
                 this.touch_activity();
                 if this.dragging_seek {
                     this.seek_at_mouse_x(ev.position.x);
@@ -4412,6 +4444,26 @@ impl InbuiltPipView {
         let focus_handle = cx.focus_handle();
         let initial_pos = session.reporter.initial_position_secs();
 
+        let mut frames = session.player.subscribe_frames();
+        cx.spawn(async move |this, cx| {
+            use futures::StreamExt;
+            while frames.next().await.is_some() {
+                let alive = this
+                    .update(cx, |this, cx| {
+                        let alive = !this.is_closed && !this.transferred_back;
+                        if alive {
+                            cx.notify();
+                        }
+                        alive
+                    })
+                    .unwrap_or(false);
+                if !alive {
+                    break;
+                }
+            }
+        })
+        .detach();
+
         cx.spawn(async move |this, cx| {
             let mut ticks: u64 = 0;
             let mut throttle = LiveReportThrottle::new(initial_pos);
@@ -4419,7 +4471,7 @@ impl InbuiltPipView {
                 cx.background_executor().timer(Duration::from_millis(50)).await;
                 ticks += 1;
                 let mut should_stop = false;
-                let _ = this.update(cx, |this, cx| {
+                let updated = this.update(cx, |this, cx| {
                     if this.is_closed || this.transferred_back {
                         should_stop = true;
                         return;
@@ -4466,7 +4518,8 @@ impl InbuiltPipView {
                         cx.notify();
                     }
                 });
-                if should_stop {
+                // The view is gone (closed, or its window removed): nothing left to poll.
+                if should_stop || updated.is_err() {
                     break;
                 }
             }
@@ -4629,11 +4682,9 @@ impl Focusable for InbuiltPipView {
 
 impl Render for InbuiltPipView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _perf = crate::perf::span(crate::perf::Span::Pip);
         self.pull_frame(window, cx);
         let snap = self.snapshot.clone();
-        if !snap.paused && snap.file_loaded && !snap.eof_reached && snap.error.is_none() {
-            window.request_animation_frame();
-        }
         let hovered = window.is_window_hovered() || snap.paused || self.dragging_seek;
         let (progress_frac, cached_frac) = compute_seek_fractions(
             snap.position_secs,

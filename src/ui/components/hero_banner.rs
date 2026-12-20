@@ -1,8 +1,9 @@
-use std::time::Duration;
+use std::cell::Cell;
+use std::time::Instant;
 
 use gpui::{
-    Animation, AnimationExt, AnyElement, CursorStyle, Entity, IntoElement, ObjectFit, SharedString,
-    SharedUri, div, img, linear_color_stop, linear_gradient, prelude::*, px, relative,
+    AnyElement, CursorStyle, Entity, IntoElement, ObjectFit, SharedString, SharedUri, canvas, div,
+    img, linear_color_stop, linear_gradient, prelude::*, px, relative,
 };
 
 use crate::backend::metadata::truncate_text_at_word;
@@ -13,7 +14,94 @@ use crate::ui::theme::{
 };
 use crate::ui::transitions;
 
-const HERO_ROTATE_MS: u64 = 6500;
+/// How long each hero slide shows before the carousel advances.
+pub const HERO_ROTATE_MS: u64 = 6500;
+/// How often the progress pill is redrawn while it fills: about one pixel of its width.
+pub const HERO_PILL_STEP_MS: u64 = 150;
+
+/// Slide-change animations: the backdrop crossfade, the title and text fading in, and the
+/// progress pill moving to the new slide's dot.
+const BACKDROP_FADE_MS: u64 = 580;
+const META_FADE_MS: u64 = 420;
+const PILL_MOVE_MS: u64 = 260;
+
+/// Hover bits of the hero's controls, kept in `CrustyFinState::hero_hover_mask`.
+pub const HOVER_PREV: u8 = 1;
+pub const HOVER_NEXT: u8 = 2;
+pub const HOVER_ACTIONS: u8 = 4;
+pub const HOVER_DOTS: u8 = 8;
+const HOVER_ALL: u8 = HOVER_PREV | HOVER_NEXT | HOVER_ACTIONS | HOVER_DOTS;
+
+thread_local! {
+    /// The controls built by the frame being built or, between frames, by the last one.
+    static BUILT: Cell<u8> = const { Cell::new(0) };
+    /// Controls an earlier frame did not build since the hero tick last asked.
+    static UNBUILT: Cell<u8> = const { Cell::new(0) };
+    /// Whether the last frame laid the progress pill out on screen.
+    static PILL_ON_SCREEN: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Call once at the start of each main-window frame, before Home is built.
+pub fn begin_frame() {
+    UNBUILT.set(UNBUILT.get() | (HOVER_ALL & !BUILT.get()));
+    BUILT.set(0);
+    PILL_ON_SCREEN.set(false);
+}
+
+/// The controls some frame did not build since the last call. GPUI tells a control its hover
+/// ended only while it is built, so a hover these held is over. A frame can drop a control and
+/// the next rebuild it between two calls, so this remembers every frame, not just the last.
+pub fn take_unbuilt_controls() -> u8 {
+    let unbuilt = UNBUILT.get() | (HOVER_ALL & !BUILT.get());
+    UNBUILT.set(0);
+    unbuilt
+}
+
+/// A hover arriving for `controls` means they are built again.
+pub fn note_hovered(controls: u8) {
+    UNBUILT.set(UNBUILT.get() & !controls);
+}
+
+/// Whether the last frame showed the progress pill, which then needs redrawing as it fills.
+pub fn pill_on_screen() -> bool {
+    PILL_ON_SCREEN.get()
+}
+
+/// How far (0 to 1, eased) a slide-change animation lasting `duration_ms` has run; 1 once done
+/// and before any change. They run from the time of the change rather than through GPUI's
+/// `with_animation`, which restarts whenever a frame did not build its element: a hero rebuilt
+/// after the player or after scrolling back up Home replayed its last change. Their elements
+/// also stay the same when they finish, so a click or hover inside them is not lost.
+fn change_progress(state: &CrustyFinState, duration_ms: u64) -> f32 {
+    let changed_at = state.hero_changed_at.filter(|_| state.hero_transition_epoch > 0);
+    progress_at(changed_at, Instant::now(), duration_ms)
+}
+
+fn progress_at(changed_at: Option<Instant>, now: Instant, duration_ms: u64) -> f32 {
+    let Some(at) = changed_at else {
+        return 1.0;
+    };
+    let t = now.saturating_duration_since(at).as_secs_f32() * 1000.0 / duration_ms as f32;
+    if t >= 1.0 { 1.0 } else { gpui::ease_out_quint()(t) }
+}
+
+/// Asks for the next frame while `running` and the element it fills is visible, from prepaint.
+/// The hero is built while within half a window of the screen; off screen its animations just
+/// keep time, so it shows the right point if scrolled back mid-change.
+fn change_animation_driver(running: bool) -> impl IntoElement {
+    canvas(
+        move |bounds, window, _| {
+            if running && !window.content_mask().bounds.intersect(&bounds).is_empty() {
+                window.request_animation_frame();
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+}
 
 /// Full-bleed hero backdrop canvas with smooth edge scrims melting down into the page canvas
 /// behind Continue Watching. Shared by both Home top-blended mode and standalone `render_hero_banner`.
@@ -26,6 +114,7 @@ pub fn render_hero_backdrop(state: &CrustyFinState, canvas_height: f32) -> AnyEl
     let idx = state.hero_index % total_slides;
     let item = &items[idx];
     let epoch = state.hero_transition_epoch;
+    let fade = change_progress(state, BACKDROP_FADE_MS);
     let prev_item = state
         .prev_hero_index
         .filter(|_| epoch > 0)
@@ -102,20 +191,9 @@ pub fn render_hero_backdrop(state: &CrustyFinState, canvas_height: f32) -> AnyEl
                         })
                         .into_any_element()
                 })
-                .map(|el| {
-                    if epoch > 0 {
-                        el.with_animation(
-                            SharedString::from(format!("hero-bg-fade-{}", epoch)),
-                            Animation::new(Duration::from_millis(580))
-                                .with_easing(gpui::ease_out_quint()),
-                            |animated, delta| animated.opacity(delta),
-                        )
-                        .into_any_element()
-                    } else {
-                        el.into_any_element()
-                    }
-                })
+                .opacity(fade)
         })
+        .child(change_animation_driver(fade < 1.0))
         // Warm cache for next slide backdrop to prevent black flash when rotating
         .when(total_slides > 1, |d| {
             let next_item = &items[(state.hero_index + 1) % total_slides];
@@ -307,26 +385,28 @@ pub fn render_hero_foreground_sized(
         .max(metrics.nav_height + metrics.s(12.0))
         .round();
     let epoch = state.hero_transition_epoch;
-    let resume_epoch = state.hero_resume_epoch;
-    let anim_active = !state.hero_hovered
-        && state.active_modal.is_none()
-        && state.selected_media_for_details.is_none()
-        && state.context_menu.is_none()
-        && state.active_view_id == "home"
-        && total_slides > 1;
-    let (start_frac, rem_ms) = hero_anim_window(
-        anim_active,
-        state.hero_anim_start_ms,
-        state.hero_elapsed_ms,
-        HERO_ROTATE_MS,
-    );
+    // The pill fills from the elapsed time; the state's hero tick redraws it every
+    // HERO_PILL_STEP_MS (about a pixel), so an idle Home is not redrawn on every frame.
+    let pill_frac = (state.hero_elapsed_ms.min(HERO_ROTATE_MS) as f32 / HERO_ROTATE_MS as f32).clamp(0.0, 1.0);
+    let meta_t = change_progress(state, META_FADE_MS);
+    let pill_t = change_progress(state, PILL_MOVE_MS);
+    // The arrows and dots exist only with more than one slide.
+    let multi = total_slides > 1;
+    BUILT.set(BUILT.get() | HOVER_ACTIONS | if multi { HOVER_PREV | HOVER_NEXT | HOVER_DOTS } else { 0 });
 
     let play_t = transitions::is_hover_animated("hero-play-btn");
     let details_t = transitions::is_hover_animated("hero-details-btn");
     let watch_t = transitions::is_hover_animated("hero-watched-btn");
     let fav_t = transitions::is_hover_animated("hero-fav-btn");
-    let prev_t = transitions::is_hover_animated("hero-prev-btn");
-    let next_t = transitions::is_hover_animated("hero-next-btn");
+    // Read only while the arrows exist, so their hover transitions are dropped with them.
+    let (prev_t, next_t) = if multi {
+        (
+            transitions::is_hover_animated("hero-prev-btn"),
+            transitions::is_hover_animated("hero-next-btn"),
+        )
+    } else {
+        (0.0, 0.0)
+    };
 
     let btn_h = metrics.btn_h;
     let pad_x = metrics.page_pad_x;
@@ -337,6 +417,7 @@ pub fn render_hero_foreground_sized(
         .w_full()
         .h(px(hero_h))
         .flex_shrink_0()
+        .child(change_animation_driver(meta_t < 1.0 || pill_t < 1.0))
         // Bottom Bar: Featured info on bottom-left + Filling progress pill on bottom-right
         .child(
             div()
@@ -494,19 +575,7 @@ pub fn render_hero_foreground_sized(
                                             .child(ov),
                                     )
                                 })
-                                .map(|el| {
-                                    if epoch > 0 {
-                                        el.with_animation(
-                                            SharedString::from(format!("hero-meta-fade-{}", epoch)),
-                                            Animation::new(Duration::from_millis(420))
-                                                .with_easing(gpui::ease_out_quint()),
-                                            |animated, delta| animated.opacity(0.08 + delta * 0.92),
-                                        )
-                                        .into_any_element()
-                                    } else {
-                                        el.into_any_element()
-                                    }
-                                }),
+                                .opacity(0.08 + meta_t * 0.92),
                         )
                         // Fixed-Height Action Buttons Row (hover ONLY changes bg/border/tint — ZERO layout shift!)
                         .child(
@@ -519,7 +588,7 @@ pub fn render_hero_foreground_sized(
                                 .gap(px(metrics.s(9.)))
                                 .on_hover(move |hovered, _, cx| {
                                     st_hover_actions.update(cx, |s, cx| {
-                                        s.set_hero_control_hovered(4, *hovered, cx);
+                                        s.set_hero_control_hovered(HOVER_ACTIONS, *hovered, cx);
                                     });
                                 })
                                 // Play / Resume white pill
@@ -777,7 +846,7 @@ pub fn render_hero_foreground_sized(
                     let pill_h = metrics.s(6.5);
                     let prev_slide_idx = state
                         .prev_hero_index
-                        .filter(|_| epoch > 0)
+                        .filter(|_| pill_t < 1.0)
                         .map(|p| p % total_slides);
                     row.child(
                         div()
@@ -789,7 +858,7 @@ pub fn render_hero_foreground_sized(
                             .gap(px(metrics.s(7.)))
                             .on_hover(move |hovered, _, cx| {
                                 st_hover_dots.update(cx, |s, cx| {
-                                    s.set_hero_control_hovered(8, *hovered, cx);
+                                    s.set_hero_control_hovered(HOVER_DOTS, *hovered, cx);
                                 });
                             })
                             .children((0..total_slides).map(|i| {
@@ -799,31 +868,11 @@ pub fn render_hero_foreground_sized(
                                 let st_dot = entity.clone();
 
                                 if active {
-                                    let bar = div()
-                                        .id(SharedString::from(format!(
-                                            "hero-pill-fill-{}-{}-{}",
-                                            i, epoch, resume_epoch
-                                        )))
+                                    let fill_el = div()
                                         .h_full()
+                                        .w(relative(pill_frac))
                                         .rounded(radii::pill())
                                         .bg(colors::accent());
-
-                                    let fill_el = if anim_active {
-                                        bar.with_animation(
-                                            SharedString::from(format!(
-                                                "hero-pill-prog-{}-{}-{}",
-                                                i, epoch, resume_epoch
-                                            )),
-                                            Animation::new(Duration::from_millis(rem_ms)),
-                                            move |el, delta| {
-                                                let frac = start_frac + (1.0 - start_frac) * delta;
-                                                el.w(relative(frac))
-                                            },
-                                        )
-                                        .into_any_element()
-                                    } else {
-                                        bar.w(relative(start_frac)).into_any_element()
-                                    };
 
                                     let pill = div()
                                         .id(SharedString::from(format!("hero-dot-{}", i)))
@@ -840,24 +889,10 @@ pub fn render_hero_foreground_sized(
                                                 cx.notify();
                                             });
                                         })
-                                        .child(fill_el);
+                                        .child(fill_el)
+                                        .child(pill_on_screen_probe());
 
-                                    if epoch > 0 {
-                                        pill.with_animation(
-                                            SharedString::from(format!(
-                                                "hero-pill-exp-{}-{}",
-                                                i, epoch
-                                            )),
-                                            Animation::new(Duration::from_millis(260))
-                                                .with_easing(gpui::ease_out_quint()),
-                                            move |el, delta| {
-                                                el.w(px(lerp_f32(dot_w, active_pill_w, delta)))
-                                            },
-                                        )
-                                        .into_any_element()
-                                    } else {
-                                        pill.w(px(active_pill_w)).into_any_element()
-                                    }
+                                    pill.w(px(lerp_f32(dot_w, active_pill_w, pill_t))).into_any_element()
                                 } else {
                                     let target_bg: gpui::Hsla = if visited {
                                         gpui::rgba(0xFFFFFFD9).into()
@@ -878,19 +913,9 @@ pub fn render_hero_foreground_sized(
                                         });
 
                                     if was_active {
-                                        dot.with_animation(
-                                            SharedString::from(format!(
-                                                "hero-pill-col-{}-{}",
-                                                i, epoch
-                                            )),
-                                            Animation::new(Duration::from_millis(260))
-                                                .with_easing(gpui::ease_out_quint()),
-                                            move |el, delta| {
-                                                el.w(px(lerp_f32(active_pill_w, dot_w, delta)))
-                                                    .bg(lerp_hsla(colors::white(), target_bg, delta))
-                                            },
-                                        )
-                                        .into_any_element()
+                                        dot.w(px(lerp_f32(active_pill_w, dot_w, pill_t)))
+                                            .bg(lerp_hsla(colors::white(), target_bg, pill_t))
+                                            .into_any_element()
                                     } else {
                                         dot.w(px(dot_w)).bg(target_bg).into_any_element()
                                     }
@@ -918,7 +943,7 @@ pub fn render_hero_foreground_sized(
                             window,
                             cx,
                         );
-                        st_hover_prev.update(cx, |s, cx| s.set_hero_control_hovered(1, *hovered, cx));
+                        st_hover_prev.update(cx, |s, cx| s.set_hero_control_hovered(HOVER_PREV, *hovered, cx));
                     })
                     .flex()
                     .items_center()
@@ -962,7 +987,7 @@ pub fn render_hero_foreground_sized(
                             window,
                             cx,
                         );
-                        st_hover_next.update(cx, |s, cx| s.set_hero_control_hovered(2, *hovered, cx));
+                        st_hover_next.update(cx, |s, cx| s.set_hero_control_hovered(HOVER_NEXT, *hovered, cx));
                     })
                     .flex()
                     .items_center()
@@ -993,25 +1018,23 @@ pub fn render_hero_foreground_sized(
         .into_any_element()
 }
 
-/// Computes `(start_frac, remaining_ms)` for the active hero progress pill.
-///
-/// While animating, `start_ms` stays anchored to the moment the current slide or resume segment
-/// began so unrelated mid-slide re-renders never shrink `remaining_ms` under an existing GPUI
-/// animation ID. When paused, renders the frozen elapsed position.
-pub fn hero_anim_window(
-    anim_active: bool,
-    hero_anim_start_ms: u64,
-    hero_elapsed_ms: u64,
-    rotate_ms: u64,
-) -> (f32, u64) {
-    let anchor_ms = if anim_active {
-        hero_anim_start_ms.min(rotate_ms)
-    } else {
-        hero_elapsed_ms.min(rotate_ms)
-    };
-    let start_frac = (anchor_ms as f32 / rotate_ms as f32).clamp(0.0, 1.0);
-    let rem_ms = rotate_ms.saturating_sub(anchor_ms).max(16);
-    (start_frac, rem_ms)
+/// Notes in prepaint whether any of the element it fills is visible. The hero is built while it
+/// is within half a window of the screen, where its progress pill may still be out of sight.
+fn pill_on_screen_probe() -> impl IntoElement {
+    canvas(
+        |bounds, window, _| {
+            // The content mask is what the page's scroll area (above a docked music bar, for
+            // one) leaves visible, within the window.
+            if !window.content_mask().bounds.intersect(&bounds).is_empty() {
+                PILL_ON_SCREEN.set(true);
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
 }
 
 pub fn render_hero_banner(
@@ -1037,19 +1060,60 @@ pub fn render_hero_banner(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::time::{Duration, Instant};
+
+    use super::{
+        BUILT, HOVER_ACTIONS, HOVER_ALL, HOVER_DOTS, HOVER_NEXT, HOVER_PREV, begin_frame,
+        note_hovered, progress_at, take_unbuilt_controls,
+    };
 
     #[test]
-    fn hero_anim_window_keeps_stable_duration_during_active_segment_and_pauses_at_elapsed() {
-        assert_eq!(hero_anim_window(true, 0, 0, HERO_ROTATE_MS), (0.0, 6500));
-        assert_eq!(hero_anim_window(true, 0, 2250, HERO_ROTATE_MS), (0.0, 6500));
+    fn change_animations_run_from_the_change_and_then_stay_done() {
+        let at = Instant::now();
+        let after = |ms| at + Duration::from_millis(ms);
+        assert_eq!(progress_at(None, after(10), 260), 1.0);
+        assert_eq!(progress_at(Some(at), at, 260), 0.0);
+        let mid = progress_at(Some(at), after(130), 260);
+        assert!(mid > 0.5 && mid < 1.0, "{mid}");
+        assert!(progress_at(Some(at), after(200), 260) > mid);
+        // A hero built again later shows the finished state instead of replaying the change.
+        assert_eq!(progress_at(Some(at), after(260), 260), 1.0);
+        assert_eq!(progress_at(Some(at), after(60_000), 260), 1.0);
+    }
 
-        let (paused_frac, paused_rem) = hero_anim_window(false, 0, 3250, HERO_ROTATE_MS);
-        assert!((paused_frac - 0.5).abs() < 1e-4);
-        assert_eq!(paused_rem, 3250);
+    /// One main-window frame that builds `controls`.
+    fn frame(controls: u8) {
+        begin_frame();
+        BUILT.set(controls);
+    }
 
-        let (resumed_frac, resumed_rem) = hero_anim_window(true, 3250, 3500, HERO_ROTATE_MS);
-        assert!((resumed_frac - 0.5).abs() < 1e-4);
-        assert_eq!(resumed_rem, 3250);
+    #[test]
+    fn controls_a_frame_dropped_count_as_unbuilt_after_they_come_back() {
+        frame(HOVER_ALL);
+        take_unbuilt_controls();
+        assert_eq!(take_unbuilt_controls(), 0);
+        // The hero is scrolled away for a frame, then built again, between two ticks.
+        frame(0);
+        frame(HOVER_ALL);
+        assert_eq!(take_unbuilt_controls(), HOVER_ALL);
+        assert_eq!(take_unbuilt_controls(), 0);
+    }
+
+    #[test]
+    fn arrows_and_dots_are_unbuilt_with_one_slide() {
+        frame(HOVER_ALL);
+        take_unbuilt_controls();
+        frame(HOVER_ACTIONS);
+        assert_eq!(take_unbuilt_controls(), HOVER_PREV | HOVER_NEXT | HOVER_DOTS);
+    }
+
+    #[test]
+    fn a_hover_after_the_rebuild_keeps_its_control() {
+        frame(HOVER_ALL);
+        take_unbuilt_controls();
+        frame(0);
+        frame(HOVER_ALL);
+        note_hovered(HOVER_PREV);
+        assert_eq!(take_unbuilt_controls(), HOVER_NEXT | HOVER_ACTIONS | HOVER_DOTS);
     }
 }

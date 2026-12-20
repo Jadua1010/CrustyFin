@@ -11,12 +11,18 @@ struct TransitionEntry {
     target: f32,
     started_at: Instant,
     duration_ms: u64,
+    /// Read through `is_hover_animated`, so `begin_frame` drops it once a frame stops reading it.
+    hover: bool,
+    /// The frame that last read it.
+    seen: u64,
 }
 
 #[derive(Default)]
 struct TransitionStore {
     entries: HashMap<String, TransitionEntry>,
     ticker_active: bool,
+    /// Counts main-window frames; see `begin_frame`.
+    frame: u64,
 }
 
 static STORE: LazyLock<Mutex<TransitionStore>> = LazyLock::new(|| Mutex::new(TransitionStore::default()));
@@ -27,8 +33,15 @@ fn ease_out_quint(t: f32) -> f32 {
 }
 
 pub fn get_or_init(key: &str, default_value: f32) -> f32 {
+    read(key, default_value, false)
+}
+
+fn read(key: &str, default_value: f32, hover: bool) -> f32 {
     let mut store = STORE.lock().unwrap();
+    let frame = store.frame;
     if let Some(entry) = store.entries.get_mut(key) {
+        entry.seen = frame;
+        entry.hover |= hover;
         if (entry.current - entry.target).abs() > 0.001 {
             let elapsed = entry.started_at.elapsed().as_secs_f32() * 1000.0;
             let raw_t = if entry.duration_ms == 0 {
@@ -52,6 +65,8 @@ pub fn get_or_init(key: &str, default_value: f32) -> f32 {
                 target: default_value,
                 started_at: Instant::now(),
                 duration_ms: 0,
+                hover,
+                seen: frame,
             },
         );
         default_value
@@ -62,6 +77,7 @@ pub fn set_target(key: &str, target: f32, duration_ms: u64, window: &mut Window,
     let mut need_spawn = false;
     {
         let mut store = STORE.lock().unwrap();
+        let frame = store.frame;
         let now = Instant::now();
         let cur = if let Some(entry) = store.entries.get_mut(key) {
             if (entry.target - target).abs() < 0.001 {
@@ -89,6 +105,8 @@ pub fn set_target(key: &str, target: f32, duration_ms: u64, window: &mut Window,
                     target,
                     started_at: now,
                     duration_ms,
+                    hover: false,
+                    seen: frame,
                 },
             );
             start
@@ -151,7 +169,20 @@ pub fn set_target(key: &str, target: f32, duration_ms: u64, window: &mut Window,
 }
 
 pub fn is_hover_animated(key: &str) -> f32 {
-    get_or_init(key, 0.0)
+    read(key, 0.0, true)
+}
+
+/// Call once at the start of each main-window frame. GPUI tells an element its hover ended only
+/// while the element is built, so a hovered card or button that stops being built (scrolled out of
+/// a virtualized grid, strip or Home section, or under the player) would keep its hover look when
+/// it comes back. GPUI forgets that element's hover state then too, so forget ours: drop the hover
+/// entries the last frame did not read. Every reader of `is_hover_animated` renders in the main
+/// window (the picture-in-picture window uses none), so the last frame read every one still shown.
+pub fn begin_frame() {
+    let mut store = STORE.lock().unwrap();
+    let frame = store.frame;
+    store.entries.retain(|_, e| !e.hover || e.seen == frame);
+    store.frame = frame.wrapping_add(1);
 }
 
 #[derive(Debug, Clone)]
@@ -327,7 +358,26 @@ pub fn animate_horizontal_scroll(
 
 #[cfg(test)]
 mod tests {
-    use super::{compute_horizontal_scroll_target, ease_out_quint, horizontal_delta};
+    use super::{
+        STORE, begin_frame, compute_horizontal_scroll_target, ease_out_quint, get_or_init,
+        horizontal_delta, is_hover_animated,
+    };
+
+    #[test]
+    fn a_frame_forgets_the_hover_entries_the_last_frame_did_not_read() {
+        let has = |key: &str| STORE.lock().unwrap().entries.contains_key(key);
+        // One frame reads all three; the next reads only one hover entry.
+        is_hover_animated("test-frame-hover-gone");
+        is_hover_animated("test-frame-hover-kept");
+        get_or_init("test-frame-plain", 0.5);
+        begin_frame();
+        is_hover_animated("test-frame-hover-kept");
+        begin_frame();
+        assert!(!has("test-frame-hover-gone"));
+        assert!(has("test-frame-hover-kept"));
+        // Entries not read for hover (ambient fades, the nav's alpha) are kept.
+        assert!(has("test-frame-plain"));
+    }
 
     #[test]
     fn trackpad_drift_passes_vertical_swipes_to_the_page() {

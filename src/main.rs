@@ -3,6 +3,7 @@
 mod assets;
 mod backend;
 mod http;
+mod perf;
 mod tokio_rt;
 mod ui;
 

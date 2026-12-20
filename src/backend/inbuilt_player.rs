@@ -520,10 +520,33 @@ unsafe extern "C" fn on_mpv_render_update(ctx: *mut c_void) {
 // together. Commands sent before initialization stay queued on the channel.
 struct MpvHandleCell(Mutex<Option<(SendMpvHandle, Arc<LibMpvApi>)>>);
 
+/// Counts rendered frames and wakes the view that shows them, so the UI redraws once per
+/// video frame instead of polling every display refresh.
+pub struct FrameSignal {
+    seq: AtomicU64,
+    waker: Mutex<Option<futures::channel::mpsc::Sender<()>>>,
+}
+
+impl FrameSignal {
+    fn new() -> Self {
+        Self { seq: AtomicU64::new(0), waker: Mutex::new(None) }
+    }
+
+    fn publish(&self) {
+        self.seq.fetch_add(1, Ordering::Release);
+        if let Ok(mut waker) = self.waker.lock()
+            && let Some(tx) = waker.as_mut()
+        {
+            // Full means a wake is already pending; the view takes the newest frame anyway.
+            let _ = tx.try_send(());
+        }
+    }
+}
+
 pub struct InbuiltMpvPlayer {
     snapshot: Arc<Mutex<PlayerSnapshot>>,
     latest_frame: Arc<Mutex<Option<RawVideoFrame>>>,
-    frame_seq: Arc<AtomicU64>,
+    frame_seq: Arc<FrameSignal>,
     target_w: Arc<AtomicU32>,
     target_h: Arc<AtomicU32>,
     stats_enabled: Arc<AtomicBool>,
@@ -641,7 +664,7 @@ impl InbuiltMpvPlayer {
         }));
 
         let latest_frame = Arc::new(Mutex::new(None));
-        let frame_seq = Arc::new(AtomicU64::new(0));
+        let frame_seq = Arc::new(FrameSignal::new());
         let target_w = Arc::new(AtomicU32::new(1280));
         let target_h = Arc::new(AtomicU32::new(720));
         let stats_enabled = Arc::new(AtomicBool::new(false));
@@ -724,7 +747,17 @@ impl InbuiltMpvPlayer {
     }
 
     pub fn frame_seq(&self) -> u64 {
-        self.frame_seq.load(Ordering::Acquire)
+        self.frame_seq.seq.load(Ordering::Acquire)
+    }
+
+    /// A stream that yields after each newly rendered frame. Only the latest subscriber is
+    /// woken: the main player and PiP hand the session back and forth.
+    pub fn subscribe_frames(&self) -> futures::channel::mpsc::Receiver<()> {
+        let (tx, rx) = futures::channel::mpsc::channel(1);
+        if let Ok(mut waker) = self.frame_seq.waker.lock() {
+            *waker = Some(tx);
+        }
+        rx
     }
 
     pub fn take_latest_frame(&self) -> Option<RawVideoFrame> {
@@ -1090,7 +1123,7 @@ fn run_mpv_session(
     api: Arc<LibMpvApi>,
     snapshot: Arc<Mutex<PlayerSnapshot>>,
     latest_frame: Arc<Mutex<Option<RawVideoFrame>>>,
-    frame_seq: Arc<AtomicU64>,
+    frame_seq: Arc<FrameSignal>,
     target_w: Arc<AtomicU32>,
     target_h: Arc<AtomicU32>,
     stats_enabled: Arc<AtomicBool>,
@@ -1482,7 +1515,7 @@ fn run_mpv_session(
                     if let Ok(mut slot) = frame_r.lock() {
                         *slot = Some(frame);
                     }
-                    seq_r.fetch_add(1, Ordering::Release);
+                    seq_r.publish();
                 }
             }
         }),

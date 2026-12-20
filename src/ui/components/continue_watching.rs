@@ -201,7 +201,14 @@ pub fn render_thumbnail_feed(
                 .flex()
                 .flex_row()
                 .gap(px(gap))
-                .children(items.iter().map(|item| {
+                .children(crate::ui::widgets::virtual_grid::strip_items(
+                    scroll_handle,
+                    items.len(),
+                    header_pad_x,
+                    card_w,
+                    gap,
+                    |i| {
+                    let item = &items[i];
                     let st_open = entity.clone();
                     let st_play = entity.clone();
                     let st_fav = entity.clone();
@@ -622,7 +629,9 @@ pub fn render_thumbnail_feed(
                                         .child(ellipsis(subtitle)),
                                 ),
                         )
-                })),
+                        .into_any_element()
+                    },
+                )),
         )
         .into_any_element()
 }

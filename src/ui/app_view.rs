@@ -76,6 +76,8 @@ pub struct CrustyFinApp {
     rec_shw_scroll: ScrollHandle,
     rec_nextup_scroll: ScrollHandle,
     cast_scroll: ScrollHandle,
+    /// The top nav's view pills.
+    nav_scroll: ScrollHandle,
 
     youtube_search_input: Entity<TextInput>,
     music_search_input: Entity<TextInput>,
@@ -245,6 +247,7 @@ impl CrustyFinApp {
             rec_shw_scroll: ScrollHandle::new(),
             rec_nextup_scroll: ScrollHandle::new(),
             cast_scroll: ScrollHandle::new(),
+            nav_scroll: ScrollHandle::new(),
             youtube_search_input,
             music_search_input,
             details_episode_search_input,
@@ -757,6 +760,9 @@ impl Focusable for CrustyFinApp {
 
 impl Render for CrustyFinApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _perf = crate::perf::span(crate::perf::Span::App);
+        transitions::begin_frame();
+        crate::ui::components::hero_banner::begin_frame();
         window_frame::sync_main_window(window);
         // Images that failed while the server was unreachable are cached as failures by GPUI; once
         // the server answers again, evict them from every image cache so they reload.
@@ -929,6 +935,7 @@ impl Render for CrustyFinApp {
         crate::ui::widgets::virtual_grid::begin_frame(
             f32::from(self.main_scroll.offset().y),
             f32::from(vp.height),
+            f32::from(vp.width),
         );
         let show_details = state.selected_media_for_details.is_some();
         let active_cat = state.active_view_category();
@@ -957,6 +964,7 @@ impl Render for CrustyFinApp {
         let ctx_menu = state.context_menu.clone();
         let txt_menu = state.text_input_menu.clone();
         let inbuilt_player = state.active_inbuilt_player.clone();
+        let player_covers = inbuilt_player.is_some();
         let active_music_snap = if inbuilt_player.is_none() {
             state.music_player.as_ref().map(|mp| mp.player.snapshot())
         } else {
@@ -1110,7 +1118,9 @@ impl Render for CrustyFinApp {
                             }
                         });
                     }))
-                    .child(
+                    // The built-in player covers the whole window, so the browse UI under it is
+                    // not built while it plays: otherwise every video frame would lay it out.
+                    .when(!player_covers, |root| root.child(
                         div()
                             .relative()
                             .flex_1()
@@ -1290,7 +1300,10 @@ impl Render for CrustyFinApp {
                                     .flex()
                                     .flex_col();
 
-                                if hero_is_top {
+                                // Not built once scrolled well past it: it animates on each slide change.
+                                if hero_is_top
+                                    && !crate::ui::widgets::virtual_grid::content_is_far(0.0, backdrop_h)
+                                {
                                     col = col.child(
                                         div()
                                             .id("home-hero-backdrop-layer")
@@ -1306,6 +1319,24 @@ impl Render for CrustyFinApp {
                                 let enabled_sections: Vec<_> =
                                     home_prefs.sections.iter().filter(|s| s.enabled).collect();
                                 for (sec_idx, sec) in enabled_sections.into_iter().enumerate() {
+                                    let item_count = match sec.kind {
+                                        HomeSectionKind::HeroSpotlight => state.hero_items.len(),
+                                        HomeSectionKind::ContinueWatching => state.continue_watching.len(),
+                                        HomeSectionKind::RecentlyAddedMovies => state.recently_added_movies.len(),
+                                        HomeSectionKind::RecentlyAddedShows => state.recently_added_shows.len(),
+                                        HomeSectionKind::RecentlyAddedAll => state.recently_added.len(),
+                                        HomeSectionKind::NextUpEpisodes => state.next_up_shows.len(),
+                                    };
+                                    // Everything that sizes the section, apart from the window
+                                    // size, which lazy_section checks itself.
+                                    let key = gpui::SharedString::from(format!(
+                                        "home-{:?}-{sec_idx}-{item_count}-{hero_is_top}-{}-{}-{}",
+                                        sec.kind,
+                                        metrics.scale,
+                                        metrics.text_scale,
+                                        metrics.hero_height
+                                    ));
+                                    let build = || {
                                     let sec_el = match sec.kind {
                                         HomeSectionKind::HeroSpotlight => {
                                             if hero_is_top && sec_idx == 0 {
@@ -1380,13 +1411,14 @@ impl Render for CrustyFinApp {
                                     } else {
                                         metrics.section_gap
                                     };
-                                    col = col.child(
-                                        div()
-                                            .w_full()
-                                            .relative()
-                                            .when(top_pad > 0.0, |d| d.pt(px(top_pad)))
-                                            .child(sec_el),
-                                    );
+                                    div()
+                                        .w_full()
+                                        .relative()
+                                        .when(top_pad > 0.0, |d| d.pt(px(top_pad)))
+                                        .child(sec_el)
+                                        .into_any_element()
+                                    };
+                                    col = col.child(crate::ui::widgets::virtual_grid::lazy_section(key, build));
                                 }
                                 col
                             }
@@ -1435,9 +1467,9 @@ impl Render for CrustyFinApp {
                         }
                     }),
                     ),
-            )
+            ))
             // Sticky Overlay Top Navigation Bar (hidden behind initial setup wizard)
-            .when(state.active_session.is_some(), |root| {
+            .when(state.active_session.is_some() && !player_covers, |root| {
                 root.child(
                     div()
                         .absolute()
@@ -1447,6 +1479,7 @@ impl Render for CrustyFinApp {
                         .child(render_top_nav(
                             state,
                             entity.clone(),
+                            &self.nav_scroll,
                             &metrics,
                             nav_alpha,
                             details_ambient.as_ref(),

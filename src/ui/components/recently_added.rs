@@ -81,18 +81,26 @@ pub fn render_recently_added_feed(
                 .flex()
                 .flex_row()
                 .gap(px(gap))
-                .children(items.iter().map(|m| {
-                    render_poster_card_scaled(
-                        m,
-                        id_prefix,
-                        Some(card_w),
-                        card_h,
-                        card_title_px,
-                        card_sub_px,
-                        ui_scale,
-                        entity.clone(),
-                    )
-                })),
+                .children(crate::ui::widgets::virtual_grid::strip_items(
+                    scroll_handle,
+                    items.len(),
+                    header_pad_x,
+                    card_w,
+                    gap,
+                    |i| {
+                        render_poster_card_scaled(
+                            &items[i],
+                            id_prefix,
+                            Some(card_w),
+                            card_h,
+                            card_title_px,
+                            card_sub_px,
+                            ui_scale,
+                            entity.clone(),
+                        )
+                        .into_any_element()
+                    },
+                )),
         )
         .into_any_element()
 }

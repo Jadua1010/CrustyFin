@@ -1000,6 +1000,7 @@ impl CrustyFinState {
     /// one server this is that server's lists as they came.
     pub(super) fn rebuild_merged_content(&mut self) {
         self.catalog_revision = self.catalog_revision.wrapping_add(1);
+        super::forget_catalog_memos();
         let order: Vec<String> = self
             .federated_sessions
             .iter()
@@ -1077,10 +1078,8 @@ impl CrustyFinState {
             self.hero_index = 0;
             self.prev_hero_index = None;
             self.hero_elapsed_ms = 0;
-            self.hero_anim_start_ms = 0;
             self.hero_hover_mask = 0;
             self.hero_hovered = false;
-            self.hero_resume_epoch = self.hero_resume_epoch.wrapping_add(1);
         } else if self.hero_index >= self.hero_items.len() {
             self.hero_index = 0;
         }

@@ -1,5 +1,6 @@
 use gpui::{
-    CursorStyle, Entity, Hsla, IntoElement, MouseButton, SharedString, div, prelude::*, px,
+    CursorStyle, Entity, Hsla, IntoElement, MouseButton, ScrollHandle, SharedString, div, prelude::*,
+    px,
 };
 use crate::ui::widgets::ellipsis_text::ellipsis;
 
@@ -13,9 +14,12 @@ use crate::ui::theme::{
 use crate::ui::transitions;
 use crate::ui::widgets::cover_image::circle_avatar_img;
 
+/// `nav_scroll` scrolls the view pills; it outlives frames that do not build the nav (under the
+/// built-in player), which would otherwise reset the pills to the start.
 pub fn render_top_nav(
     state: &CrustyFinState,
     entity: Entity<CrustyFinState>,
+    nav_scroll: &ScrollHandle,
     metrics: &DisplayMetrics,
     nav_alpha: f32,
     ambient: Option<&AmbientPagePalette>,
@@ -99,6 +103,7 @@ pub fn render_top_nav(
                 .py(px(v_pad))
                 .px(px(h_pad))
                 .overflow_x_scroll()
+                .track_scroll(nav_scroll)
                 .flex()
                 .items_center()
                 .gap(px(metrics.s(if compact { 5. } else { 8. })))

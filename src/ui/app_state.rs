@@ -359,9 +359,9 @@ pub struct CrustyFinState {
     pub hero_index: usize,
     pub prev_hero_index: Option<usize>,
     pub hero_transition_epoch: u64,
+    /// When the hero last changed slide, for its change animations.
+    pub hero_changed_at: Option<std::time::Instant>,
     pub hero_elapsed_ms: u64,
-    pub hero_anim_start_ms: u64,
-    pub hero_resume_epoch: u64,
     pub hero_hover_mask: u8,
     pub hero_hovered: bool,
     pub continue_watching: Vec<MediaItem>,
@@ -545,9 +545,8 @@ impl CrustyFinState {
             hero_index: 0,
             prev_hero_index: None,
             hero_transition_epoch: 0,
+            hero_changed_at: None,
             hero_elapsed_ms: 0,
-            hero_anim_start_ms: 0,
-            hero_resume_epoch: 0,
             hero_hover_mask: 0,
             hero_hovered: false,
             continue_watching: Vec::new(),
@@ -911,9 +910,8 @@ impl CrustyFinState {
         self.hero_index = 0;
         self.prev_hero_index = None;
         self.hero_transition_epoch = 0;
+        self.hero_changed_at = None;
         self.hero_elapsed_ms = 0;
-        self.hero_anim_start_ms = 0;
-        self.hero_resume_epoch = 0;
         self.hero_hover_mask = 0;
         self.hero_hovered = false;
         self.continue_watching.clear();
@@ -1704,6 +1702,7 @@ impl CrustyFinState {
                     merged
                 };
                 state.library_loading.remove(&view.id);
+                forget_catalog_memos();
                 state.library_items.insert(view.id.clone(), items);
                 cx.notify();
             });
@@ -2132,23 +2131,24 @@ impl CrustyFinState {
             self.hero_index = 0;
             self.prev_hero_index = None;
             self.hero_elapsed_ms = 0;
-            self.hero_anim_start_ms = 0;
             return;
         }
         let target = next_idx % self.hero_items.len();
         self.hero_elapsed_ms = 0;
-        self.hero_anim_start_ms = 0;
-        self.hero_resume_epoch = self.hero_resume_epoch.wrapping_add(1);
         if target != self.hero_index {
             self.prev_hero_index = Some(self.hero_index % self.hero_items.len());
             self.hero_index = target;
             self.hero_transition_epoch = self.hero_transition_epoch.wrapping_add(1);
+            self.hero_changed_at = Some(std::time::Instant::now());
         }
     }
 
+    /// Sets or clears the hover of the hero controls in `control_bit` (one or more
+    /// `hero_banner::HOVER_*` bits). Returns whether the hero as a whole changed hover.
     pub fn apply_hero_control_hover(&mut self, control_bit: u8, hovered: bool) -> bool {
         let was_hovered = self.hero_hovered;
         if hovered {
+            crate::ui::components::hero_banner::note_hovered(control_bit);
             self.hero_hover_mask |= control_bit;
         } else {
             self.hero_hover_mask &= !control_bit;
@@ -2156,10 +2156,6 @@ impl CrustyFinState {
         let now_hovered = self.hero_hover_mask != 0;
         if was_hovered != now_hovered {
             self.hero_hovered = now_hovered;
-            self.hero_anim_start_ms = self.hero_elapsed_ms.min(6500);
-            if !now_hovered {
-                self.hero_resume_epoch = self.hero_resume_epoch.wrapping_add(1);
-            }
             return true;
         }
         false
@@ -2175,27 +2171,42 @@ impl CrustyFinState {
         if self.hero_hover_mask != 0 || self.hero_hovered {
             self.hero_hover_mask = 0;
             self.hero_hovered = false;
-            self.hero_anim_start_ms = self.hero_elapsed_ms.min(6500);
-            self.hero_resume_epoch = self.hero_resume_epoch.wrapping_add(1);
         }
     }
 
+    /// Advances the hero carousel clock. Returns true when Home must redraw: on a slide change,
+    /// and every `HERO_PILL_STEP_MS` while the progress pill fills on screen.
     pub fn tick_hero_auto_advance(&mut self, delta_ms: u64) -> bool {
+        use crate::ui::components::hero_banner::{
+            HERO_PILL_STEP_MS, HERO_ROTATE_MS, pill_on_screen, take_unbuilt_controls,
+        };
+        // A control some frame did not build (scrolled away, turned off in Settings, under the
+        // player, or gone when one slide is left) can no longer be hovered: GPUI reports a
+        // hover ending only to controls it builds.
+        let unbuilt = take_unbuilt_controls();
+        if unbuilt != 0 {
+            self.apply_hero_control_hover(unbuilt, false);
+        }
         let home_visible = self.active_view_id == "home"
             && self.selected_media_for_details.is_none()
             && self.active_modal.is_none()
-            && self.context_menu.is_none();
+            && self.context_menu.is_none()
+            && self.active_inbuilt_player.is_none();
+        // Under a modal or context menu the hero stays built, so GPUI still reports its hover
+        // ending: clearing it here would let the carousel run on under a cursor still resting
+        // on it once the modal closes (by keyboard, without a mouse move).
         if !home_visible {
-            self.clear_hero_hover();
             return false;
         }
         if !self.hero_hovered && self.hero_items.len() > 1 {
+            let before = self.hero_elapsed_ms;
             self.hero_elapsed_ms = self.hero_elapsed_ms.saturating_add(delta_ms);
-            if self.hero_elapsed_ms >= 6500 {
+            if self.hero_elapsed_ms >= HERO_ROTATE_MS {
                 let next = self.hero_index + 1;
                 self.set_hero_index(next);
                 return true;
             }
+            return pill_on_screen() && before / HERO_PILL_STEP_MS != self.hero_elapsed_ms / HERO_PILL_STEP_MS;
         }
         false
     }
@@ -4351,7 +4362,81 @@ fn shuffle_slice_deterministic<T>(slice: &mut [T], seed: u64) {
 
 // Rendering the grid only needs references. Cloning a whole library on every
 // trackpad tick also copies each title's source, stream and cast metadata.
+/// A cheap fingerprint of everything the catalog filters and sorts read, so their results can be
+/// reused across frames: the library pages render on every scroll frame, and sorting a large
+/// library (lowercasing every title) each time showed up in profiles.
+fn catalog_fingerprint(items: &[MediaItem]) -> u64 {
+    let mut h = (items.as_ptr() as u64) ^ ((items.len() as u64) << 40);
+    let mut mix = |x: u64| h = (h.rotate_left(5) ^ x).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    for m in items {
+        mix(m.title.as_ptr() as u64 ^ ((m.title.len() as u64) << 48));
+        mix(m.genres.as_ptr() as u64 ^ ((m.genres.len() as u64) << 48));
+        mix(m.series_title.as_ref().map_or(0, |t| t.as_ptr() as u64));
+        mix(m.year as u64 ^ ((m.duration_minutes as u64) << 20));
+        mix(m.community_rating.map_or(u64::MAX, |r| r.to_bits() as u64)
+            ^ ((m.is_played == Some(true)) as u64) << 33
+            ^ ((m.is_favorite == Some(true)) as u64) << 34);
+    }
+    h
+}
+
+type CatalogKey = (u64, CatalogFilterMode, CatalogSortBy, Option<String>, String);
+
+thread_local! {
+    /// The last few catalog orders and genre lists, by input.
+    static CATALOG_ORDERS: MemoSlots<CatalogKey, [usize]> = const { std::cell::RefCell::new(Vec::new()) };
+    static CATALOG_GENRES: MemoSlots<u64, [String]> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+const CATALOG_MEMO_SLOTS: usize = 6;
+
+/// Drops the memoized catalog orders and genre lists. Their fingerprint keys on where titles and
+/// genres sit in memory, which a newly loaded list may reuse, so call this wherever a catalog list
+/// is replaced. (Played and favourite changes in place are fingerprinted by value.)
+fn forget_catalog_memos() {
+    CATALOG_ORDERS.with_borrow_mut(Vec::clear);
+    CATALOG_GENRES.with_borrow_mut(Vec::clear);
+}
+
+type MemoSlots<K, V> = std::cell::RefCell<Vec<(K, std::rc::Rc<V>)>>;
+
+fn memoized<K: PartialEq, V: ?Sized>(
+    slots: &'static std::thread::LocalKey<MemoSlots<K, V>>,
+    key: K,
+    compute: impl FnOnce() -> std::rc::Rc<V>,
+) -> std::rc::Rc<V> {
+    if let Some(hit) = slots.with_borrow(|v| v.iter().find(|(k, _)| *k == key).map(|(_, r)| r.clone())) {
+        return hit;
+    }
+    let value = compute();
+    slots.with_borrow_mut(|v| {
+        if v.len() >= CATALOG_MEMO_SLOTS {
+            v.remove(0);
+        }
+        v.push((key, value.clone()));
+    });
+    value
+}
+
 pub fn filter_and_sort_catalog<'a>(
+    items: &'a [MediaItem],
+    filter: CatalogFilterMode,
+    sort: CatalogSortBy,
+    genre: Option<&str>,
+    query: &str,
+) -> Vec<&'a MediaItem> {
+    let key = (catalog_fingerprint(items), filter, sort, genre.map(str::to_owned), query.to_owned());
+    let order = memoized(&CATALOG_ORDERS, key, || {
+        let base = items.as_ptr();
+        filter_and_sort_catalog_uncached(items, filter, sort, genre, query)
+            .into_iter()
+            .map(|m| (m as *const MediaItem as usize - base as usize) / std::mem::size_of::<MediaItem>())
+            .collect()
+    });
+    order.iter().filter_map(|&i| items.get(i)).collect()
+}
+
+fn filter_and_sort_catalog_uncached<'a>(
     items: &'a [MediaItem],
     filter: CatalogFilterMode,
     sort: CatalogSortBy,
@@ -4417,6 +4502,13 @@ pub fn filter_and_sort_catalog<'a>(
 }
 
 pub fn collect_sorted_genres(items: &[MediaItem]) -> Vec<String> {
+    memoized(&CATALOG_GENRES, catalog_fingerprint(items), || {
+        collect_sorted_genres_uncached(items).into()
+    })
+    .to_vec()
+}
+
+fn collect_sorted_genres_uncached(items: &[MediaItem]) -> Vec<String> {
     let has_capitalized = items.iter().any(|m| {
         m.genres
             .iter()

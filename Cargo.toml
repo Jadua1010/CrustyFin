@@ -65,3 +65,9 @@ winresource = "0.1"
 libc = ">=0.2.183, <0.2.190"
 # Already in the tree through gpui's xdg-portal support; used to keep the screen awake during playback.
 zbus = "5"
+
+[profile.release]
+# One codegen unit with fat LTO lets the compiler inline across crates (GPUI layout and paint
+# run every frame). Slower release builds, faster app.
+lto = "fat"
+codegen-units = 1
