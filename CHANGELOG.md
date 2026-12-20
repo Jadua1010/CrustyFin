@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.3] - 2026-12-20
+
+### Changed
+- **Much lighter on the CPU and battery**: CrustyFin now redraws only when something on screen changes, and builds less each time. In scripted tests against 0.9.2, its UI thread used about 80% less processor time on Windows. On an M1 MacBook Air its UI thread used about 70% less processor time, and the app as a whole used about 80% less energy, including about 75% less during playback.
+  - **Home sitting idle** no longer redraws on every screen refresh (60 or more times a second). It redraws about seven times a second to move the carousel's progress bar, and hardly at all when the carousel is scrolled away or turned off.
+  - **During playback**, the window redraws once per video frame instead of once per screen refresh, and the library hidden under the player is no longer redrawn with every frame. Picture-in-picture works the same way.
+  - **Home** builds only the sections and cards near the screen. Off-screen cards and sections are replaced by space of the same size, and cards further along a row load their artwork as you scroll near them.
+  - **Library pages** sort and filter only when the list or your choices change, not on every scroll frame.
+  - **Memory**: in the same Mac tests CrustyFin used up to about a quarter less memory on Home, and about 5% less on library pages and during playback.
+  - **Release builds** use whole-program optimization (fat LTO).
+
+### Fixed
+- **Home carousel**: when you come back to Home, its progress bar carries on where it was instead of starting over, and the last slide change no longer plays again. The carousel also waits while the player is open.
+- **Player timers after closing**: closing the player or picture-in-picture now stops their background timers. Before, each one kept waking the app 20 times a second until you quit.
+
 ## [0.9.2] - 2026-12-18
 
 ### Added
@@ -170,7 +185,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - Inbuilt `libmpv` player, redesigned series layout, Picture-in-Picture mode, and UI polish.
 
-[Unreleased]: https://github.com/denindavis01/CrustyFin/compare/v0.9.2...HEAD
+[Unreleased]: https://github.com/denindavis01/CrustyFin/compare/v0.9.3...HEAD
+[0.9.3]: https://github.com/denindavis01/CrustyFin/compare/v0.9.2...v0.9.3
 [0.9.2]: https://github.com/denindavis01/CrustyFin/compare/v0.9.1...v0.9.2
 [0.9.1]: https://github.com/denindavis01/CrustyFin/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/denindavis01/CrustyFin/compare/v0.8.0...v0.9.0
