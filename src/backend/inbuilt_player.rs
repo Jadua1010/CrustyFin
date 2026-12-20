@@ -425,6 +425,24 @@ pub struct PlayerSnapshot {
     pub file_loaded: bool,
     pub eof_reached: bool,
     pub error: Option<String>,
+    /// The video's display aspect ratio (width / height, pixel aspect applied), once mpv knows it.
+    pub video_aspect: Option<f64>,
+    /// Clockwise rotation from the file's metadata, in degrees. mpv applies it when drawing.
+    pub video_rotate: i64,
+}
+
+impl PlayerSnapshot {
+    /// Width / height of the picture as shown, with any 90-degree rotation applied.
+    pub fn shown_aspect(&self) -> Option<f64> {
+        let aspect = self
+            .video_aspect
+            .filter(|a| a.is_finite() && *a > 0.01 && *a < 100.0)?;
+        Some(if self.video_rotate.rem_euclid(180) == 90 {
+            1.0 / aspect
+        } else {
+            aspect
+        })
+    }
 }
 
 pub struct RawVideoFrame {
@@ -661,6 +679,8 @@ impl InbuiltMpvPlayer {
             file_loaded: false,
             eof_reached: false,
             error: None,
+            video_aspect: None,
+            video_rotate: 0,
         }));
 
         let latest_frame = Arc::new(Mutex::new(None));
@@ -784,6 +804,8 @@ impl InbuiltMpvPlayer {
             file_loaded: false,
             eof_reached: false,
             error: None,
+            video_aspect: None,
+            video_rotate: 0,
         })
     }
 
@@ -1272,6 +1294,8 @@ fn run_mpv_session(
             api.observe(mpv, 11, "demuxer-cache-duration", MPV_FORMAT_DOUBLE);
             api.observe(mpv, 12, "demuxer-cache-time", MPV_FORMAT_DOUBLE);
             api.observe(mpv, 13, "eof-reached", MPV_FORMAT_FLAG);
+            api.observe(mpv, 14, "video-params/aspect", MPV_FORMAT_DOUBLE);
+            api.observe(mpv, 15, "video-params/rotate", MPV_FORMAT_INT64);
 
             if req.audio_only {
                 return Ok((ptr::null_mut(), RenderBackend::Sw));
@@ -1841,6 +1865,21 @@ fn run_mpv_session(
                                 && s.file_loaded {
                                     s.eof_reached = true;
                                 }
+                    }
+                    14 if prop.format == MPV_FORMAT_DOUBLE => {
+                        let val = unsafe { *(prop.data as *const c_double) };
+                        if val.is_finite()
+                            && val > 0.0
+                            && let Ok(mut s) = snapshot.lock()
+                        {
+                            s.video_aspect = Some(val);
+                        }
+                    }
+                    15 if prop.format == MPV_FORMAT_INT64 => {
+                        let val = unsafe { *(prop.data as *const i64) };
+                        if let Ok(mut s) = snapshot.lock() {
+                            s.video_rotate = val;
+                        }
                     }
                     _ => {}
                 }

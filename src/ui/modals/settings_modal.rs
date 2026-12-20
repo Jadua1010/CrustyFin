@@ -2998,6 +2998,35 @@ impl Render for SettingsModal {
                                                 ),
                                         )
                                     })
+                                    .when(crate::ui::components::pip_window::can_stay_on_top(), |col| {
+                                        col.child(
+                                            div()
+                                                .flex()
+                                                .flex_col()
+                                                .gap(px(10.))
+                                                .child(
+                                                    div()
+                                                        .text_size(px(crate::ui::theme::ft(12.)))
+                                                        .font_weight(gpui::FontWeight::BOLD)
+                                                        .text_color(colors::text_muted())
+                                                        .child("PICTURE-IN-PICTURE"),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .grid()
+                                                        .grid_cols(2)
+                                                        .gap(px(10.))
+                                                        .child(pip_on_top_card(true, "Keep on Top", "Stay above other windows", prefs.pip_on_top, cx))
+                                                        .child(pip_on_top_card(false, "Normal Window", "Let other windows cover it", prefs.pip_on_top, cx)),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_size(px(crate::ui::theme::ft(11.)))
+                                                        .text_color(colors::text_muted())
+                                                        .child("The pin button at the top of the picture-in-picture window switches this too."),
+                                                ),
+                                        )
+                                    })
                                     .child(
                                         div()
                                             .flex()
@@ -5254,6 +5283,29 @@ fn title_bar_card(
         cx.listener(move |this, _, _, cx| {
             this.app_state.update(cx, |s, cx| {
                 s.media_prefs.hide_title_bar_during_playback = hide;
+                s.save_media_prefs();
+                cx.notify();
+            });
+            this.flash_saved(cx);
+        }),
+    )
+}
+
+fn pip_on_top_card(
+    on_top: bool,
+    title: &'static str,
+    desc: &'static str,
+    cur_on_top: bool,
+    cx: &mut Context<SettingsModal>,
+) -> impl IntoElement {
+    choice_card(
+        format!("st-pip-{}", if on_top { "top" } else { "normal" }),
+        title,
+        desc,
+        cur_on_top == on_top,
+        cx.listener(move |this, _, _, cx| {
+            this.app_state.update(cx, |s, cx| {
+                s.media_prefs.pip_on_top = on_top;
                 s.save_media_prefs();
                 cx.notify();
             });

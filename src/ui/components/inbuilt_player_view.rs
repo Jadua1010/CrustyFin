@@ -12,7 +12,7 @@ use gpui::{
     Corners, CursorStyle, Element, ElementId, Entity, FocusHandle, Focusable, GlobalElementId, Hitbox,
     InspectorElementId, IntoElement, KeyDownEvent, LayoutId, MouseButton, ObjectFit, Pixels, Render,
     RenderImage, ScrollHandle, SharedString, SharedUri, Style, Window, WindowBounds,
-    WindowControlArea, WindowKind, WindowOptions, div, img, linear_color_stop, linear_gradient,
+    WindowKind, WindowOptions, div, img, linear_color_stop, linear_gradient,
     point, prelude::*, px, size,
 };
 use image::{Frame, ImageBuffer, Rgba};
@@ -43,8 +43,6 @@ const SEEK_BAR_IDLE_H: f32 = 4.0;
 const SEEK_BAR_HOVER_H: f32 = 6.0;
 const IDLE_HUD_TIMEOUT_MS: u64 = 2600;
 const PAUSE_SHOWCASE_DELAY_MS: u64 = 2000;
-const PIP_WIDTH_PX: f32 = 464.0;
-const PIP_HEIGHT_PX: f32 = 261.0;
 /// The skip button stays up this long after the playhead enters a segment, then shows only with
 /// the rest of the controls.
 const SKIP_PROMPT_AUTO_HIDE_MS: u64 = 8000;
@@ -1757,10 +1755,11 @@ impl Render for InbuiltPlayerView {
                     .id("inbuilt-video-surface")
                     .absolute()
                     .inset_0()
+                    // The pointer hides with the controls and comes back with them when it moves.
                     .cursor(if hud_visible {
-                        CursorStyle::PointingHand
-                    } else {
                         CursorStyle::Arrow
+                    } else {
+                        CursorStyle::None
                     })
                     .on_mouse_down(
                         MouseButton::Left,
@@ -4431,13 +4430,30 @@ pub struct InbuiltPipView {
     dragging_seek: bool,
     transferred_back: bool,
     is_closed: bool,
+    /// Where the left button went down on the picture, until it either moves far enough to move
+    /// the window or comes up as a click.
+    press: Option<gpui::Point<Pixels>>,
+    /// Whether it was paused before the last click toggled it, to put back if the click turns out
+    /// to be the first of a double-click.
+    pre_click_paused: Option<bool>,
+    /// When the last window move started; a click right after it isn't half of a double-click.
+    moved_at: Option<Instant>,
+    /// The video shape the window keeps, once known.
+    applied_aspect: Option<f64>,
+    /// Whether the window is being kept above others.
+    on_top: bool,
 }
+
+/// How far the pointer moves with the button down before a press on the picture moves the window.
+const PIP_MOVE_THRESHOLD_PX: f32 = 4.0;
 
 impl InbuiltPipView {
     fn new(
         app_state: Entity<CrustyFinState>,
         session: InbuiltPlaybackSession,
         main_win_handle: AnyWindowHandle,
+        applied_aspect: Option<f64>,
+        on_top: bool,
         cx: &mut Context<Self>,
     ) -> Self {
         let snapshot = session.player.snapshot();
@@ -4514,7 +4530,19 @@ impl InbuiltPipView {
                         return;
                     }
 
-                    if new_seq != this.last_frame_seq || pos_changed || ticks.is_multiple_of(6) {
+                    // The window takes a new shape or pin setting when it next draws.
+                    let shape_changed = snap.shown_aspect().is_some_and(|a| {
+                        this.applied_aspect
+                            .is_none_or(|b| (a / b - 1.0).abs() > 0.01)
+                    });
+                    let pin_changed = this.app_state.read(cx).media_prefs.pip_on_top != this.on_top;
+
+                    if new_seq != this.last_frame_seq
+                        || pos_changed
+                        || shape_changed
+                        || pin_changed
+                        || ticks.is_multiple_of(6)
+                    {
                         cx.notify();
                     }
                 });
@@ -4539,7 +4567,102 @@ impl InbuiltPipView {
             dragging_seek: false,
             transferred_back: false,
             is_closed: false,
+            press: None,
+            pre_click_paused: None,
+            moved_at: None,
+            applied_aspect,
+            on_top,
         }
+    }
+
+    /// Gives the window the video's shape when it becomes known or changes, and applies the
+    /// "keep on top" setting when it changes (from the pin button or Settings).
+    fn sync_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(aspect) = self.snapshot.shown_aspect()
+            && self
+                .applied_aspect
+                .is_none_or(|old| (aspect / old - 1.0).abs() > 0.01)
+        {
+            self.applied_aspect = Some(aspect);
+            super::pip_window::keep_aspect(window, aspect);
+            let vp = window.viewport_size();
+            let area = f64::from(f32::from(vp.width)) * f64::from(f32::from(vp.height));
+            let (w, h) = super::pip_window::size_for(aspect, area);
+            window.resize(size(px(w as f32), px(h as f32)));
+        }
+        let on_top = self.app_state.read(cx).media_prefs.pip_on_top;
+        if on_top != self.on_top {
+            self.on_top = on_top;
+            super::pip_window::set_on_top(window, on_top);
+        }
+    }
+
+    fn toggle_on_top(&mut self, cx: &mut Context<Self>) {
+        self.app_state.update(cx, |state, cx| {
+            state.media_prefs.pip_on_top = !state.media_prefs.pip_on_top;
+            state.save_media_prefs();
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    /// A left press on the picture: a double-click returns to the full player; anything else waits
+    /// to see whether it is a click (play/pause) or a drag (moves the window).
+    fn press_picture(
+        &mut self,
+        ev: &gpui::MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.focus_handle.focus(window);
+        let just_moved = self
+            .moved_at
+            .is_some_and(|t| t.elapsed() < Duration::from_millis(500));
+        if ev.click_count >= 2 && !just_moved {
+            self.press = None;
+            // The first click of the two paused or resumed it: undo that.
+            if let Some(was_paused) = self.pre_click_paused.take()
+                && let Some(sess) = self.session.as_ref()
+            {
+                sess.player.set_paused(was_paused);
+            }
+            self.expand_to_full(window, cx);
+            return;
+        }
+        self.press = Some(ev.position);
+    }
+
+    fn drag_picture(
+        &mut self,
+        ev: &gpui::MouseMoveEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(start) = self.press else {
+            return;
+        };
+        if ev.pressed_button != Some(MouseButton::Left) {
+            self.press = None;
+            return;
+        }
+        let d = ev.position - start;
+        if f32::from(d.x).hypot(f32::from(d.y)) >= PIP_MOVE_THRESHOLD_PX {
+            self.press = None;
+            self.pre_click_paused = None;
+            self.moved_at = Some(Instant::now());
+            super::pip_window::begin_move(window, cx);
+        }
+    }
+
+    fn release_picture(&mut self, cx: &mut Context<Self>) {
+        if self.press.take().is_none() {
+            return;
+        }
+        if let Some(sess) = self.session.as_ref() {
+            self.pre_click_paused = Some(self.snapshot.paused);
+            sess.player.toggle_pause();
+        }
+        cx.notify();
     }
 
     fn pull_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -4684,8 +4807,10 @@ impl Render for InbuiltPipView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _perf = crate::perf::span(crate::perf::Span::Pip);
         self.pull_frame(window, cx);
+        self.sync_window(window, cx);
         let snap = self.snapshot.clone();
         let hovered = window.is_window_hovered() || snap.paused || self.dragging_seek;
+        let on_top = self.on_top;
         let (progress_frac, cached_frac) = compute_seek_fractions(
             snap.position_secs,
             snap.cache_end_secs,
@@ -4724,26 +4849,28 @@ impl Render for InbuiltPipView {
                     this.dragging_seek = false;
                     cx.notify();
                 }
+                this.release_picture(cx);
             }))
-            // Video frame surface (click toggles pause, double-click expands)
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, _| {
+                this.press = None;
+            }))
+            // The picture, and the top strip over it: a click plays or pauses, a double-click
+            // returns to the full player, and a drag moves the window.
             .child(
                 div()
                     .id("pip-video-surface")
                     .absolute()
                     .inset_0()
-                    .cursor(CursorStyle::PointingHand)
+                    .cursor(CursorStyle::Arrow)
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, ev: &gpui::MouseDownEvent, window, cx| {
-                            this.focus_handle.focus(window);
-                            if ev.click_count >= 2 {
-                                this.expand_to_full(window, cx);
-                            } else if let Some(sess) = this.session.as_ref() {
-                                sess.player.toggle_pause();
-                            }
-                            cx.notify();
+                            this.press_picture(ev, window, cx);
                         }),
                     )
+                    .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, window, cx| {
+                        this.drag_picture(ev, window, cx);
+                    }))
                     .child(VideoFrameElement {
                         frame: self.current_frame.clone(),
                         viewport_px: self.viewport_px.clone(),
@@ -4781,7 +4908,7 @@ impl Render for InbuiltPipView {
                         ),
                 )
             })
-            // Always-present top drag grip + Expand / Close hover buttons
+            // Return / title / pin / close. Presses between the buttons reach the picture below.
             .child(
                 div()
                     .id("pip-top-bar")
@@ -4818,14 +4945,10 @@ impl Render for InbuiltPipView {
                                 }),
                             )),
                     )
-                    // Dedicated OS Window Drag Strip (never overlaps clickable buttons)
                     .child(
                         div()
-                            .id("pip-drag-handle")
                             .flex_1()
                             .h_full()
-                            .window_control_area(WindowControlArea::Drag)
-                            .map(crate::ui::widgets::window_frame::drag_moves_window)
                             .flex()
                             .items_center()
                             .justify_center()
@@ -4843,8 +4966,17 @@ impl Render for InbuiltPipView {
                     )
                     .child(
                         div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
                             .when(!hovered, |w| w.opacity(0.01))
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .when(super::pip_window::can_stay_on_top(), |row| {
+                                row.child(pip_pin_button(
+                                    on_top,
+                                    cx.listener(|this, _, _, cx| this.toggle_on_top(cx)),
+                                ))
+                            })
                             .child(pip_mini_button(
                                 "pip-close-btn",
                                 IconName::X,
@@ -5046,8 +5178,18 @@ fn open_pip_window(
     main_hwnd_raw: Option<isize>,
     app: &mut App,
 ) -> anyhow::Result<()> {
-    let pip_w = px(PIP_WIDTH_PX);
-    let pip_h = px(PIP_HEIGHT_PX);
+    use super::pip_window;
+
+    // In the video's shape from the start when it is known (it is, coming from the player).
+    let aspect = session.player.snapshot().shown_aspect();
+    let on_top = app_state.read(app).media_prefs.pip_on_top;
+    let (default_w, default_h) = pip_window::DEFAULT_SIZE;
+    let (w, h) = aspect.map_or(pip_window::DEFAULT_SIZE, |a| {
+        pip_window::size_for(a, default_w * default_h)
+    });
+    let (min_w, min_h) = aspect.map_or(pip_window::MIN_SIZE, pip_window::min_size_for);
+    let pip_w = px(w as f32);
+    let pip_h = px(h as f32);
     let target_display = target_display_id
         .and_then(|id| app.displays().into_iter().find(|d| d.id() == id))
         .or_else(|| app.primary_display());
@@ -5068,7 +5210,7 @@ fn open_pip_window(
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         display_id: target_display.as_ref().map(|d| d.id()),
-        window_min_size: Some(size(px(320.), px(180.))),
+        window_min_size: Some(size(px(min_w as f32), px(min_h as f32))),
         titlebar: Some(gpui::TitlebarOptions {
             title: Some(pip_title.clone().into()),
             appears_transparent: true,
@@ -5093,11 +5235,24 @@ fn open_pip_window(
     let st_clone = app_state.clone();
     let handle = app.open_window(options, |win, app| {
         crate::apply_window_title(win, &pip_title);
-        configure_pip_window_topmost(win, main_hwnd_raw);
+        pip_window::prepare(win);
+        if let Some(a) = aspect {
+            pip_window::keep_aspect(win, a);
+        }
+        place_pip_window(win, main_hwnd_raw, on_top);
         win.defer(app, move |win, _cx| {
-            configure_pip_window_topmost(win, main_hwnd_raw);
+            place_pip_window(win, main_hwnd_raw, on_top);
         });
-        let ent = app.new(|cx| InbuiltPipView::new(st_clone, session.clone(), main_win_handle, cx));
+        let ent = app.new(|cx| {
+            InbuiltPipView::new(
+                st_clone,
+                session.clone(),
+                main_win_handle,
+                aspect,
+                on_top,
+                cx,
+            )
+        });
         created_entity = Some(ent.clone());
         ent
     })?;
@@ -5141,8 +5296,10 @@ fn pip_bottom_right_origin(
     (target_ext_x - inset_left, target_ext_y - inset_top)
 }
 
+/// Puts a new picture-in-picture window in the bottom-right corner of the screen the main window
+/// is on, above other windows when `on_top`.
 #[cfg(target_os = "windows")]
-fn configure_pip_window_topmost(window: &mut Window, main_hwnd_raw: Option<isize>) {
+fn place_pip_window(window: &mut Window, main_hwnd_raw: Option<isize>, on_top: bool) {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows::Win32::Foundation::{HWND, RECT};
     use windows::Win32::Graphics::Dwm::{
@@ -5153,8 +5310,9 @@ fn configure_pip_window_topmost(window: &mut Window, main_hwnd_raw: Option<isize
         GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetWindowRect, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOSIZE, SetWindowPos,
+        GetWindowRect, HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOSIZE, SetWindowPos,
     };
+    let z_order = if on_top { HWND_TOPMOST } else { HWND_NOTOPMOST };
 
     let Ok(handle) = HasWindowHandle::window_handle(window) else {
         return;
@@ -5202,7 +5360,7 @@ fn configure_pip_window_topmost(window: &mut Window, main_hwnd_raw: Option<isize
             );
             let _ = SetWindowPos(
                 hwnd,
-                Some(HWND_TOPMOST),
+                Some(z_order),
                 tx,
                 ty,
                 0,
@@ -5212,7 +5370,7 @@ fn configure_pip_window_topmost(window: &mut Window, main_hwnd_raw: Option<isize
         } else {
             let _ = SetWindowPos(
                 hwnd,
-                Some(HWND_TOPMOST),
+                Some(z_order),
                 0,
                 0,
                 0,
@@ -5232,13 +5390,14 @@ fn configure_pip_window_topmost(window: &mut Window, main_hwnd_raw: Option<isize
 
 #[cfg(target_os = "macos")]
 #[allow(unexpected_cfgs)]
-fn configure_pip_window_topmost(window: &mut Window, _main_hwnd_raw: Option<isize>) {
-    use cocoa::appkit::{NSScreen, NSWindow, NSWindowCollectionBehavior};
+fn place_pip_window(window: &mut Window, _main_hwnd_raw: Option<isize>, on_top: bool) {
+    use cocoa::appkit::{NSScreen, NSWindow};
     use cocoa::base::{id, nil};
     use cocoa::foundation::NSPoint;
     use objc::{msg_send, sel, sel_impl};
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
+    super::pip_window::set_on_top(window, on_top);
     let Ok(handle) = HasWindowHandle::window_handle(window) else {
         return;
     };
@@ -5251,15 +5410,6 @@ fn configure_pip_window_topmost(window: &mut Window, _main_hwnd_raw: Option<isiz
         if ns_window == nil {
             return;
         }
-        // NSFloatingWindowLevel = 3 so PiP floats above standard windows.
-        NSWindow::setLevel_(ns_window, 3);
-        // Follow the user to every desktop (Space), and stay up beside a fullscreen window,
-        // as the system's own picture-in-picture does (issue #6).
-        NSWindow::setCollectionBehavior_(
-            ns_window,
-            NSWindowCollectionBehavior::NSWindowCollectionBehaviorCanJoinAllSpaces
-                | NSWindowCollectionBehavior::NSWindowCollectionBehaviorFullScreenAuxiliary,
-        );
         let screen: id = NSWindow::screen(ns_window);
         if screen != nil {
             let vis = NSScreen::visibleFrame(screen);
@@ -5276,7 +5426,7 @@ fn configure_pip_window_topmost(window: &mut Window, _main_hwnd_raw: Option<isiz
 }
 
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-fn configure_pip_window_topmost(_window: &mut Window, _main_hwnd_raw: Option<isize>) {}
+fn place_pip_window(_window: &mut Window, _main_hwnd_raw: Option<isize>, _on_top: bool) {}
 
 // ── Shared Compact UI Widgets & Formatting Helpers ────────────────────────────
 
@@ -5403,6 +5553,41 @@ fn render_skip_confirm(
             Animation::new(Duration::from_millis(220)).with_easing(gpui::ease_out_quint()),
             |el, delta| el.opacity(delta),
         )
+}
+
+/// Keeps the window above others (pin) or lets them cover it (crossed-out pin).
+fn pip_pin_button(
+    on_top: bool,
+    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id("pip-pin-btn")
+        .cursor(CursorStyle::PointingHand)
+        .size(px(26.))
+        .rounded(radii::pill())
+        .bg(if on_top {
+            gpui::rgba(0xFFFFFF30)
+        } else {
+            gpui::rgba(0x00000088)
+        })
+        .hover(|s| s.bg(gpui::rgba(0xFFFFFF40)))
+        .flex()
+        .items_center()
+        .justify_center()
+        .on_click(on_click)
+        .child(icon(
+            if on_top {
+                IconName::Pin
+            } else {
+                IconName::PinOff
+            },
+            13.0,
+            if on_top {
+                colors::white()
+            } else {
+                gpui::rgba(0xFFFFFFB3).into()
+            },
+        ))
 }
 
 fn pip_mini_button(

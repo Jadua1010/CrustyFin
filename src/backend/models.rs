@@ -1229,6 +1229,9 @@ pub struct UserMediaPreferences {
     /// watching or streaming in a window without the minimize/maximize/close buttons showing.
     #[serde(default)]
     pub hide_title_bar_during_playback: bool,
+    /// Keep the picture-in-picture window above other windows.
+    #[serde(default = "default_true")]
+    pub pip_on_top: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1264,6 +1267,7 @@ impl Default for UserMediaPreferences {
             series_intro_choices: std::collections::BTreeMap::new(),
             auto_play_next: true,
             hide_title_bar_during_playback: false,
+            pip_on_top: true,
         }
     }
 }
@@ -2768,6 +2772,8 @@ mod tests {
         assert!(prefs.series_intro_choices.is_empty());
         // Auto-play of the next episode is on for settings saved before it existed.
         assert!(prefs.auto_play_next);
+        // So is keeping picture-in-picture on top, as it always was before it could be turned off.
+        assert!(prefs.pip_on_top);
     }
 
     #[test]

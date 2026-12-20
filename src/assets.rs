@@ -84,6 +84,8 @@ mod tests {
             IconName::WindowMaximize,
             IconName::WindowRestore,
             IconName::PipExit,
+            IconName::Pin,
+            IconName::PinOff,
         ] {
             assert!(EmbeddedAssets::get(name.asset_path()).is_some(), "{name:?}");
         }

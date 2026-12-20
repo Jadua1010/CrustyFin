@@ -10,5 +10,6 @@ pub mod hero_banner;
 pub mod inbuilt_player_view;
 pub mod loading_skeleton;
 pub mod music_player_bar;
+pub mod pip_window;
 pub mod recently_added;
 pub mod top_nav;

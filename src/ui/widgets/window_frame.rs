@@ -326,19 +326,3 @@ pub fn resize_edges(window: &Window) -> Vec<AnyElement> {
     }
     edges
 }
-
-/// Lets a press anywhere on `area` move a window whose desktop doesn't offer a title bar to drag.
-/// On Windows the area is marked as a caption instead; macOS windows move by their own title bar.
-pub fn drag_moves_window<E: InteractiveElement + StatefulInteractiveElement>(area: E) -> E {
-    if cfg!(target_os = "linux") {
-        area.on_mouse_down(MouseButton::Left, |_, _, _| MOVE_ON_DRAG.set(true))
-            .on_mouse_up(MouseButton::Left, |_, _, _| MOVE_ON_DRAG.set(false))
-            .on_mouse_move(|_, window, _| {
-                if MOVE_ON_DRAG.replace(false) {
-                    window.start_window_move();
-                }
-            })
-    } else {
-        area
-    }
-}
