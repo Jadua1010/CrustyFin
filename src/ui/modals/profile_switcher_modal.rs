@@ -305,6 +305,21 @@ fn field(label: &'static str, input: Entity<TextInput>, hint: Option<&'static st
 }
 
 impl ProfileSwitcherModal {
+    /// Escape inside this dialog: backs out of what is open within it and returns `true`, or
+    /// returns `false` when nothing is, so the dialog itself closes.
+    pub fn back_out(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.delete_confirm_server_id.take().is_some() || self.armed_profile.take().is_some() {
+            cx.notify();
+            return true;
+        }
+        if self.mode != ProfileViewMode::Home {
+            // Like its back button; nothing happens while signing in.
+            self.back(cx);
+            return true;
+        }
+        false
+    }
+
     /// `sign_in_to`: open on signing in to that saved server instead of the overview.
     pub fn new(
         app_state: Entity<CrustyFinState>,

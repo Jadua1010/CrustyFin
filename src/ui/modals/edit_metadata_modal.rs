@@ -80,6 +80,18 @@ pub struct EditMetadataModal {
 }
 
 impl EditMetadataModal {
+    /// Escape inside this dialog: backs out of what is open within it and returns `true`, or
+    /// returns `false` when nothing is, so the dialog itself closes.
+    pub fn back_out(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.confirm_refresh || self.confirm_apply_idx.is_some() {
+            self.confirm_refresh = false;
+            self.confirm_apply_idx = None;
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
     pub fn new(
         app_state: Entity<CrustyFinState>,
         item_id: String,

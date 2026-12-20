@@ -70,6 +70,21 @@ pub struct EditImagesModal {
 }
 
 impl EditImagesModal {
+    /// Escape inside this dialog: backs out of what is open within it and returns `true`, or
+    /// returns `false` when nothing is, so the dialog itself closes.
+    pub fn back_out(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.url_prompt_type.take().is_some() || self.confirm_delete_key.take().is_some() {
+            cx.notify();
+            return true;
+        }
+        if self.view == EditImagesView::Search {
+            self.view = EditImagesView::Overview;
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
     pub fn new(
         app_state: Entity<CrustyFinState>,
         item_id: String,

@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Picture-in-picture keeps the video's shape** when it opens and while you resize it from any edge or corner, so a widescreen film or a 4:3 show fills it without black bars. Windows and macOS. On Windows, snapping it to a side of the screen keeps the shape too, and it can no longer be maximized (its return button goes to the full player).
 
 ### Fixed
+- **Esc closes dialogs**: Settings, search and the other dialogs now close with Esc, as their X does. Something open inside one goes first: a click-again confirmation, the image URL box, the theme creator, or a sign-in step, which goes back a step. First-time setup, and the profile picker when no one is signed in, have no X and stay open.
 - **Pointer in the player**: it is an arrow over the video instead of a pointing hand, and it hides when the controls do (on macOS it only changed shape before). Moving the mouse brings both back.
 - **Picture-in-picture on macOS**: the window's close/minimize/zoom buttons no longer sit on top of its button for returning to the full player (it has its own close button), and it appears in Mission Control.
 

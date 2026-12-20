@@ -130,7 +130,7 @@ Customize appearance mode (**System**, **Light**, **Dark**), switch between six 
 | `Alt+Left` / `Backspace` / Mouse Back | Navigate Back |
 | `Alt+Right` / Mouse Forward | Navigate Forward |
 | `F11` | Toggle Fullscreen |
-| `Esc` | Close Modal / Context Menu / Details |
+| `Esc` | Close Dialog (Settings, Search, …) / Menu / Details |
 | `Cmd+Q` | Quit CrustyFin *(macOS)* |
 
 ### Inbuilt Player

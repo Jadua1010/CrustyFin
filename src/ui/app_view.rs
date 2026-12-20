@@ -51,6 +51,7 @@ use crate::ui::widgets::text_input::{self, TextInput, TextInputEvent};
 const SEARCH_INPUT_TEXT_PX: f32 = 12.0;
 const EPISODE_SEARCH_TEXT_PX: f32 = 11.5;
 
+#[derive(Clone)]
 enum MountedModal {
     StartupWizard(Entity<StartupWizardModal>),
     ProfileSwitcher(Entity<ProfileSwitcherModal>),
@@ -529,8 +530,8 @@ impl CrustyFinApp {
         });
     }
 
-    /// Escape and mouse Back can dismiss a text menu above a dialog, but only
-    /// the dialog's X can dismiss the dialog itself.
+    /// Escape and mouse Back can dismiss a text menu above a dialog, but not the dialog itself;
+    /// Escape goes on to `escape_modal` for that.
     fn dismiss_active_overlay(s: &mut CrustyFinState, cx: &mut Context<CrustyFinState>) -> bool {
         if s.text_input_menu.is_some() {
             s.text_input_menu = None;
@@ -587,12 +588,14 @@ impl CrustyFinApp {
             return;
         }
         let mut closed_something = false;
+        let mut over_modal = false;
         self.state.update(cx, |s, cx| {
             if Self::dismiss_active_overlay(s, cx) {
                 closed_something = true;
                 return;
             }
             if s.active_modal.is_some() {
+                over_modal = true;
                 return;
             }
             // Escape closes a details page or music drill-down; it never hops between top-level
@@ -602,9 +605,57 @@ impl CrustyFinApp {
                 closed_something = true;
             }
         });
+        if over_modal {
+            self.escape_modal(cx);
+            return;
+        }
         if closed_something && self.state.read(cx).active_modal.is_none() {
             self.needs_root_focus = true;
         }
+    }
+
+    /// Escape over a dialog: it first backs out of whatever is open inside it (a confirmation, a
+    /// prompt, a sub-page), then closes the way its X does. The first-run wizard has no X, and
+    /// the profile picker has none until someone is signed in, so Escape leaves those open.
+    fn escape_modal(&mut self, cx: &mut Context<Self>) {
+        let showing = self.state.read(cx).active_modal.clone();
+        let Some(showing) = showing else {
+            return;
+        };
+        if self.mounted_modal_key.as_ref() == Some(&showing) {
+            let backed_out = match self.mounted_modal.clone() {
+                Some(MountedModal::Settings(m)) => m.update(cx, |m, cx| m.back_out(cx)),
+                Some(MountedModal::ProfileSwitcher(m)) => m.update(cx, |m, cx| m.back_out(cx)),
+                Some(MountedModal::ServerDashboard(m)) => m.update(cx, |m, cx| m.back_out(cx)),
+                Some(MountedModal::EditImages(m)) => m.update(cx, |m, cx| m.back_out(cx)),
+                Some(MountedModal::EditMetadata(m)) => m.update(cx, |m, cx| m.back_out(cx)),
+                Some(MountedModal::StartupWizard(_))
+                | Some(MountedModal::QuickSearch(_))
+                | Some(MountedModal::MediaInfo(_))
+                | None => false,
+            };
+            if backed_out {
+                return;
+            }
+        }
+        self.state.update(cx, |s, cx| match showing {
+            ActiveModal::StartupWizard => {}
+            ActiveModal::ProfileSwitcher { .. } => {
+                if s.active_session.is_some() {
+                    s.active_modal = None;
+                    cx.notify();
+                }
+            }
+            ActiveModal::Settings(_) => s.dismiss_settings_modal(cx),
+            ActiveModal::QuickSearch
+            | ActiveModal::ServerDashboard
+            | ActiveModal::EditImages { .. }
+            | ActiveModal::EditMetadata { .. }
+            | ActiveModal::MediaInfo(..) => {
+                s.active_modal = None;
+                cx.notify();
+            }
+        });
     }
 
     fn handle_root_key_down(
@@ -827,6 +878,16 @@ impl Render for CrustyFinApp {
             self.needs_root_focus = false;
             self.focus_handle.focus(window);
         }
+        // A focused field can stop being drawn, as when a dialog goes to another page, and GPUI
+        // then sends keys nowhere: Escape and the shortcuts stop working. Once this frame is
+        // drawn, if focus hasn't moved since and nothing drawn holds it, the root takes it.
+        let root = self.focus_handle.clone();
+        let focus_at_render = window.focused(cx);
+        window.on_next_frame(move |window, cx| {
+            if window.focused(cx) == focus_at_render && !root.contains_focused(window, cx) {
+                window.focus(&root);
+            }
+        });
 
         self.artwork.warm(&self.state, &self.main_image_cache, window, cx);
 

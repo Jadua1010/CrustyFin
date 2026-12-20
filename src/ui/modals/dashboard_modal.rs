@@ -35,6 +35,16 @@ pub struct ServerDashboardModal {
 }
 
 impl ServerDashboardModal {
+    /// Escape inside this dialog: backs out of what is open within it and returns `true`, or
+    /// returns `false` when nothing is, so the dialog itself closes.
+    pub fn back_out(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.pending_confirm.take().is_some() {
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
     pub fn new(app_state: Entity<CrustyFinState>, cx: &mut Context<Self>) -> Self {
         let mut this = Self {
             app_state,
