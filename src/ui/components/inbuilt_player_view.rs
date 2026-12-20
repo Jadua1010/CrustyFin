@@ -4430,14 +4430,16 @@ pub struct InbuiltPipView {
     dragging_seek: bool,
     transferred_back: bool,
     is_closed: bool,
-    /// Where the left button went down on the picture, until it either moves far enough to move
+    /// A left press on the picture or the controls bar, until it either moves far enough to move
     /// the window or comes up as a click.
-    press: Option<gpui::Point<Pixels>>,
-    /// Whether it was paused before the last click toggled it, to put back if the click turns out
-    /// to be the first of a double-click.
-    pre_click_paused: Option<bool>,
+    press: Option<PipPress>,
+    /// Whether it was paused before the last click on the picture toggled it, and when, to put
+    /// back if that click turns out to be the first of a double-click.
+    pre_click_paused: Option<(bool, Instant)>,
     /// When the last window move started; a click right after it isn't half of a double-click.
     moved_at: Option<Instant>,
+    /// Where the pointer was when the last window move started (see `drag_picture`).
+    moved_from: Option<gpui::Point<Pixels>>,
     /// The video shape the window keeps, once known.
     applied_aspect: Option<f64>,
     /// Whether the window is being kept above others.
@@ -4446,6 +4448,14 @@ pub struct InbuiltPipView {
 
 /// How far the pointer moves with the button down before a press on the picture moves the window.
 const PIP_MOVE_THRESHOLD_PX: f32 = 4.0;
+
+/// A left press in the picture-in-picture window that may yet move it.
+#[derive(Clone, Copy)]
+struct PipPress {
+    at: gpui::Point<Pixels>,
+    /// On the picture, where a click plays or pauses; on the controls bar, a click does nothing.
+    on_picture: bool,
+}
 
 impl InbuiltPipView {
     fn new(
@@ -4570,6 +4580,7 @@ impl InbuiltPipView {
             press: None,
             pre_click_paused: None,
             moved_at: None,
+            moved_from: None,
             applied_aspect,
             on_top,
         }
@@ -4615,13 +4626,14 @@ impl InbuiltPipView {
         cx: &mut Context<Self>,
     ) {
         self.focus_handle.focus(window);
-        let just_moved = self
-            .moved_at
-            .is_some_and(|t| t.elapsed() < Duration::from_millis(500));
+        let double_click = super::pip_window::double_click_time();
+        // The press that started a move and the next click can be quick enough to count as two.
+        let just_moved = self.moved_at.is_some_and(|t| t.elapsed() < double_click);
         if ev.click_count >= 2 && !just_moved {
             self.press = None;
             // The first click of the two paused or resumed it: undo that.
-            if let Some(was_paused) = self.pre_click_paused.take()
+            if let Some((was_paused, at)) = self.pre_click_paused.take()
+                && at.elapsed() < double_click
                 && let Some(sess) = self.session.as_ref()
             {
                 sess.player.set_paused(was_paused);
@@ -4629,7 +4641,19 @@ impl InbuiltPipView {
             self.expand_to_full(window, cx);
             return;
         }
-        self.press = Some(ev.position);
+        self.press = Some(PipPress {
+            at: ev.position,
+            on_picture: true,
+        });
+    }
+
+    /// A left press on the controls bar, between its buttons: it can move the window too.
+    fn press_controls_bar(&mut self, ev: &gpui::MouseDownEvent, window: &mut Window) {
+        self.focus_handle.focus(window);
+        self.press = Some(PipPress {
+            at: ev.position,
+            on_picture: false,
+        });
     }
 
     fn drag_picture(
@@ -4638,28 +4662,37 @@ impl InbuiltPipView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(start) = self.press else {
+        let Some(press) = self.press else {
             return;
         };
         if ev.pressed_button != Some(MouseButton::Left) {
             self.press = None;
             return;
         }
-        let d = ev.position - start;
+        // On macOS GPUI repeats the last move made with the button held until it sees the button
+        // come up, which the system can keep from it after moving the window; a repeat of the move
+        // that started that is not the pointer moving.
+        if self.moved_from == Some(ev.position) {
+            return;
+        }
+        let d = ev.position - press.at;
         if f32::from(d.x).hypot(f32::from(d.y)) >= PIP_MOVE_THRESHOLD_PX {
             self.press = None;
             self.pre_click_paused = None;
             self.moved_at = Some(Instant::now());
+            self.moved_from = Some(ev.position);
             super::pip_window::begin_move(window, cx);
         }
     }
 
     fn release_picture(&mut self, cx: &mut Context<Self>) {
-        if self.press.take().is_none() {
+        let Some(press) = self.press.take() else {
             return;
-        }
-        if let Some(sess) = self.session.as_ref() {
-            self.pre_click_paused = Some(self.snapshot.paused);
+        };
+        if press.on_picture
+            && let Some(sess) = self.session.as_ref()
+        {
+            self.pre_click_paused = Some((self.snapshot.paused, Instant::now()));
             sess.player.toggle_pause();
         }
         cx.notify();
@@ -5005,7 +5038,15 @@ impl Render for InbuiltPipView {
                             linear_color_stop(gpui::rgba(0x000000E4), 0.0),
                             linear_color_stop(gpui::rgba(0x00000000), 1.0),
                         ))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        // Between the seek bar and buttons, a drag moves the window (a click does
+                        // nothing here).
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, ev: &gpui::MouseDownEvent, window, cx| {
+                                this.press_controls_bar(ev, window);
+                                cx.stop_propagation();
+                            }),
+                        )
                         .flex()
                         .flex_col()
                         .gap(px(6.))
@@ -5023,6 +5064,7 @@ impl Render for InbuiltPipView {
                                     cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| {
                                         this.dragging_seek = true;
                                         this.seek_at_mouse_x(ev.position.x);
+                                        cx.stop_propagation();
                                         cx.notify();
                                     }),
                                 )
@@ -5071,6 +5113,9 @@ impl Render for InbuiltPipView {
                                         .flex()
                                         .items_center()
                                         .gap(px(4.))
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation()
+                                        })
                                         .child(
                                             div()
                                                 .id("pip-play-btn")

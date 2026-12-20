@@ -11,8 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Keep picture-in-picture on top, or not**: a pin button at the top of the picture-in-picture window, and **Settings → Audio & Subtitles → Picture-in-Picture**, choose whether it stays above other windows. The choice is remembered. Windows and macOS; on Linux the desktop decides, and most offer "Always on Top" in the window menu (Alt+Space).
 
 ### Changed
-- **Move picture-in-picture by dragging anywhere on it**, not only along its top edge. A click still plays or pauses, and a double-click returns to the full player without leaving it paused or playing.
-- **Picture-in-picture keeps the video's shape** when it opens and while you resize it from any edge or corner, so a widescreen film or a 4:3 show fills it without black bars. Windows and macOS.
+- **Move picture-in-picture by dragging anywhere on it** but its buttons and scrub bar, not only along its top edge. A click on the picture still plays or pauses, and a double-click returns to the full player without leaving it paused or playing.
+- **Picture-in-picture keeps the video's shape** when it opens and while you resize it from any edge or corner, so a widescreen film or a 4:3 show fills it without black bars. Windows and macOS. On Windows, snapping it to a side of the screen keeps the shape too, and it can no longer be maximized (its return button goes to the full player).
 
 ### Fixed
 - **Pointer in the player**: it is an arrow over the video instead of a pointing hand, and it hides when the controls do (on macOS it only changed shape before). Moving the mouse brings both back.
