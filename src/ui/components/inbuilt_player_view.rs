@@ -5064,12 +5064,13 @@ fn open_pip_window(
         Bounds::centered(None, size(pip_w, pip_h), app)
     };
 
+    let pip_title = format!("{} — Picture-in-Picture", session.title);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         display_id: target_display.as_ref().map(|d| d.id()),
         window_min_size: Some(size(px(320.), px(180.))),
         titlebar: Some(gpui::TitlebarOptions {
-            title: Some(format!("{} — Picture-in-Picture", session.title).into()),
+            title: Some(pip_title.clone().into()),
             appears_transparent: true,
             traffic_light_position: None,
         }),
@@ -5090,6 +5091,7 @@ fn open_pip_window(
     let mut created_entity: Option<Entity<InbuiltPipView>> = None;
     let st_clone = app_state.clone();
     let handle = app.open_window(options, |win, app| {
+        crate::apply_window_title(win, &pip_title);
         configure_pip_window_topmost(win, main_hwnd_raw);
         win.defer(app, move |win, _cx| {
             configure_pip_window_topmost(win, main_hwnd_raw);

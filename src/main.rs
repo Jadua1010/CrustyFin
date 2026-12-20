@@ -102,7 +102,7 @@ fn main() {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_min_size: Some(size(px(960.), px(640.))),
                 titlebar: Some(TitlebarOptions {
-                    title: Some("CrustyFin".into()),
+                    title: Some(MAIN_WINDOW_TITLE.into()),
                     appears_transparent: false,
                     traffic_light_position: None,
                 }),
@@ -111,6 +111,7 @@ fn main() {
             };
 
             cx.open_window(options, |window, cx| {
+                apply_window_title(window, MAIN_WINDOW_TITLE);
                 let sys_is_light = matches!(
                     window.appearance(),
                     gpui::WindowAppearance::Light | gpui::WindowAppearance::VibrantLight
@@ -276,8 +277,60 @@ pub(crate) fn set_native_title_bar_hidden(window: &Window, hidden: bool) {
 #[cfg(not(target_os = "windows"))]
 pub(crate) fn set_native_title_bar_hidden(_window: &Window, _hidden: bool) {}
 
+const MAIN_WINDOW_TITLE: &str = "CrustyFin";
+
+/// Gives a new window its title on Linux. GPUI's Wayland backend ignores
+/// `TitlebarOptions::title`, so without this the compositor never gets a title and taskbars and
+/// window lists show the window as untitled. On X11, GPUI sets only the legacy `WM_NAME` when it
+/// creates the window; this also sets `_NET_WM_NAME`, so titles outside Latin-1 show correctly.
+/// macOS and Windows apply the title when the window is created.
+pub(crate) fn apply_window_title(window: &mut Window, title: &str) {
+    if cfg!(target_os = "linux") {
+        window.set_window_title(&linux_window_title(title));
+    }
+}
+
+/// A title Wayland can carry: its bindings panic on a NUL byte, and a message longer than the
+/// connection's buffer ends the connection. Titles come from server metadata, so both are possible.
+fn linux_window_title(title: &str) -> String {
+    const MAX_BYTES: usize = 1024;
+    let mut out: String = title.chars().filter(|&c| c != '\0').collect();
+    if out.len() > MAX_BYTES {
+        let mut end = MAX_BYTES;
+        while !out.is_char_boundary(end) {
+            end -= 1;
+        }
+        out.truncate(end);
+    }
+    out
+}
+
 #[cfg(not(target_os = "windows"))]
 fn configure_native_window_chrome(_window: &mut Window, _dark_mode: bool) {}
 
 #[cfg(not(target_os = "windows"))]
 pub(crate) fn update_native_window_theme(_window: &Window, _dark_mode: bool) {}
+
+#[cfg(test)]
+mod tests {
+    use super::linux_window_title;
+
+    #[test]
+    fn linux_window_titles_drop_nul_bytes() {
+        assert_eq!(
+            linux_window_title("Bad\0Title — Picture-in-Picture"),
+            "BadTitle — Picture-in-Picture"
+        );
+        assert_eq!(linux_window_title("CrustyFin"), "CrustyFin");
+    }
+
+    #[test]
+    fn long_linux_window_titles_are_cut_on_a_character_boundary() {
+        let title = "é".repeat(600); // 1200 bytes, two per character
+        let out = linux_window_title(&title);
+        assert_eq!(out.len(), 1024);
+        assert!(out.chars().all(|c| c == 'é'));
+        let title = format!("a{}", "é".repeat(600)); // the 1024-byte limit falls inside an 'é'
+        assert_eq!(linux_window_title(&title).len(), 1023);
+    }
+}
