@@ -1157,6 +1157,40 @@ impl InbuiltPlayerView {
         }
     }
 
+    /// The video playing here, for the system's media controls.
+    #[cfg(target_os = "windows")]
+    pub fn media_session(&self) -> Option<&InbuiltPlaybackSession> {
+        self.session.as_ref()
+    }
+
+    /// Whether there is an episode to go on to, for the media controls' Next button.
+    #[cfg(target_os = "windows")]
+    pub fn has_next_episode(&self) -> bool {
+        self.next_episode().is_some()
+    }
+
+    /// Carries out a button from the system's media controls: a keyboard's media keys, the
+    /// Windows media panel, or a phone remote.
+    #[cfg(target_os = "windows")]
+    pub fn media_command(
+        &mut self,
+        command: crate::ui::media_controls::MediaCommand,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::ui::media_controls::MediaCommand;
+        let Some(sess) = self.session.as_ref() else {
+            return;
+        };
+        match command {
+            MediaCommand::Play => sess.player.set_paused(false),
+            MediaCommand::Pause => sess.player.set_paused(true),
+            MediaCommand::Previous => sess.player.seek_absolute(0.0),
+            MediaCommand::SeekTo(secs) => sess.player.seek_absolute(secs),
+            MediaCommand::Next => self.play_next_episode(None, cx),
+        }
+        cx.notify();
+    }
+
     fn answer_show_auto_skip(&mut self, always: bool, cx: &mut Context<Self>) {
         let Some(q) = self.show_skip_question.take() else {
             return;
@@ -1720,7 +1754,22 @@ impl Render for InbuiltPlayerView {
                     cx.stop_propagation();
                 }),
             )
-            .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+            .on_scroll_wheel(cx.listener(|this, ev: &gpui::ScrollWheelEvent, _, cx| {
+                // Scrolling anywhere over the picture turns the volume, with or without the
+                // controls showing (the volume icon and slider handle their own scrolls first).
+                cx.stop_propagation();
+                if this.app_state.read(cx).active_modal.is_some() {
+                    return;
+                }
+                let step = video_scroll_step(ev.delta);
+                if step != 0.0
+                    && let Some(sess) = this.session.as_ref()
+                {
+                    let text = change_volume(&sess.player, step);
+                    this.flash(text, cx);
+                    cx.notify();
+                }
+            }))
             .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, _, cx| {
                 // The view redraws per video frame, not per display refresh: wake it when this move
                 // brings back hidden controls or ends the pause showcase (each needs two seconds of
@@ -4972,10 +5021,21 @@ impl Render for InbuiltPipView {
                     cx.stop_propagation();
                 }),
             )
-            .on_scroll_wheel(cx.listener(|this, _: &gpui::ScrollWheelEvent, _, cx| {
+            .on_scroll_wheel(cx.listener(|this, ev: &gpui::ScrollWheelEvent, _, cx| {
                 // A wheel or two-finger scroll doesn't move the pointer: count it as being here,
                 // so the controls (and the mute button's scroll) don't vanish under it.
                 this.note_pointer(cx);
+                // Anywhere over the picture it turns the volume, as over the mute button (which
+                // handles its own scrolls first).
+                let step = video_scroll_step(ev.delta);
+                if step != 0.0
+                    && let Some(sess) = this.session.as_ref()
+                {
+                    let text = change_volume(&sess.player, step);
+                    this.message = Some((text.into(), Instant::now()));
+                    clear_message_later(cx);
+                    cx.notify();
+                }
             }))
             .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, _, cx| {
                 this.note_pointer(cx);
@@ -5878,6 +5938,20 @@ fn next_speed(current: f64, faster: bool) -> f64 {
     })
 }
 
+/// How far a scroll over the picture turns the volume (in percent), up for a scroll up. Only
+/// up-and-down scrolls count there: a sideways swipe on a touchpad is left alone.
+fn video_scroll_step(delta: gpui::ScrollDelta) -> f64 {
+    let (x, y) = match delta {
+        gpui::ScrollDelta::Lines(pt) => (pt.x, pt.y),
+        gpui::ScrollDelta::Pixels(pt) => (f32::from(pt.x), f32::from(pt.y)),
+    };
+    if y.abs() > x.abs() {
+        super::music_player_bar::volume_scroll_step(delta)
+    } else {
+        0.0
+    }
+}
+
 /// Turns the volume by `step` percent (up also unmutes) and says where it is.
 fn change_volume(player: &InbuiltMpvPlayer, step: f64) -> String {
     let snap = player.snapshot();
@@ -6652,7 +6726,7 @@ impl Element for BoundsTracker {
 mod tests {
     use super::{
         PlaybackKey, compute_seek_fractions, fit_image_contain_bounds, next_speed,
-        subtitle_pos_above, volume_message,
+        subtitle_pos_above, video_scroll_step, volume_message,
     };
     use gpui::{Bounds, point, px, size};
 
@@ -6798,6 +6872,21 @@ mod tests {
     fn volume_messages_round_and_say_when_muted() {
         assert_eq!(volume_message(44.6, false), "Volume 45%");
         assert_eq!(volume_message(30.0, true), "Volume 30% (muted)");
+    }
+
+    #[test]
+    fn up_and_down_scrolls_over_the_picture_turn_the_volume() {
+        use gpui::ScrollDelta;
+        // A mouse wheel notch is five percent either way.
+        assert_eq!(video_scroll_step(ScrollDelta::Lines(point(0.0, 1.0))), 5.0);
+        assert_eq!(video_scroll_step(ScrollDelta::Lines(point(0.0, -3.0))), -5.0);
+        // A two-finger touchpad scroll turns it by how far it went, a step at a time.
+        assert_eq!(video_scroll_step(ScrollDelta::Pixels(point(px(1.0), px(8.0)))), 2.0);
+        assert_eq!(video_scroll_step(ScrollDelta::Pixels(point(px(0.0), px(-200.0)))), -10.0);
+        // A sideways swipe, or one that is as much sideways as up, changes nothing.
+        assert_eq!(video_scroll_step(ScrollDelta::Pixels(point(px(30.0), px(4.0)))), 0.0);
+        assert_eq!(video_scroll_step(ScrollDelta::Pixels(point(px(6.0), px(-6.0)))), 0.0);
+        assert_eq!(video_scroll_step(ScrollDelta::Lines(point(-1.0, 0.0))), 0.0);
     }
 
     #[test]

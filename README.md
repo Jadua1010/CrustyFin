@@ -140,7 +140,7 @@ Customize appearance mode (**System**, **Light**, **Dark**), switch between six 
 | `Space` / `K` | Play / Pause |
 | `J` / `L` or `Left` / `Right` | Back / Forward 10s (`Shift` for 30s) |
 | `Up` / `Down` | Volume Up / Down |
-| Scroll over the volume icon or slider | Volume Up / Down |
+| Scroll over the video (mouse wheel or two fingers) | Volume Up / Down |
 | `M` | Mute / Unmute |
 | `V` | Subtitles On / Off |
 | `0`–`9` | Jump to 0%–90% of the Video |
@@ -155,7 +155,11 @@ Customize appearance mode (**System**, **Light**, **Dark**), switch between six 
 | `F` / `F11` | Toggle Fullscreen |
 | `Esc` | Close Menu / Exit Fullscreen / Close Player |
 
-In picture-in-picture, the playback keys (`Space`/`K`, `J`/`L`, the arrows, `M`, `V`, `0`–`9`, `,` `.` `<` `>`) work the same, scrolling over its mute button changes the volume, and `F` or `Esc` returns to the full player.
+In picture-in-picture, the playback keys (`Space`/`K`, `J`/`L`, the arrows, `M`, `V`, `0`–`9`, `,` `.` `<` `>`) work the same, scrolling over it changes the volume, and `F` or `Esc` returns to the full player.
+
+### Media Keys *(Windows)*
+
+CrustyFin appears in Windows' media controls with what is playing in the player, picture-in-picture or the music player. The play/pause, next and previous keys on keyboards and headsets control it, as do the media panel in the volume flyout and on the lock screen, and remotes such as KDE Connect. Next plays the next episode or track; Previous goes back to the start (for music, to the track before when near the start already).
 
 ## Development Setup
 

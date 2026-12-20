@@ -123,6 +123,8 @@ fn main() {
                 let app = cx.new(|cx| ui::app_view::CrustyFinApp::new(sys_is_light, cx));
                 let state = app.read(cx).state_entity().downgrade();
                 configure_native_window_chrome(window, !ui::theme::is_light_mode());
+                #[cfg(target_os = "windows")]
+                ui::media_controls::attach(window, state.clone(), cx);
                 let finish_playback = move |cx: &mut App| {
                     if let Some(state) = state.upgrade() {
                         ui::app_view::finish_playback_before_close(&state, cx);

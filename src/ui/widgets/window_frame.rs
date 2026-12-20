@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use gpui::{
     AnyElement, App, CursorStyle, Decorations, Hsla, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, ResizeEdge, StatefulInteractiveElement, Styled, Tiling, Window,
+    ParentElement, Pixels, Point, ResizeEdge, StatefulInteractiveElement, Styled, Tiling, Window,
     WindowDecorations, div, prelude::FluentBuilder, px,
 };
 
@@ -30,10 +30,24 @@ pub type WindowAction = Rc<dyn Fn(&mut Window, &mut App)>;
 
 static TITLE_BAR_HEIGHT: AtomicU32 = AtomicU32::new(0);
 
+/// How far the pointer must travel with the button held before a press on the title bar becomes
+/// a window move.
+const DRAG_THRESHOLD: f32 = 4.0;
+
 thread_local! {
-    /// Set by a press on the title bar; the first movement afterwards hands the move to the
-    /// desktop. Starting the move on the press itself would swallow double-clicks.
-    static MOVE_ON_DRAG: Cell<bool> = const { Cell::new(false) };
+    /// Where the last press on the title bar landed, until the pointer moves away far enough to
+    /// hand the move to the desktop. Starting the move on the press, or on the first movement,
+    /// swallowed double-clicks: on Wayland the desktop takes the pointer for the move, so the app
+    /// never saw the button come up, and a mouse or touchpad often reports a tiny movement between
+    /// the two clicks.
+    static PRESSED_AT: Cell<Option<Point<Pixels>>> = const { Cell::new(None) };
+}
+
+/// Whether the pointer has gone far enough from the press for a drag rather than a click.
+fn past_drag_threshold(pressed_at: Point<Pixels>, now: Point<Pixels>) -> bool {
+    let dx = f32::from(now.x - pressed_at.x);
+    let dy = f32::from(now.y - pressed_at.y);
+    dx * dx + dy * dy > DRAG_THRESHOLD * DRAG_THRESHOLD
 }
 
 /// Height the main window's title bar takes at the top: zero when the desktop draws its own.
@@ -168,20 +182,28 @@ pub fn title_bar(
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .text_color(fg)
                 .child("CrustyFin")
-                .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                    MOVE_ON_DRAG.set(true);
+                .on_mouse_down(MouseButton::Left, |event, window, cx| {
                     cx.stop_propagation();
-                })
-                .on_mouse_up(MouseButton::Left, |_, _, _| MOVE_ON_DRAG.set(false))
-                .on_mouse_down_out(|_, _, _| MOVE_ON_DRAG.set(false))
-                .on_mouse_move(|_, window, _| {
-                    if MOVE_ON_DRAG.replace(false) {
-                        window.start_window_move();
+                    // The second press of a double-click maximizes or restores at once, without
+                    // waiting for the button to come up.
+                    if event.click_count == 2 {
+                        PRESSED_AT.set(None);
+                        window.zoom_window();
+                    } else {
+                        PRESSED_AT.set((event.click_count == 1).then_some(event.position));
                     }
                 })
-                .on_click(|event, window, _| {
-                    if event.click_count() == 2 {
-                        window.zoom_window();
+                .on_mouse_up(MouseButton::Left, |_, _, _| PRESSED_AT.set(None))
+                .on_mouse_down_out(|_, _, _| PRESSED_AT.set(None))
+                .on_mouse_move(|event, window, _| {
+                    let Some(pressed_at) = PRESSED_AT.get() else {
+                        return;
+                    };
+                    if event.pressed_button != Some(MouseButton::Left) {
+                        PRESSED_AT.set(None);
+                    } else if past_drag_threshold(pressed_at, event.position) {
+                        PRESSED_AT.set(None);
+                        window.start_window_move();
                     }
                 })
                 .when(controls.window_menu, |area| {
@@ -325,4 +347,20 @@ pub fn resize_edges(window: &Window) -> Vec<AnyElement> {
         add("csd-corner-br", ResizeEdge::BottomRight, |d| d.bottom_0().right_0().size(px(CORNER)));
     }
     edges
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::point;
+
+    #[test]
+    fn a_small_wobble_between_clicks_is_not_a_drag() {
+        let pressed = point(px(300.), px(18.));
+        assert!(!past_drag_threshold(pressed, pressed));
+        assert!(!past_drag_threshold(pressed, point(px(302.), px(19.))));
+        assert!(!past_drag_threshold(pressed, point(px(300.), px(22.))));
+        assert!(past_drag_threshold(pressed, point(px(305.), px(18.))));
+        assert!(past_drag_threshold(pressed, point(px(297.), px(14.))));
+    }
 }
