@@ -4625,6 +4625,15 @@ impl InbuiltPipView {
         }
     }
 
+    /// The pointer is over the window now: keep the controls up for a while.
+    fn note_pointer(&mut self, cx: &mut Context<Self>) {
+        let was_moving = self.pointer_recently_moved();
+        self.pointer_moved_at = Some(Instant::now());
+        if cfg!(target_os = "macos") && !was_moving {
+            cx.notify();
+        }
+    }
+
     fn pointer_recently_moved(&self) -> bool {
         self.pointer_moved_at
             .is_some_and(|at| at.elapsed() < Duration::from_millis(PIP_POINTER_SHOW_MS))
@@ -4805,6 +4814,11 @@ impl InbuiltPipView {
         self.app_state.update(cx, |state, cx| {
             state.activate_inbuilt_session(sess, cx);
         });
+        // macOS: the PiP is a non-activating panel, so a click or key on it leaves another app
+        // active, and raising the main window alone would leave it behind that app.
+        if cfg!(target_os = "macos") {
+            cx.activate(true);
+        }
         window.remove_window();
     }
 
@@ -4893,6 +4907,10 @@ impl InbuiltPipView {
             cx.stop_propagation();
             return;
         }
+        let mods = ev.keystroke.modifiers;
+        if mods.control || mods.alt || mods.platform || mods.function {
+            return;
+        }
         match ev.keystroke.key.as_str() {
             // There is no fullscreen picture-in-picture: back to the full player.
             "escape" | "f" => {
@@ -4920,11 +4938,12 @@ impl Render for InbuiltPipView {
         self.pull_frame(window, cx);
         self.sync_window(window, cx);
         let snap = self.snapshot.clone();
-        // On macOS GPUI counts a window as hovered only while it is the active one. This panel
-        // hears the pointer anyway, so there its controls also show while the pointer moves.
+        // On macOS GPUI counts a window as hovered whenever it is the key one, and this panel is
+        // key from the moment it opens, so that would keep its controls up wherever the pointer
+        // is. The panel hears the pointer anyway: there its controls show while the pointer moves.
         let pointer_moving = cfg!(target_os = "macos") && self.pointer_recently_moved();
-        let hovered =
-            window.is_window_hovered() || snap.paused || self.dragging_seek || pointer_moving;
+        let window_hovered = !cfg!(target_os = "macos") && window.is_window_hovered();
+        let hovered = window_hovered || snap.paused || self.dragging_seek || pointer_moving;
         let on_top = self.on_top;
         let (progress_frac, cached_frac) = compute_seek_fractions(
             snap.position_secs,
@@ -4953,12 +4972,13 @@ impl Render for InbuiltPipView {
                     cx.stop_propagation();
                 }),
             )
+            .on_scroll_wheel(cx.listener(|this, _: &gpui::ScrollWheelEvent, _, cx| {
+                // A wheel or two-finger scroll doesn't move the pointer: count it as being here,
+                // so the controls (and the mute button's scroll) don't vanish under it.
+                this.note_pointer(cx);
+            }))
             .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, _, cx| {
-                let was_moving = this.pointer_recently_moved();
-                this.pointer_moved_at = Some(Instant::now());
-                if cfg!(target_os = "macos") && !was_moving {
-                    cx.notify();
-                }
+                this.note_pointer(cx);
                 if this.dragging_seek {
                     // The button came up somewhere this window didn't hear of.
                     if ev.pressed_button != Some(MouseButton::Left) {
@@ -5288,6 +5308,7 @@ impl Render for InbuiltPipView {
                                             div()
                                                 .on_scroll_wheel(cx.listener(
                                                     |this, ev: &gpui::ScrollWheelEvent, _, cx| {
+                                                        this.note_pointer(cx);
                                                         let step =
                                                             super::music_player_bar::volume_scroll_step(
                                                                 ev.delta,
@@ -5398,6 +5419,9 @@ fn open_pip_window(
             })
         }
     };
+    // Whole points, as for a change of shape: macOS rounds a fraction, and since the size it
+    // opens at is saved, the window would creep larger with each reopen.
+    let (w, h) = (w.round(), h.round());
     let pip_w = px(w as f32);
     let pip_h = px(h as f32);
     let (bounds, display, spot) = match (&saved, saved_display) {
@@ -5510,8 +5534,15 @@ fn open_pip_window(
 
     // Remember the spot it was put in (kept on screen, or the corner) once it is open: it is moved
     // there while GPUI is busy opening it, which keeps GPUI from hearing of the move.
+    // It also takes the keys: it opens without focus (so it doesn't flash in front first), and
+    // the keys would otherwise go to the library behind it, where Space would press Play and start
+    // the video over. It was just asked for from the app, so CrustyFin is in front; on macOS the
+    // panel takes the keys without bringing CrustyFin forward.
     app.spawn(async move |cx| {
-        let _ = handle.update(cx, |view, window, cx| view.note_placement(window, cx));
+        let _ = handle.update(cx, |view, window, cx| {
+            view.note_placement(window, cx);
+            window.activate_window();
+        });
     })
     .detach();
 
@@ -5889,7 +5920,10 @@ fn toggle_subtitles(
         subs.iter().find(|t| {
             t.lang
                 .as_deref()
-                .is_some_and(|lang| lang.eq_ignore_ascii_case(sub_lang))
+                .is_some_and(|lang| {
+                    crate::backend::audio_ranker::normalize_language_code(lang)
+                        == crate::backend::audio_ranker::normalize_language_code(sub_lang)
+                })
         })
     };
     match remembered.or_else(in_language).or(subs.first()) {
