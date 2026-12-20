@@ -916,7 +916,8 @@ fn bar_icon_btn(
         })
 }
 
-fn volume_scroll_step(delta: gpui::ScrollDelta) -> f64 {
+/// How far a scroll over a volume control turns the volume (in percent), up for a scroll up.
+pub(crate) fn volume_scroll_step(delta: gpui::ScrollDelta) -> f64 {
     match delta {
         gpui::ScrollDelta::Lines(pt) => {
             let primary = if pt.y.abs() >= pt.x.abs() { pt.y } else { -pt.x };

@@ -138,9 +138,14 @@ Customize appearance mode (**System**, **Light**, **Dark**), switch between six 
 | Shortcut | Action |
 | :--- | :--- |
 | `Space` / `K` | Play / Pause |
-| `Left` / `Right` | Seek ±10s (`Shift` for ±30s) |
+| `J` / `L` or `Left` / `Right` | Back / Forward 10s (`Shift` for 30s) |
 | `Up` / `Down` | Volume Up / Down |
+| Scroll over the volume icon or slider | Volume Up / Down |
 | `M` | Mute / Unmute |
+| `V` | Subtitles On / Off |
+| `0`–`9` | Jump to 0%–90% of the Video |
+| `,` / `.` | Step One Frame Back / Forward (Pauses) |
+| `<` / `>` (`Shift+,` / `Shift+.`) | Slower / Faster (0.75×–2×) |
 | `E` | Toggle Episodes Drawer |
 | `C` | Toggle Subtitles Menu |
 | `I` | Toggle Stream & File Technical Info |
@@ -149,6 +154,8 @@ Customize appearance mode (**System**, **Light**, **Dark**), switch between six 
 | `P` | Enter Picture-in-Picture |
 | `F` / `F11` | Toggle Fullscreen |
 | `Esc` | Close Menu / Exit Fullscreen / Close Player |
+
+In picture-in-picture, the playback keys (`Space`/`K`, `J`/`L`, the arrows, `M`, `V`, `0`–`9`, `,` `.` `<` `>`) work the same, scrolling over its mute button changes the volume, and `F` or `Esc` returns to the full player.
 
 ## Development Setup
 

@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - **Keep picture-in-picture on top, or not**: a pin button at the top of the picture-in-picture window, and **Settings → Audio & Subtitles → Picture-in-Picture**, choose whether it stays above other windows. The choice is remembered. Windows and macOS; on Linux the desktop decides, and most offer "Always on Top" in the window menu (Alt+Space).
+- **More player keys**: `J` and `L` skip back and forward 10 seconds like the arrow keys (`Shift` for 30), `V` turns subtitles off and back on (to the track you had, else your preferred language), `0`–`9` jump to that tenth of the video, `,` and `.` step one frame back or forward, and `<` and `>` slow down or speed up (0.75× to 2×). A short message over the picture says what changed, such as "Volume 40%", "Subtitles off" or "Speed 1.25×". All of them work in picture-in-picture too, where `F` or `Esc` returns to the full player.
+- **Scroll to change the volume** over the player's volume icon or slider, or over picture-in-picture's mute button.
 - **Picture-in-picture opens where you left it**, at the size you left it, even after restarting CrustyFin. The size carries over to a video of another shape as about the same area. If that screen is gone or has shrunk, it opens on screen anyway. On Linux with Wayland the desktop places windows, so there only the size comes back.
 
 ### Changed
@@ -17,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - **Esc closes dialogs**: Settings, search and the other dialogs now close with Esc, as their X does. Something open inside one goes first: a click-again confirmation, the image URL box, the theme creator, or a sign-in step, which goes back a step. In Edit Metadata, Esc while typing in a field leaves the field first, so a stray press doesn't throw away your edits. First-time setup, and the profile picker when no one is signed in, have no X and stay open.
+- **Player keys stop working**: after a menu closed, or after returning from picture-in-picture, the player's keys could do nothing until you clicked the video. They now always reach the player. Picture-in-picture's keys work without first clicking it.
+- **10-second skips are exact**: the skip buttons and keys moved to the nearest keyframe, which in some files is many seconds off (a skip of 10 could move 19). They now move exactly 10 (or 30) seconds.
 - **Player keys behind a dialog**: with Settings open over the player, keys such as Space and the arrows no longer pause or seek the video behind it.
 - **Picture-in-picture scrub bar**: letting go of the button outside the window no longer leaves the scrub bar following the pointer.
 - **Pointer in the player**: it is an arrow over the video instead of a pointing hand, and it hides when the controls do (on macOS it only changed shape before). Moving the mouse brings both back.

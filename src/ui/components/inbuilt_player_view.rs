@@ -199,6 +199,10 @@ pub struct InbuiltPlayerView {
     volume_bar_bounds: Rc<Cell<Bounds<Pixels>>>,
     dragging_seek: bool,
     dragging_volume: bool,
+    /// The subtitle track `V` turned off, to turn back on.
+    last_sub: Option<String>,
+    /// A short message over the picture ("Subtitles off", "Volume 40%") and when it went up.
+    message: Option<(SharedString, Instant)>,
     seek_hovered: bool,
     hover_seek_secs: Option<f64>,
     /// Preview frames for the seek bar, when the server generated trickplay for this version.
@@ -270,6 +274,8 @@ impl InbuiltPlayerView {
             volume_bar_bounds: Rc::new(Cell::new(Bounds::default())),
             dragging_seek: false,
             dragging_volume: false,
+            last_sub: None,
+            message: None,
             seek_hovered: false,
             hover_seek_secs: None,
             trickplay: None,
@@ -1421,57 +1427,25 @@ impl InbuiltPlayerView {
             return;
         }
         self.touch_activity();
+        let sub_lang = self
+            .app_state
+            .read(cx)
+            .media_prefs
+            .preferred_subtitle_language
+            .clone();
+        if let Some(sess) = self.session.as_ref()
+            && let Some(said) =
+                playback_key(&sess.player, &event.keystroke, &mut self.last_sub, &sub_lang)
+        {
+            if let Some(text) = said {
+                self.flash(text, cx);
+            }
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
         let key = event.keystroke.key.as_str();
         match key {
-            "space" | "k" => {
-                if let Some(sess) = self.session.as_ref() {
-                    sess.player.toggle_pause();
-                }
-                cx.stop_propagation();
-            }
-            "left" => {
-                if let Some(sess) = self.session.as_ref() {
-                    let delta = if event.keystroke.modifiers.shift {
-                        -30.0
-                    } else {
-                        -10.0
-                    };
-                    sess.player.seek_relative(delta);
-                }
-                cx.stop_propagation();
-            }
-            "right" => {
-                if let Some(sess) = self.session.as_ref() {
-                    let delta = if event.keystroke.modifiers.shift {
-                        30.0
-                    } else {
-                        10.0
-                    };
-                    sess.player.seek_relative(delta);
-                }
-                cx.stop_propagation();
-            }
-            "up" => {
-                if let Some(sess) = self.session.as_ref() {
-                    if self.snapshot.muted {
-                        sess.player.set_muted(false);
-                    }
-                    sess.player.set_volume((self.snapshot.volume + 5.0).clamp(0.0, 100.0));
-                }
-                cx.stop_propagation();
-            }
-            "down" => {
-                if let Some(sess) = self.session.as_ref() {
-                    sess.player.set_volume((self.snapshot.volume - 5.0).clamp(0.0, 100.0));
-                }
-                cx.stop_propagation();
-            }
-            "m" => {
-                if let Some(sess) = self.session.as_ref() {
-                    sess.player.toggle_mute();
-                }
-                cx.stop_propagation();
-            }
             "i" => {
                 self.info_panel_open = !self.info_panel_open;
                 if self.info_panel_open {
@@ -1532,6 +1506,33 @@ impl InbuiltPlayerView {
             }
             _ => {}
         }
+    }
+
+    /// Keys that reached the app's root while this player is open: its own focus went elsewhere
+    /// (a menu that took it closed, or the window came back from picture-in-picture).
+    pub fn handle_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_handle.focus(window);
+        self.on_key_down(event, window, cx);
+    }
+
+    /// Shows `text` over the picture for a moment.
+    fn flash(&mut self, text: String, cx: &mut Context<Self>) {
+        self.message = Some((text.into(), Instant::now()));
+        clear_message_later(cx);
+    }
+
+    /// Turns the volume for a scroll over the volume controls.
+    fn scroll_volume(&mut self, ev: &gpui::ScrollWheelEvent, cx: &mut Context<Self>) {
+        self.touch_activity();
+        let step = super::music_player_bar::volume_scroll_step(ev.delta);
+        if step != 0.0
+            && let Some(sess) = self.session.as_ref()
+        {
+            let text = change_volume(&sess.player, step);
+            self.flash(text, cx);
+        }
+        cx.notify();
+        cx.stop_propagation();
     }
 
     fn has_series_episodes(&self) -> bool {
@@ -2371,7 +2372,11 @@ impl Render for InbuiltPlayerView {
                                                 }),
                                             ))
                                         })
-                                        .child(player_icon_button(
+                                        .child(div().on_scroll_wheel(cx.listener(
+                                            |this, ev: &gpui::ScrollWheelEvent, _, cx| {
+                                                this.scroll_volume(ev, cx);
+                                            },
+                                        )).child(player_icon_button(
                                             "ip-mute-btn",
                                             if snap.muted || snap.volume <= 0.5 {
                                                 IconName::VolumeX
@@ -2393,10 +2398,15 @@ impl Render for InbuiltPlayerView {
                                                 }
                                                 cx.notify();
                                             }),
-                                        ))
+                                        )))
                                         .child(
                                             div()
                                                 .id("ip-vol-hit")
+                                                .on_scroll_wheel(cx.listener(
+                                                    |this, ev: &gpui::ScrollWheelEvent, _, cx| {
+                                                        this.scroll_volume(ev, cx);
+                                                    },
+                                                ))
                                                 .cursor(CursorStyle::PointingHand)
                                                 .w(px(metrics.s(92.)))
                                                 .h(px(metrics.s(22.)))
@@ -2559,6 +2569,12 @@ impl Render for InbuiltPlayerView {
             .when_some(skip_label, |root, label| {
                 root.child(self.render_skip_segment_button(label, skip_bottom, hud_pad_x, &metrics, cx))
             })
+            .when_some(
+                self.message
+                    .clone()
+                    .filter(|(_, at)| at.elapsed() < Duration::from_millis(PLAYER_MESSAGE_MS)),
+                |root, (text, _)| root.child(player_message(text, metrics.s(96.), metrics.t(15.))),
+            )
             .when_some(auto_skip_notice, |root, label| {
                 root.child(self.render_auto_skip_notice(label, skip_bottom, hud_pad_x, &metrics, cx))
             })
@@ -4448,6 +4464,10 @@ pub struct InbuiltPipView {
     applied_aspect: Option<f64>,
     /// Whether the window is being kept above others.
     on_top: bool,
+    /// The subtitle track `V` turned off, to turn back on.
+    last_sub: Option<String>,
+    /// A short message over the picture and when it went up.
+    message: Option<(SharedString, Instant)>,
     /// Tells `note_placement` each time the window moves or is resized.
     _bounds_sub: Option<Subscription>,
 }
@@ -4588,6 +4608,8 @@ impl InbuiltPipView {
             moved_from: None,
             applied_aspect,
             on_top,
+            last_sub: None,
+            message: None,
             _bounds_sub: None,
         }
     }
@@ -4834,31 +4856,26 @@ impl InbuiltPipView {
     }
 
     fn on_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let sub_lang = self
+            .app_state
+            .read(cx)
+            .media_prefs
+            .preferred_subtitle_language
+            .clone();
+        if let Some(sess) = self.session.as_ref()
+            && let Some(said) =
+                playback_key(&sess.player, &ev.keystroke, &mut self.last_sub, &sub_lang)
+        {
+            if let Some(text) = said {
+                self.message = Some((text.into(), Instant::now()));
+                clear_message_later(cx);
+            }
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
         match ev.keystroke.key.as_str() {
-            "space" | "k" => {
-                if let Some(sess) = self.session.as_ref() {
-                    sess.player.toggle_pause();
-                }
-                cx.stop_propagation();
-            }
-            "left" => {
-                if let Some(sess) = self.session.as_ref() {
-                    sess.player.seek_relative(-10.0);
-                }
-                cx.stop_propagation();
-            }
-            "right" => {
-                if let Some(sess) = self.session.as_ref() {
-                    sess.player.seek_relative(10.0);
-                }
-                cx.stop_propagation();
-            }
-            "m" => {
-                if let Some(sess) = self.session.as_ref() {
-                    sess.player.toggle_mute();
-                }
-                cx.stop_propagation();
-            }
+            // There is no fullscreen picture-in-picture: back to the full player.
             "escape" | "f" => {
                 self.expand_to_full(window, cx);
                 cx.stop_propagation();
@@ -4877,6 +4894,10 @@ impl Focusable for InbuiltPipView {
 impl Render for InbuiltPipView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _perf = crate::perf::span(crate::perf::Span::Pip);
+        // Keys work as soon as the window is in front, not only after a click on the picture.
+        if !self.focus_handle.is_focused(window) {
+            self.focus_handle.focus(window);
+        }
         self.pull_frame(window, cx);
         self.sync_window(window, cx);
         let snap = self.snapshot.clone();
@@ -5070,6 +5091,12 @@ impl Render for InbuiltPipView {
                             )),
                     ),
             )
+            .when_some(
+                self.message
+                    .clone()
+                    .filter(|(_, at)| at.elapsed() < Duration::from_millis(PLAYER_MESSAGE_MS)),
+                |root, (text, _)| root.child(player_message(text, 40.0, 12.5)),
+            )
             // Bottom hover controls + white/cache seek bar
             .when(hovered, |root| {
                 root.child(
@@ -5229,21 +5256,43 @@ impl Render for InbuiltPipView {
                                                 cx.notify();
                                             }),
                                         ))
-                                        .child(pip_mini_button(
-                                            "pip-mute-btn",
-                                            if snap.muted || snap.volume <= 0.5 {
-                                                IconName::VolumeX
-                                            } else {
-                                                IconName::Volume2
-                                            },
-                                            13.0,
-                                            cx.listener(|this, _, _, cx| {
-                                                if let Some(sess) = this.session.as_ref() {
-                                                    sess.player.toggle_mute();
-                                                }
-                                                cx.notify();
-                                            }),
-                                        )),
+                                        .child(
+                                            div()
+                                                .on_scroll_wheel(cx.listener(
+                                                    |this, ev: &gpui::ScrollWheelEvent, _, cx| {
+                                                        let step =
+                                                            super::music_player_bar::volume_scroll_step(
+                                                                ev.delta,
+                                                            );
+                                                        if step != 0.0
+                                                            && let Some(sess) = this.session.as_ref()
+                                                        {
+                                                            let text =
+                                                                change_volume(&sess.player, step);
+                                                            this.message =
+                                                                Some((text.into(), Instant::now()));
+                                                            clear_message_later(cx);
+                                                        }
+                                                        cx.notify();
+                                                        cx.stop_propagation();
+                                                    },
+                                                ))
+                                                .child(pip_mini_button(
+                                                    "pip-mute-btn",
+                                                    if snap.muted || snap.volume <= 0.5 {
+                                                        IconName::VolumeX
+                                                    } else {
+                                                        IconName::Volume2
+                                                    },
+                                                    13.0,
+                                                    cx.listener(|this, _, _, cx| {
+                                                        if let Some(sess) = this.session.as_ref() {
+                                                            sess.player.toggle_mute();
+                                                        }
+                                                        cx.notify();
+                                                    }),
+                                                )),
+                                        ),
                                 )
                                 .child(
                                     div()
@@ -5632,6 +5681,219 @@ fn place_pip_window(
     _on_top: bool,
     _spot: PipSpot,
 ) {
+}
+
+// ── Playback keys, shared by the full player and picture-in-picture ───────────
+
+/// How long a player message ("Subtitles off", "Volume 40%") stays up.
+const PLAYER_MESSAGE_MS: u64 = 1200;
+
+/// The playback speeds on offer, slowest first: the speed menu's, which `<` and `>` step through.
+const PLAYER_SPEEDS: [f64; 5] = [0.75, 1.0, 1.25, 1.5, 2.0];
+
+/// What a playback key does on its own (no Ctrl, Alt or Cmd):
+///
+/// | Key | Does |
+/// |---|---|
+/// | Space, K | play / pause |
+/// | J, Left / L, Right | back / on 10 s (30 s with Shift) |
+/// | Up / Down | volume up / down 5% |
+/// | M | mute / unmute |
+/// | V | subtitles off / back on |
+/// | 0 to 9 | jump to 0% to 90% of the way through |
+/// | , / . | back / on one frame, paused |
+/// | < / > (Shift+, / Shift+.) | slower / faster |
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum PlaybackKey {
+    PlayPause,
+    Seek(f64),
+    Volume(f64),
+    Mute,
+    Subtitles,
+    JumpToTenth(u8),
+    Frame(bool),
+    Speed(bool),
+}
+
+impl PlaybackKey {
+    fn of(keystroke: &gpui::Keystroke) -> Option<Self> {
+        let mods = keystroke.modifiers;
+        if mods.control || mods.alt || mods.platform || mods.function {
+            return None;
+        }
+        let skip = if mods.shift { 30.0 } else { 10.0 };
+        Some(match keystroke.key.as_str() {
+            "space" | "k" => Self::PlayPause,
+            "left" | "j" => Self::Seek(-skip),
+            "right" | "l" => Self::Seek(skip),
+            "up" => Self::Volume(5.0),
+            "down" => Self::Volume(-5.0),
+            "m" => Self::Mute,
+            "v" => Self::Subtitles,
+            // macOS reports Shift+, as "<"; Windows and Linux as "," with Shift.
+            "<" => Self::Speed(false),
+            ">" => Self::Speed(true),
+            "," | "." if mods.shift => Self::Speed(keystroke.key == "."),
+            "," | "." => Self::Frame(keystroke.key == "."),
+            digit if !mods.shift && digit.len() == 1 && digit.as_bytes()[0].is_ascii_digit() => {
+                Self::JumpToTenth(digit.as_bytes()[0] - b'0')
+            }
+            _ => return None,
+        })
+    }
+}
+
+/// Does a playback key's job. `None` when `keystroke` isn't one; otherwise the message to show
+/// for it, if any. `last_sub` is the subtitle track `V` last turned off, and `sub_lang` the
+/// language to turn on when there is none.
+fn playback_key(
+    player: &InbuiltMpvPlayer,
+    keystroke: &gpui::Keystroke,
+    last_sub: &mut Option<String>,
+    sub_lang: &str,
+) -> Option<Option<String>> {
+    let key = PlaybackKey::of(keystroke)?;
+    // The player's own state, not the view's copy, which lags while keys repeat.
+    let snap = player.snapshot();
+    let said = match key {
+        PlaybackKey::PlayPause => {
+            player.toggle_pause();
+            None
+        }
+        PlaybackKey::Seek(delta) => {
+            player.seek_relative(delta);
+            None
+        }
+        PlaybackKey::Volume(step) => Some(change_volume(player, step)),
+        PlaybackKey::Mute => {
+            player.toggle_mute();
+            Some(if snap.muted {
+                volume_message(snap.volume, false)
+            } else {
+                "Muted".to_string()
+            })
+        }
+        PlaybackKey::Subtitles => Some(toggle_subtitles(player, &snap, last_sub, sub_lang)),
+        PlaybackKey::JumpToTenth(tenth) => {
+            if snap.duration_secs > 0.0 {
+                player.seek_absolute(snap.duration_secs * f64::from(tenth) / 10.0);
+            }
+            None
+        }
+        PlaybackKey::Frame(forward) => {
+            player.frame_step(forward);
+            None
+        }
+        PlaybackKey::Speed(faster) => {
+            let next = next_speed(snap.speed, faster);
+            player.set_speed(next);
+            Some(format!("Speed {next}×"))
+        }
+    };
+    Some(said)
+}
+
+/// The next speed on offer above (`faster`) or below `current`, or the fastest or slowest.
+fn next_speed(current: f64, faster: bool) -> f64 {
+    let next = if faster {
+        PLAYER_SPEEDS.iter().copied().find(|s| *s > current + 0.01)
+    } else {
+        PLAYER_SPEEDS.iter().rev().copied().find(|s| *s < current - 0.01)
+    };
+    next.unwrap_or(if faster {
+        PLAYER_SPEEDS[PLAYER_SPEEDS.len() - 1]
+    } else {
+        PLAYER_SPEEDS[0]
+    })
+}
+
+/// Turns the volume by `step` percent (up also unmutes) and says where it is.
+fn change_volume(player: &InbuiltMpvPlayer, step: f64) -> String {
+    let snap = player.snapshot();
+    let volume = (snap.volume + step).clamp(0.0, 100.0);
+    let still_muted = snap.muted && step <= 0.0;
+    if snap.muted && step > 0.0 {
+        player.set_muted(false);
+    }
+    player.set_volume(volume);
+    volume_message(volume, still_muted)
+}
+
+fn volume_message(volume: f64, muted: bool) -> String {
+    let percent = volume.round() as i64;
+    if muted {
+        format!("Volume {percent}% (muted)")
+    } else {
+        format!("Volume {percent}%")
+    }
+}
+
+/// Turns subtitles off, remembering the track, or back on: that track if it is still there, else
+/// one in `sub_lang`, else the first.
+fn toggle_subtitles(
+    player: &InbuiltMpvPlayer,
+    snap: &PlayerSnapshot,
+    last_sub: &mut Option<String>,
+    sub_lang: &str,
+) -> String {
+    let subs: Vec<&PlayerTrack> = snap.tracks.iter().filter(|t| t.track_type == "sub").collect();
+    if let Some(on) = subs.iter().find(|t| t.selected) {
+        *last_sub = Some(on.id.to_string());
+        player.set_subtitle_track("no");
+        return "Subtitles off".to_string();
+    }
+    let remembered = last_sub
+        .as_deref()
+        .and_then(|id| subs.iter().find(|t| t.id.to_string() == id));
+    let in_language = || {
+        subs.iter().find(|t| {
+            t.lang
+                .as_deref()
+                .is_some_and(|lang| lang.eq_ignore_ascii_case(sub_lang))
+        })
+    };
+    match remembered.or_else(in_language).or(subs.first()) {
+        Some(track) => {
+            player.set_subtitle_track(&track.id.to_string());
+            format!("Subtitles: {}", format_track_label("Subtitle", track))
+        }
+        None => "No subtitles".to_string(),
+    }
+}
+
+/// Redraws once a player message has had its time, when no video frame would.
+fn clear_message_later<V: 'static>(cx: &mut Context<V>) {
+    cx.spawn(async move |this, cx| {
+        cx.background_executor()
+            .timer(Duration::from_millis(PLAYER_MESSAGE_MS + 50))
+            .await;
+        let _ = this.update(cx, |_, cx| cx.notify());
+    })
+    .detach();
+}
+
+/// A player message, centred `top` pixels from the top.
+fn player_message(text: SharedString, top: f32, text_size: f32) -> impl IntoElement {
+    div()
+        .absolute()
+        .top(px(top))
+        .left_0()
+        .right_0()
+        .flex()
+        .justify_center()
+        .child(
+            div()
+                .px(px(text_size * 1.1))
+                .py(px(text_size * 0.45))
+                .rounded(radii::pill())
+                .bg(gpui::rgba(0x0B0B0ED9))
+                .border_1()
+                .border_color(gpui::rgba(0xFFFFFF59))
+                .text_size(px(text_size))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(colors::white())
+                .child(text),
+        )
 }
 
 // ── Shared Compact UI Widgets & Formatting Helpers ────────────────────────────
@@ -6314,7 +6576,10 @@ impl Element for BoundsTracker {
 
 #[cfg(test)]
 mod tests {
-    use super::{compute_seek_fractions, fit_image_contain_bounds, subtitle_pos_above};
+    use super::{
+        PlaybackKey, compute_seek_fractions, fit_image_contain_bounds, next_speed,
+        subtitle_pos_above, volume_message,
+    };
     use gpui::{Bounds, point, px, size};
 
     /// Where the bottom of a subtitle lands for a given `sub-pos`, by mpv's placement rule.
@@ -6390,6 +6655,75 @@ mod tests {
         let (pos3, buf3) = compute_seek_fractions(95.0, 140.0, 30.0, 100.0);
         assert!((pos3 - 0.95).abs() < 1e-4);
         assert!((buf3 - 1.0).abs() < 1e-4);
+    }
+
+    fn keystroke(key: &str, modifiers: gpui::Modifiers) -> gpui::Keystroke {
+        gpui::Keystroke {
+            modifiers,
+            key: key.into(),
+            key_char: None,
+        }
+    }
+
+    #[test]
+    fn playback_keys_map_like_other_players() {
+        let plain = gpui::Modifiers::default();
+        let shift = gpui::Modifiers {
+            shift: true,
+            ..Default::default()
+        };
+        let of = |key: &str, mods: gpui::Modifiers| PlaybackKey::of(&keystroke(key, mods));
+        assert_eq!(of("k", plain), Some(PlaybackKey::PlayPause));
+        assert_eq!(of("space", plain), Some(PlaybackKey::PlayPause));
+        assert_eq!(of("j", plain), Some(PlaybackKey::Seek(-10.0)));
+        assert_eq!(of("left", shift), Some(PlaybackKey::Seek(-30.0)));
+        assert_eq!(of("l", shift), Some(PlaybackKey::Seek(30.0)));
+        assert_eq!(of("up", plain), Some(PlaybackKey::Volume(5.0)));
+        assert_eq!(of("down", plain), Some(PlaybackKey::Volume(-5.0)));
+        assert_eq!(of("m", plain), Some(PlaybackKey::Mute));
+        assert_eq!(of("v", plain), Some(PlaybackKey::Subtitles));
+        assert_eq!(of("0", plain), Some(PlaybackKey::JumpToTenth(0)));
+        assert_eq!(of("7", plain), Some(PlaybackKey::JumpToTenth(7)));
+        assert_eq!(of("7", shift), None);
+        assert_eq!(of(".", plain), Some(PlaybackKey::Frame(true)));
+        assert_eq!(of(",", plain), Some(PlaybackKey::Frame(false)));
+        // Shift+, and Shift+. as Windows and Linux report them, and as macOS does.
+        assert_eq!(of(",", shift), Some(PlaybackKey::Speed(false)));
+        assert_eq!(of(".", shift), Some(PlaybackKey::Speed(true)));
+        assert_eq!(of("<", shift), Some(PlaybackKey::Speed(false)));
+        assert_eq!(of(">", shift), Some(PlaybackKey::Speed(true)));
+        // Not playback keys: the player's own (I, C, ...), and anything with Ctrl, Alt or Cmd,
+        // which are the app's (Ctrl+K is search).
+        assert_eq!(of("i", plain), None);
+        let ctrl = gpui::Modifiers {
+            control: true,
+            ..Default::default()
+        };
+        let cmd = gpui::Modifiers {
+            platform: true,
+            ..Default::default()
+        };
+        assert_eq!(of("k", ctrl), None);
+        assert_eq!(of("left", cmd), None);
+    }
+
+    #[test]
+    fn speed_keys_step_through_the_speed_menu() {
+        assert_eq!(next_speed(1.0, true), 1.25);
+        assert_eq!(next_speed(1.0, false), 0.75);
+        assert_eq!(next_speed(2.0, true), 2.0);
+        assert_eq!(next_speed(0.75, false), 0.75);
+        // From a speed not in the menu, to the nearest one that way.
+        assert_eq!(next_speed(1.1, true), 1.25);
+        assert_eq!(next_speed(1.1, false), 1.0);
+        assert_eq!(format!("Speed {}×", next_speed(1.0, true)), "Speed 1.25×");
+        assert_eq!(format!("Speed {}×", next_speed(1.25, false)), "Speed 1×");
+    }
+
+    #[test]
+    fn volume_messages_round_and_say_when_muted() {
+        assert_eq!(volume_message(44.6, false), "Volume 45%");
+        assert_eq!(volume_message(30.0, true), "Volume 30% (muted)");
     }
 
     #[test]

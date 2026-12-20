@@ -674,9 +674,15 @@ impl CrustyFinApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let player_open = self.state.read(cx).active_inbuilt_player.is_some();
-        if player_open || self.mounted_modal.is_some() || self.is_any_text_input_focused(window, cx)
-        {
+        if let Some(player) = self.state.read(cx).active_inbuilt_player.clone() {
+            // The player's keys, when its focus went elsewhere (a menu that held it closed, or the
+            // window came back from picture-in-picture).
+            if self.mounted_modal.is_none() && !self.is_any_text_input_focused(window, cx) {
+                player.update(cx, |player, cx| player.handle_key(ev, window, cx));
+            }
+            return;
+        }
+        if self.mounted_modal.is_some() || self.is_any_text_input_focused(window, cx) {
             return;
         }
         if self.state.read(cx).active_session.is_none() {

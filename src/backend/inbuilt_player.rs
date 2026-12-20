@@ -493,6 +493,8 @@ enum PlayerCmd {
     ToggleMute,
     SetMuted(bool),
     SetSpeed(f64),
+    /// One frame on (true) or back, pausing.
+    FrameStep(bool),
     SetPropertyStr(&'static str, String),
     SetPropertyDouble(&'static str, f64),
     RefreshStats,
@@ -861,6 +863,11 @@ impl InbuiltMpvPlayer {
 
     pub fn set_speed(&self, speed: f64) {
         self.send_cmd(PlayerCmd::SetSpeed(speed.clamp(0.25, 4.0)));
+    }
+
+    /// Shows the next frame (`forward`) or the one before, and pauses there.
+    pub fn frame_step(&self, forward: bool) {
+        self.send_cmd(PlayerCmd::FrameStep(forward));
     }
 
     pub fn set_audio_track(&self, aid: &str) {
@@ -1606,11 +1613,20 @@ fn run_mpv_session(
                         unsafe { (api.command)(mpv, args.as_ptr()) };
                     }
                 }
+                PlayerCmd::FrameStep(forward) => {
+                    let name = if forward { "frame-step" } else { "frame-back-step" };
+                    if let Ok(c) = CString::new(name) {
+                        let args = [c.as_ptr(), ptr::null()];
+                        unsafe { (api.command)(mpv, args.as_ptr()) };
+                    }
+                }
                 PlayerCmd::SeekRelative(delta) => {
+                    // Exact: a plain relative seek lands on a keyframe, which in some files is
+                    // 10 s or more from where "10 seconds on" should be.
                     if let (Ok(c), Ok(t), Ok(m)) = (
                         CString::new("seek"),
                         CString::new(format!("{:.3}", delta)),
-                        CString::new("relative"),
+                        CString::new("relative+exact"),
                     ) {
                         let args = [c.as_ptr(), t.as_ptr(), m.as_ptr(), ptr::null()];
                         unsafe { (api.command)(mpv, args.as_ptr()) };
