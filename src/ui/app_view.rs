@@ -606,7 +606,7 @@ impl CrustyFinApp {
             }
         });
         if over_modal {
-            self.escape_modal(cx);
+            self.escape_modal(window, cx);
             return;
         }
         if closed_something && self.state.read(cx).active_modal.is_none() {
@@ -617,7 +617,7 @@ impl CrustyFinApp {
     /// Escape over a dialog: it first backs out of whatever is open inside it (a confirmation, a
     /// prompt, a sub-page), then closes the way its X does. The first-run wizard has no X, and
     /// the profile picker has none until someone is signed in, so Escape leaves those open.
-    fn escape_modal(&mut self, cx: &mut Context<Self>) {
+    fn escape_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let showing = self.state.read(cx).active_modal.clone();
         let Some(showing) = showing else {
             return;
@@ -637,6 +637,16 @@ impl CrustyFinApp {
             if backed_out {
                 return;
             }
+        }
+        // Typed edits that Esc would throw away: the first Esc only leaves the field (the dialog's
+        // fields are what take focus in it).
+        if matches!(showing, ActiveModal::EditMetadata { .. })
+            && window
+                .focused(cx)
+                .is_some_and(|focused| focused != self.focus_handle)
+        {
+            self.focus_handle.focus(window);
+            return;
         }
         self.state.update(cx, |s, cx| match showing {
             ActiveModal::StartupWizard => {}

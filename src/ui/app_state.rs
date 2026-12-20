@@ -19,7 +19,7 @@ use crate::backend::{
         HERO_HEIGHT_PCT_MIN, HiddenNextUp,
         HomeSectionKind, InterfaceFontMode, JellyfinPublicUser, JellyfinServer, JellyfinSession, LibraryView, LiveStreamInfo,
         LiveTvChannel, MediaItem, MpvEngineSettings, MusicArtist, MusicGenreItem,
-        PlaybackEngineMode, SeasonItem, SubtitleStyleSettings, ThemePreferences, UiScaleMode,
+        PipPlacement, PlaybackEngineMode, SeasonItem, SubtitleStyleSettings, ThemePreferences, UiScaleMode,
         UserHomePreferences, UserMediaPreferences,
     },
     mpv_runner,
@@ -427,6 +427,10 @@ pub struct CrustyFinState {
     pub active_pip_session: Option<InbuiltPlaybackSession>,
     pub active_external_sessions: Vec<Arc<Mutex<ExternalPlaybackRecord>>>,
     pub pip_release_sub: Option<Subscription>,
+    /// Where the picture-in-picture window was last left, to open it there again.
+    pub pip_placement: Option<PipPlacement>,
+    /// Counts changes to `pip_placement`, so only the last of a burst (a drag) is saved.
+    pip_placement_gen: u64,
     pub main_window_handle: Option<gpui::AnyWindowHandle>,
     pub season_scroll_epoch: u64,
     pub toast: Option<ToastMessage>,
@@ -470,6 +474,7 @@ impl CrustyFinState {
             (cache.get_media_prefs(), UserHomePreferences::default())
         };
         let mpv_settings = cache.get_mpv_settings();
+        let pip_placement = cache.get_pip_placement();
         let subtitle_settings = cache.get_subtitle_settings();
         let theme_prefs = cache.get_theme_preferences();
         let federation_settings = FederationSettings::default();
@@ -605,6 +610,8 @@ impl CrustyFinState {
             active_pip_session: None,
             active_external_sessions: Vec::new(),
             pip_release_sub: None,
+            pip_placement,
+            pip_placement_gen: 0,
             main_window_handle: None,
             season_scroll_epoch: 0,
             toast: None,
@@ -1943,6 +1950,33 @@ impl CrustyFinState {
                 .cache
                 .set_user_home_prefs(&sess.server_url, &sess.user_id, &self.home_prefs);
         }
+    }
+
+    /// Remembers where the picture-in-picture window now is. A move or resize reports every step,
+    /// so it is saved once it has stayed put for a moment.
+    pub fn note_pip_placement(&mut self, placement: PipPlacement, cx: &mut Context<Self>) {
+        if !placement.is_usable() || self.pip_placement.as_ref() == Some(&placement) {
+            return;
+        }
+        self.pip_placement = Some(placement);
+        self.pip_placement_gen = self.pip_placement_gen.wrapping_add(1);
+        let generation = self.pip_placement_gen;
+        cx.spawn(async move |this: WeakEntity<Self>, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(400))
+                .await;
+            let _ = this.update(cx, |state, _cx| {
+                if state.pip_placement_gen != generation {
+                    return;
+                }
+                if let Some(placement) = &state.pip_placement
+                    && let Err(e) = state.cache.set_pip_placement(placement)
+                {
+                    log::warn!("could not save where the picture-in-picture window is: {e}");
+                }
+            });
+        })
+        .detach();
     }
 
     pub fn save_media_prefs(&self) {

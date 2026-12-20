@@ -10,6 +10,11 @@
 //! - Linux: the move is the desktop's interactive move. Wayland has no way for an app to keep a
 //!   window on top or keep its shape, and GPUI doesn't expose the X11 window to set those hints, so
 //!   there the desktop decides (most offer "Always on Top" in the window menu, Alt+Space).
+//!
+//! It also opens where it was last left (`screen_px`, `keep_on_screen`): GPUI places it from the
+//! saved bounds, and these keep it on a screen. On Windows a screen's pixels are the one measure
+//! every screen shares, so it goes back to the same pixels even when the screens are scaled
+//! differently; Wayland doesn't let an app place a window, so there only its size comes back.
 
 use std::time::Duration;
 
@@ -32,6 +37,32 @@ pub fn min_size_for(aspect: f64) -> (f64, f64) {
 pub fn size_for(aspect: f64, area: f64) -> (f64, f64) {
     let w = (area * aspect).sqrt().max(min_size_for(aspect).0);
     (w, w / aspect)
+}
+
+/// The shapes the window takes, from tall phone video (1:2) to the widest films (32:9). A picture
+/// beyond them gets bars inside the window rather than a window too tall or wide for the screen.
+pub const WINDOW_ASPECTS: (f64, f64) = (0.5, 3.6);
+
+/// The window's shape for a picture of `aspect`.
+pub fn window_aspect(aspect: f64) -> f64 {
+    aspect.clamp(WINDOW_ASPECTS.0, WINDOW_ASPECTS.1)
+}
+
+/// Content size to open at, from the size it was last left at (`saved`): the same area in this
+/// video's shape when that is known (else the saved size, no smaller than `MIN_SIZE`), shrunk to
+/// fit `screen` if it no longer does.
+pub fn reopen_size(saved: (f64, f64), aspect: Option<f64>, screen: (f64, f64)) -> (f64, f64) {
+    let (w, h) = match aspect {
+        Some(a) => size_for(a, saved.0 * saved.1),
+        None => (saved.0.max(MIN_SIZE.0), saved.1.max(MIN_SIZE.1)),
+    };
+    let fit = (screen.0 / w).min(screen.1 / h).min(1.0);
+    let fit = if fit.is_finite() && fit > 0.0 { fit } else { 1.0 };
+    let (w, h) = (w * fit, h * fit);
+    match aspect {
+        Some(a) if w < min_size_for(a).0 => min_size_for(a),
+        _ => (w, h),
+    }
 }
 
 /// The edge or corner a window is being resized from.
@@ -59,13 +90,16 @@ impl SizingEdge {
 
 /// Reshapes a window rectangle `[left, top, right, bottom]` proposed during a resize from `edge` so
 /// its content keeps `aspect`. `frame` is what the window adds around its content (width, height),
-/// `start` the content size when the resize began and `min_width` the narrowest content allowed.
+/// `start` the content size when the resize began, and `min_width` and `max_width` the narrowest
+/// and widest content allowed.
 ///
-/// A side edge sets the width and a top or bottom edge the height; a corner follows whichever of
-/// the two the pointer has changed more since the resize began. That depends only on where the
-/// pointer is, never on the shape this gave the step before, so the corner doesn't flip between
-/// the two as it moves. Only the edges being dragged move, plus the bottom (for a side edge) or the
-/// right (for a top or bottom edge).
+/// A side edge sets the width and a top or bottom edge the height. A corner the pointer has made
+/// both wider and taller (or both smaller) follows whichever of the two it changed more since the
+/// resize began; one it made wider but shorter (or narrower but taller) changes by the difference,
+/// so the size never leaps from growing with one to shrinking with the other. That depends only on
+/// where the pointer is, never on the shape this gave the step before, so the corner doesn't flip
+/// between the two as it moves. Only the edges being dragged move, plus the bottom (for a side
+/// edge) or the right (for a top or bottom edge).
 pub fn keep_aspect_while_sizing(
     rect: [i32; 4],
     edge: SizingEdge,
@@ -73,25 +107,28 @@ pub fn keep_aspect_while_sizing(
     start: (i32, i32),
     aspect: f64,
     min_width: f64,
+    max_width: f64,
 ) -> [i32; 4] {
     let [mut left, mut top, mut right, mut bottom] = rect;
     let content_w = f64::from(right - left - frame.0);
     let content_h = f64::from(bottom - top - frame.1);
-    let width_leads = match edge {
-        SizingEdge::Left | SizingEdge::Right => true,
-        SizingEdge::Top | SizingEdge::Bottom => false,
+    let w = match edge {
+        SizingEdge::Left | SizingEdge::Right => content_w,
+        SizingEdge::Top | SizingEdge::Bottom => content_h * aspect,
         _ => {
             let start_w = f64::from(start.0.max(1));
             let start_h = f64::from(start.1.max(1));
-            (content_w - start_w).abs() / start_w >= (content_h - start_h).abs() / start_h
+            let (grew_w, grew_h) = (content_w - start_w, content_h - start_h);
+            if grew_w * grew_h < 0.0 {
+                content_w + grew_h * aspect
+            } else if grew_w.abs() / start_w >= grew_h.abs() / start_h {
+                content_w
+            } else {
+                content_h * aspect
+            }
         }
     };
-    let mut w = if width_leads {
-        content_w
-    } else {
-        content_h * aspect
-    };
-    w = w.max(min_width);
+    let w = w.min(max_width).max(min_width);
     let h = w / aspect;
     let outer_w = w.round() as i32 + frame.0;
     let outer_h = h.round() as i32 + frame.1;
@@ -156,13 +193,67 @@ pub fn double_click_time() -> Duration {
     imp::double_click_time()
 }
 
+/// Where the window's content starts, in screen pixels, on desktops where those place a window
+/// more surely than GPUI's bounds (Windows, with screens scaled differently).
+pub fn screen_px(window: &Window) -> Option<(i32, i32)> {
+    imp::screen_px(window)
+}
+
+/// Puts the window back where its content started (`screen_px`, when saved there) and keeps all
+/// of it inside its screen's work area, in case that screen changed or went away.
+pub fn keep_on_screen(window: &mut Window, screen_px: Option<(i32, i32)>) {
+    imp::keep_on_screen(window, screen_px);
+}
+
+/// Gives the window content of `size` (logical pixels) without taking focus, keeping fixed the
+/// corner nearest the screen's corner it is in and keeping it on screen.
+pub fn resize_on_screen(window: &mut Window, size: (f64, f64)) {
+    imp::resize_on_screen(window, size);
+}
+
+/// Where a window at `old` (`[left, top, right, bottom]`, y down) goes when it becomes
+/// `new_size`: the corner of it nearest the corner of `area` it is in stays put (a window in the
+/// bottom-right grows up and to the left), and then it is nudged inside `area`.
+pub fn anchored_resize(old: [f64; 4], new_size: (f64, f64), area: [f64; 4]) -> [f64; 4] {
+    let (w, h) = new_size;
+    let keep_right = old[0] + old[2] > area[0] + area[2];
+    let keep_bottom = old[1] + old[3] > area[1] + area[3];
+    let left = if keep_right { old[2] - w } else { old[0] };
+    let top = if keep_bottom { old[3] - h } else { old[1] };
+    let (dx, dy) = nudge_inside([left, top, left + w, top + h], area);
+    [left + dx, top + dy, left + w + dx, top + h + dy]
+}
+
+/// How far to move `rect` (`[left, top, right, bottom]`, y down) so it lies inside `area`. When it
+/// is bigger than the area one way, its left or top edge goes to the area's, keeping the top of
+/// the window (and its buttons) on screen.
+pub fn nudge_inside(rect: [f64; 4], area: [f64; 4]) -> (f64, f64) {
+    fn axis(lo: f64, hi: f64, area_lo: f64, area_hi: f64) -> f64 {
+        if hi - lo > area_hi - area_lo || lo < area_lo {
+            area_lo - lo
+        } else if hi > area_hi {
+            area_hi - hi
+        } else {
+            0.0
+        }
+    }
+    (
+        axis(rect[0], rect[2], area[0], area[2]),
+        axis(rect[1], rect[3], area[1], area[3]),
+    )
+}
+
 #[cfg(target_os = "windows")]
 mod imp {
     use std::cell::Cell;
     use std::time::Duration;
 
     use gpui::{App, Window};
-    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+    use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
+    use windows::Win32::Graphics::Gdi::{
+        ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+    };
     use windows::Win32::UI::HiDpi::GetDpiForWindow;
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetDoubleClickTime, ReleaseCapture};
     use windows::Win32::UI::Shell::{
@@ -171,12 +262,16 @@ mod imp {
     use windows::Win32::UI::WindowsAndMessaging::{
         GWL_STYLE, GetClientRect, GetWindowLongPtrW, GetWindowRect, HTCAPTION, HWND_NOTOPMOST,
         HWND_TOPMOST, IsIconic, IsZoomed, MINMAXINFO, PostMessageW, SC_MOVE, SWP_NOACTIVATE,
-        SWP_NOMOVE, SWP_NOSIZE, SetWindowLongPtrW, SetWindowPos, WINDOWPOS, WM_ENTERSIZEMOVE,
+        SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos, WINDOWPOS,
+        WM_ENTERSIZEMOVE,
         WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_NCDESTROY, WM_SIZING, WM_SYSCOMMAND,
         WM_WINDOWPOSCHANGING, WS_MAXIMIZEBOX,
     };
 
-    use super::{SizingEdge, fit_aspect, keep_aspect_while_sizing, min_size_for};
+    use super::{
+        SizingEdge, anchored_resize, fit_aspect, keep_aspect_while_sizing, min_size_for,
+        nudge_inside,
+    };
 
     const SUBCLASS_ID: usize = 0x5049_5021;
 
@@ -273,6 +368,127 @@ mod imp {
         Duration::from_millis(u64::from(unsafe { GetDoubleClickTime() }))
     }
 
+    pub(super) fn screen_px(window: &Window) -> Option<(i32, i32)> {
+        let hwnd = hwnd(window)?;
+        let mut at = POINT::default();
+        unsafe { ClientToScreen(hwnd, &mut at) }
+            .as_bool()
+            .then_some((at.x, at.y))
+    }
+
+    /// Moves the window by `(dx, dy)` screen pixels, keeping its size and place in the z-order.
+    fn shift(hwnd: HWND, dx: i32, dy: i32) {
+        if (dx, dy) == (0, 0) {
+            return;
+        }
+        let mut r = RECT::default();
+        unsafe {
+            if GetWindowRect(hwnd, &mut r).is_ok() {
+                let _ = SetWindowPos(
+                    hwnd,
+                    None,
+                    r.left + dx,
+                    r.top + dy,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+        }
+    }
+
+    pub(super) fn keep_on_screen(window: &mut Window, screen_px: Option<(i32, i32)>) {
+        let Some(hwnd) = hwnd(window) else {
+            return;
+        };
+        // GPUI turns the saved bounds into pixels at the scale of the screen the window was made
+        // on, which is off when the saved screen is scaled differently; the saved pixels are not.
+        // Moving there onto a screen of another scale also resizes it to keep its size in points.
+        if let (Some((x, y)), Some((at_x, at_y))) = (screen_px, self::screen_px(window)) {
+            shift(hwnd, x - at_x, y - at_y);
+        }
+        let (Some(seen), Some(work)) = (visible_rect(hwnd), work_area(hwnd)) else {
+            return;
+        };
+        let (dx, dy) = nudge_inside(as_f64(seen), as_f64(work));
+        shift(hwnd, dx as i32, dy as i32);
+    }
+
+    pub(super) fn resize_on_screen(window: &mut Window, size: (f64, f64)) {
+        let Some(hwnd) = hwnd(window) else {
+            return;
+        };
+        let mut outer = RECT::default();
+        let (Some(seen), Some(work), Some((client_w, client_h))) =
+            (visible_rect(hwnd), work_area(hwnd), client_size(hwnd))
+        else {
+            return;
+        };
+        if unsafe { GetWindowRect(hwnd, &mut outer) }.is_err() {
+            return;
+        }
+        let scale = f64::from(unsafe { GetDpiForWindow(hwnd) }.max(96)) / 96.0;
+        let grow_w = (size.0 * scale).round() as i32 - client_w;
+        let grow_h = (size.1 * scale).round() as i32 - client_h;
+        let seen_size = (
+            f64::from(seen.right - seen.left + grow_w),
+            f64::from(seen.bottom - seen.top + grow_h),
+        );
+        let [left, top, _, _] = anchored_resize(as_f64(seen), seen_size, as_f64(work));
+        // GPUI's own resize keeps the top-left where it is and brings the window forward, taking
+        // focus from whatever the user is doing in another app.
+        unsafe {
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                left as i32 - (seen.left - outer.left),
+                top as i32 - (seen.top - outer.top),
+                outer.right - outer.left + grow_w,
+                outer.bottom - outer.top + grow_h,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+    }
+
+    fn as_f64(r: RECT) -> [f64; 4] {
+        [r.left, r.top, r.right, r.bottom].map(f64::from)
+    }
+
+    /// The part of the window that shows, without the invisible resize borders around it.
+    fn visible_rect(hwnd: HWND) -> Option<RECT> {
+        let mut seen = RECT::default();
+        let got = unsafe {
+            DwmGetWindowAttribute(
+                hwnd,
+                DWMWA_EXTENDED_FRAME_BOUNDS,
+                &mut seen as *mut _ as *mut core::ffi::c_void,
+                std::mem::size_of::<RECT>() as u32,
+            )
+        }
+        .is_ok()
+            && seen.right > seen.left
+            && seen.bottom > seen.top;
+        if got || unsafe { GetWindowRect(hwnd, &mut seen) }.is_ok() {
+            Some(seen)
+        } else {
+            None
+        }
+    }
+
+    /// The work area (the screen less the taskbar) of the screen the window is mostly on.
+    fn work_area(hwnd: HWND) -> Option<RECT> {
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        unsafe {
+            let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            GetMonitorInfoW(monitor, &mut info)
+                .as_bool()
+                .then_some(info.rcWork)
+        }
+    }
+
     unsafe extern "system" fn subclass_proc(
         hwnd: HWND,
         msg: u32,
@@ -361,6 +577,11 @@ mod imp {
         } else {
             client_size(hwnd).unwrap_or((rect.right - rect.left, rect.bottom - rect.top))
         };
+        // No bigger than the screen it is on.
+        let max_width = work_area(hwnd).map_or(f64::INFINITY, |work| {
+            f64::from(work.right - work.left - frame.0)
+                .min(f64::from(work.bottom - work.top - frame.1) * aspect)
+        });
         let [left, top, right, bottom] = keep_aspect_while_sizing(
             [rect.left, rect.top, rect.right, rect.bottom],
             edge,
@@ -368,6 +589,7 @@ mod imp {
             start,
             aspect,
             min_width,
+            max_width,
         );
         *rect = RECT {
             left,
@@ -432,13 +654,13 @@ mod imp {
 mod imp {
     use std::time::Duration;
 
-    use cocoa::appkit::{NSWindow, NSWindowCollectionBehavior};
+    use cocoa::appkit::{NSScreen, NSWindow, NSWindowCollectionBehavior};
     use cocoa::base::{NO, YES, id, nil};
     use cocoa::foundation::{NSInteger, NSPoint, NSSize, NSUInteger};
     use gpui::{App, Window};
     use objc::{class, msg_send, sel, sel_impl};
 
-    use super::min_size_for;
+    use super::{min_size_for, nudge_inside};
 
     /// NSNormalWindowLevel and NSFloatingWindowLevel.
     const NORMAL_LEVEL: i64 = 0;
@@ -482,7 +704,12 @@ mod imp {
         // Started once this event is handled, so nothing of the app is busy while the window
         // server moves the window.
         cx.spawn(async move |_| unsafe {
-            let _: () = msg_send![ns_window, performWindowDragWithEvent: event];
+            // A quick flick can let go before this runs; a drag started then would follow the
+            // pointer with no button held.
+            let buttons: NSUInteger = msg_send![class!(NSEvent), pressedMouseButtons];
+            if buttons & 1 != 0 {
+                let _: () = msg_send![ns_window, performWindowDragWithEvent: event];
+            }
             // The window server keeps the button's release once it moves the window, and GPUI,
             // not seeing the button come up, would keep repeating the last move with it held.
             post_left_mouse_up(ns_window);
@@ -575,6 +802,71 @@ mod imp {
             0.5
         })
     }
+
+    /// GPUI's bounds already come back exactly, in points from the corner of the saved screen.
+    pub(super) fn screen_px(_window: &Window) -> Option<(i32, i32)> {
+        None
+    }
+
+    pub(super) fn resize_on_screen(window: &mut Window, size: (f64, f64)) {
+        let Some(ns_window) = ns_window(window) else {
+            return;
+        };
+        unsafe {
+            let screen: id = NSWindow::screen(ns_window);
+            let old = NSWindow::frame(ns_window);
+            let content_size = NSSize::new(size.0, size.1);
+            let _: () = msg_send![ns_window, setContentSize: content_size];
+            if screen == nil {
+                return;
+            }
+            let new = NSWindow::frame(ns_window);
+            let vis = NSScreen::visibleFrame(screen);
+            // AppKit's y goes up; turned over so "top" means the top.
+            let flip = |x: f64, y: f64, w: f64, h: f64| [x, -(y + h), x + w, -y];
+            let [left, top, _, _] = super::anchored_resize(
+                flip(old.origin.x, old.origin.y, old.size.width, old.size.height),
+                (new.size.width, new.size.height),
+                flip(vis.origin.x, vis.origin.y, vis.size.width, vis.size.height),
+            );
+            NSWindow::setFrameOrigin_(ns_window, NSPoint::new(left, -top - new.size.height));
+        }
+    }
+
+    pub(super) fn keep_on_screen(window: &mut Window, _screen_px: Option<(i32, i32)>) {
+        let Some(ns_window) = ns_window(window) else {
+            return;
+        };
+        unsafe {
+            let screen: id = NSWindow::screen(ns_window);
+            if screen == nil {
+                return;
+            }
+            let vis = NSScreen::visibleFrame(screen);
+            let frame = NSWindow::frame(ns_window);
+            // AppKit's y goes up; turned over so the top edge is the one kept on screen.
+            let (dx, dy) = nudge_inside(
+                [
+                    frame.origin.x,
+                    -(frame.origin.y + frame.size.height),
+                    frame.origin.x + frame.size.width,
+                    -frame.origin.y,
+                ],
+                [
+                    vis.origin.x,
+                    -(vis.origin.y + vis.size.height),
+                    vis.origin.x + vis.size.width,
+                    -vis.origin.y,
+                ],
+            );
+            if dx != 0.0 || dy != 0.0 {
+                NSWindow::setFrameOrigin_(
+                    ns_window,
+                    NSPoint::new(frame.origin.x + dx, frame.origin.y - dy),
+                );
+            }
+        }
+    }
 }
 
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
@@ -582,6 +874,17 @@ mod imp {
     use std::time::Duration;
 
     use gpui::{App, Window};
+
+    pub(super) fn screen_px(_window: &Window) -> Option<(i32, i32)> {
+        None
+    }
+
+    /// X11 window managers keep new windows on screen, and Wayland ones place them.
+    pub(super) fn keep_on_screen(_window: &mut Window, _screen_px: Option<(i32, i32)>) {}
+
+    pub(super) fn resize_on_screen(window: &mut Window, size: (f64, f64)) {
+        window.resize(gpui::size(gpui::px(size.0 as f32), gpui::px(size.1 as f32)));
+    }
 
     pub(super) fn begin_move(window: &mut Window, _cx: &mut App) {
         window.start_window_move();
@@ -593,8 +896,9 @@ mod imp {
 
     pub(super) fn prepare(_window: &mut Window) {}
 
+    /// What GPUI counts clicks by on Linux.
     pub(super) fn double_click_time() -> Duration {
-        Duration::from_millis(500)
+        Duration::from_millis(400)
     }
 }
 
@@ -645,6 +949,7 @@ mod tests {
             (480, 270),
             WIDE,
             320.0,
+            f64::INFINITY,
         );
         assert_eq!((r[0], r[1], r[2]), (100, 100, 756));
         assert_eq!(content(r, frame), (640, 360));
@@ -656,6 +961,7 @@ mod tests {
             (480, 270),
             WIDE,
             320.0,
+            f64::INFINITY,
         );
         assert_eq!((r[0], r[1], r[2]), (0, 100, 596));
         assert_eq!(content(r, frame), (580, 326));
@@ -671,6 +977,7 @@ mod tests {
             (480, 270),
             WIDE,
             320.0,
+            f64::INFINITY,
         );
         assert_eq!((r[0], r[1], r[3]), (100, 100, 468));
         assert_eq!(content(r, frame), (640, 360));
@@ -681,6 +988,7 @@ mod tests {
             (480, 270),
             WIDE,
             320.0,
+            f64::INFINITY,
         );
         assert_eq!((r[0], r[1], r[3]), (100, 18, 378));
         assert_eq!(content(r, frame), (626, 352));
@@ -697,6 +1005,7 @@ mod tests {
             (480, 270),
             WIDE,
             320.0,
+            f64::INFINITY,
         );
         assert_eq!(r, [0, 0, 640, 360]);
         // Mostly taller, from the top-left corner: the height leads, the left side follows.
@@ -707,6 +1016,7 @@ mod tests {
             (480, 270),
             WIDE,
             320.0,
+            f64::INFINITY,
         );
         assert_eq!(r, [-80, 0, 880, 540]);
     }
@@ -731,6 +1041,7 @@ mod tests {
                 start,
                 WIDE,
                 320.0,
+                f64::INFINITY,
             );
             let (w, h) = content(rect, frame);
             assert_eq!(w, 480 + dx, "step ({dx}, {dy})");
@@ -748,6 +1059,7 @@ mod tests {
             (480, 270),
             WIDE,
             320.0,
+            f64::INFINITY,
         );
         assert_eq!(r, [0, 0, 320, 180]);
         let r = keep_aspect_while_sizing(
@@ -757,6 +1069,7 @@ mod tests {
             (480, 270),
             WIDE,
             320.0,
+            f64::INFINITY,
         );
         assert_eq!(r, [0, 220, 320, 400]);
     }
@@ -776,5 +1089,118 @@ mod tests {
         // Already the right shape: unchanged.
         let r = fit_aspect([10, 20, 10 + 480 + 16, 20 + 270 + 8], frame, WIDE, 320.0);
         assert_eq!(r, [10, 20, 10 + 480 + 16, 20 + 270 + 8]);
+    }
+
+    #[test]
+    fn it_reopens_at_the_size_it_was_left_in_this_videos_shape() {
+        let screen = (2560.0, 1400.0);
+        // Same shape: the same size.
+        let (w, h) = reopen_size((640.0, 360.0), Some(WIDE), screen);
+        assert!((w - 640.0).abs() < 0.01 && (h - 360.0).abs() < 0.01, "{w}x{h}");
+        // Another shape: about the same area.
+        let (w, h) = reopen_size((640.0, 360.0), Some(4.0 / 3.0), screen);
+        assert!((w / h - 4.0 / 3.0).abs() < 1e-9);
+        assert!((w * h - 640.0 * 360.0).abs() < 1.0, "{w}x{h}");
+        // Shape not known yet: the saved size, at least the smallest.
+        assert_eq!(reopen_size((500.0, 400.0), None, screen), (500.0, 400.0));
+        assert_eq!(reopen_size((100.0, 50.0), None, screen), MIN_SIZE);
+        // Left bigger than this screen: shrunk to fit it, in shape.
+        let (w, h) = reopen_size((2400.0, 1350.0), Some(WIDE), (1280.0, 680.0));
+        assert!(w <= 1280.0 + 0.01 && h <= 680.0 + 0.01, "{w}x{h}");
+        assert!((w / h - WIDE).abs() < 1e-9);
+        // But never below the smallest size.
+        assert_eq!(reopen_size((2400.0, 1350.0), Some(WIDE), (200.0, 100.0)), MIN_SIZE);
+    }
+
+    #[test]
+    fn a_corner_dragged_wider_but_shorter_changes_smoothly() {
+        let frame = (0, 0);
+        let start = (480, 270);
+        let size_at = |right: i32, bottom: i32| {
+            let r = keep_aspect_while_sizing(
+                [0, 0, right, bottom],
+                SizingEdge::BottomRight,
+                frame,
+                start,
+                WIDE,
+                320.0,
+                f64::INFINITY,
+            );
+            content(r, frame)
+        };
+        // 96 wider and 54 shorter offset each other; a pixel either way changes it by about two.
+        let (w0, _) = size_at(576, 216);
+        let (w1, _) = size_at(576, 215);
+        let (w2, _) = size_at(577, 216);
+        assert!((w0 - 480).abs() <= 1, "{w0}");
+        assert!((w1 - w0).abs() <= 2 && (w2 - w0).abs() <= 2, "{w0} {w1} {w2}");
+        // Across the line where one of them stops changing, too.
+        let (a, _) = size_at(560, 270);
+        let (b, _) = size_at(560, 269);
+        assert_eq!(a, 560);
+        assert!((a - b).abs() <= 2, "{a} {b}");
+        // Wider and taller still follows the one changed more.
+        assert_eq!(size_at(640, 280).0, 640);
+    }
+
+    #[test]
+    fn sizing_never_goes_past_the_screen() {
+        let r = keep_aspect_while_sizing(
+            [0, 0, 1000, 270],
+            SizingEdge::Right,
+            (0, 0),
+            (480, 270),
+            9.0 / 16.0,
+            320.0,
+            600.0,
+        );
+        assert_eq!(content(r, (0, 0)), (600, 1067));
+    }
+
+    #[test]
+    fn the_window_shape_stays_between_tall_phone_video_and_the_widest_films() {
+        assert_eq!(window_aspect(16.0 / 9.0), 16.0 / 9.0);
+        assert_eq!(window_aspect(9.0 / 16.0), 9.0 / 16.0);
+        assert_eq!(window_aspect(0.1), 0.5);
+        assert_eq!(window_aspect(12.0), 3.6);
+        // The smallest such window fits any screen.
+        let (w, h) = min_size_for(window_aspect(0.01));
+        assert!(w <= 320.0 && h <= 640.0, "{w}x{h}");
+        let (w, h) = min_size_for(window_aspect(100.0));
+        assert!(w <= 648.0 + 1e-9 && h <= 180.0 + 1e-9, "{w}x{h}");
+    }
+
+    #[test]
+    fn a_resized_window_keeps_its_nearest_corner_and_stays_on_screen() {
+        let area = [0.0, 0.0, 2560.0, 1400.0];
+        // In the bottom-right: grows up and to the left.
+        assert_eq!(
+            anchored_resize([2076.0, 1119.0, 2540.0, 1380.0], (539.0, 225.0), area),
+            [2001.0, 1155.0, 2540.0, 1380.0]
+        );
+        // In the top-left: grows down and to the right.
+        assert_eq!(
+            anchored_resize([20.0, 20.0, 484.0, 281.0], (320.0, 569.0), area),
+            [20.0, 20.0, 340.0, 589.0]
+        );
+        // Taller than there is room for below its top: nudged up to fit.
+        let r = anchored_resize([20.0, 400.0, 484.0, 661.0], (320.0, 1200.0), area);
+        assert_eq!((r[1], r[3]), (200.0, 1400.0));
+    }
+
+    #[test]
+    fn a_window_off_its_screen_is_nudged_back_with_its_top_kept() {
+        let area = [0.0, 0.0, 1920.0, 1040.0];
+        // Inside: stays.
+        assert_eq!(nudge_inside([100.0, 100.0, 500.0, 400.0], area), (0.0, 0.0));
+        // Hanging off the right and bottom.
+        assert_eq!(nudge_inside([1800.0, 900.0, 2200.0, 1200.0], area), (-280.0, -160.0));
+        // Off the left and top.
+        assert_eq!(nudge_inside([-50.0, -20.0, 350.0, 280.0], area), (50.0, 20.0));
+        // Taller than the screen: its top goes to the top.
+        assert_eq!(nudge_inside([10.0, 300.0, 410.0, 1500.0], area), (0.0, -300.0));
+        // On a screen to the left of the main one.
+        let left = [-1280.0, 0.0, 0.0, 1024.0];
+        assert_eq!(nudge_inside([-200.0, 10.0, 200.0, 310.0], left), (-200.0, 0.0));
     }
 }

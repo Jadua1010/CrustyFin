@@ -73,7 +73,9 @@ impl EditImagesModal {
     /// Escape inside this dialog: backs out of what is open within it and returns `true`, or
     /// returns `false` when nothing is, so the dialog itself closes.
     pub fn back_out(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.url_prompt_type.take().is_some() || self.confirm_delete_key.take().is_some() {
+        let closed_prompt = self.url_prompt_type.take().is_some();
+        let disarmed = self.confirm_delete_key.take().is_some();
+        if closed_prompt || disarmed {
             cx.notify();
             return true;
         }
@@ -162,6 +164,9 @@ impl EditImagesModal {
 
     fn open_search_for(&mut self, img_type: &str, cx: &mut Context<Self>) {
         self.search_type = img_type.to_string();
+        // What was armed or asked on the overview doesn't carry over to the search.
+        self.confirm_delete_key = None;
+        self.url_prompt_type = None;
         self.view = EditImagesView::Search;
         self.fetch_remote(cx);
     }

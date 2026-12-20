@@ -10,6 +10,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 const SECRET_DPAPI_PREFIX: &str = "dpapi:v1:";
 /// Shows taken off Next Up (`HiddenNextUp`), for every account.
 const HIDDEN_NEXT_UP_KEY: &str = "next_up_hidden.v1";
+/// Where the picture-in-picture window was last left (`PipPlacement`), for every account: it
+/// belongs to this computer's screens.
+const PIP_PLACEMENT_KEY: &str = "pip_window.v1";
 
 fn is_sensitive_setting_key(key: &str) -> bool {
     key == "active_session"
@@ -1204,6 +1207,19 @@ impl CacheManager {
         self.set_setting("media_preferences", &json)
     }
 
+    pub fn get_pip_placement(&self) -> Option<crate::backend::models::PipPlacement> {
+        self.get_setting(PIP_PLACEMENT_KEY)
+            .ok()
+            .flatten()
+            .and_then(|s| serde_json::from_str::<crate::backend::models::PipPlacement>(&s).ok())
+            .filter(|p| p.is_usable())
+    }
+
+    pub fn set_pip_placement(&self, placement: &crate::backend::models::PipPlacement) -> Result<()> {
+        let json = serde_json::to_string(placement)?;
+        self.set_setting(PIP_PLACEMENT_KEY, &json)
+    }
+
     fn server_candidate_urls(&self, server_url: &str) -> Vec<String> {
         let mut urls = Vec::new();
         let clean = normalize_server_url(server_url);
@@ -1481,7 +1497,29 @@ impl CacheManager {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::backend::models::{HomeSectionConfig, HomeSectionKind, UiScaleMode};
+    use crate::backend::models::{HomeSectionConfig, HomeSectionKind, PipPlacement, UiScaleMode};
+
+    #[test]
+    fn pip_placement_is_remembered_and_a_broken_one_ignored() {
+        let cache = CacheManager::new_in_memory(std::env::temp_dir()).unwrap();
+        assert_eq!(cache.get_pip_placement(), None);
+        let placed = PipPlacement {
+            display: Some("display-uuid".into()),
+            x: 2100.0,
+            y: 1100.0,
+            width: 544.0,
+            height: 408.0,
+            screen_px: None,
+        };
+        cache.set_pip_placement(&placed).unwrap();
+        assert_eq!(cache.get_pip_placement(), Some(placed));
+        cache.set_setting(PIP_PLACEMENT_KEY, "{not json").unwrap();
+        assert_eq!(cache.get_pip_placement(), None);
+        cache
+            .set_setting(PIP_PLACEMENT_KEY, r#"{"x":0,"y":0,"width":0,"height":0}"#)
+            .unwrap();
+        assert_eq!(cache.get_pip_placement(), None);
+    }
 
     fn saved_server(cache: &CacheManager, key: &str) -> JellyfinServer {
         let url = format!("https://{key}.example.test");

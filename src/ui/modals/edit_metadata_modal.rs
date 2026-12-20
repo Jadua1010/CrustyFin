@@ -798,6 +798,8 @@ impl Render for EditMetadataModal {
                                                 self.tab == EditMetadataTab::Metadata,
                                                 cx.listener(|this, _, _, cx| {
                                                     this.tab = EditMetadataTab::Metadata;
+                                                    this.confirm_refresh = false;
+                                                    this.confirm_apply_idx = None;
                                                     cx.notify();
                                                 }),
                                             ))
@@ -808,6 +810,8 @@ impl Render for EditMetadataModal {
                                                 self.tab == EditMetadataTab::Identify,
                                                 cx.listener(|this, _, _, cx| {
                                                     this.tab = EditMetadataTab::Identify;
+                                                    this.confirm_refresh = false;
+                                                    this.confirm_apply_idx = None;
                                                     if !this.has_searched && !this.loading {
                                                         this.run_identify_search(cx);
                                                     }

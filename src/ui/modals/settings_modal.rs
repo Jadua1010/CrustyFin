@@ -122,7 +122,8 @@ impl SettingsModal {
     /// Escape inside this dialog: backs out of what is open within it and returns `true`, or
     /// returns `false` when nothing is, so the dialog itself closes.
     pub fn back_out(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.theme_creator_open {
+        // Only while it shows: it stays open behind the other tabs.
+        if self.theme_creator_open && self.tab == SettingsTab::HomeLayout {
             self.theme_creator_open = false;
             cx.notify();
             return true;

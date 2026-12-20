@@ -1234,6 +1234,36 @@ pub struct UserMediaPreferences {
     pub pip_on_top: bool,
 }
 
+/// Where the picture-in-picture window was last left, to open it there again. The bounds are the
+/// window's as GPUI gives them (`Window::window_bounds`, logical pixels; on macOS relative to the
+/// display), on the display `display` names.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PipPlacement {
+    /// The display's lasting id, when the desktop gives one.
+    #[serde(default)]
+    pub display: Option<String>,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    /// Where the content started in screen pixels, on desktops that place windows by them more
+    /// surely than by `x` and `y` (Windows, with screens scaled differently).
+    #[serde(default)]
+    pub screen_px: Option<(i32, i32)>,
+}
+
+impl PipPlacement {
+    /// Whether it could describe a real window: finite numbers, and a size between a pixel and
+    /// 16384 each way.
+    pub fn is_usable(&self) -> bool {
+        [self.x, self.y].iter().all(|v| v.is_finite() && v.abs() < 1.0e6)
+            && [self.width, self.height]
+                .iter()
+                .all(|v| v.is_finite() && (1.0..=16384.0).contains(v))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SeriesIntroChoice {
@@ -2774,6 +2804,35 @@ mod tests {
         assert!(prefs.auto_play_next);
         // So is keeping picture-in-picture on top, as it always was before it could be turned off.
         assert!(prefs.pip_on_top);
+    }
+
+    #[test]
+    fn pip_placement_keeps_its_numbers_and_refuses_nonsense() {
+        let p = PipPlacement {
+            display: Some("a1b2".into()),
+            x: 1680.0,
+            y: -20.5,
+            width: 640.0,
+            height: 360.0,
+            screen_px: Some((1680, -21)),
+        };
+        let json = serde_json::to_string(&p).unwrap();
+        assert_eq!(serde_json::from_str::<PipPlacement>(&json).unwrap(), p);
+        assert!(p.is_usable());
+        // Saved where the desktop had no display id.
+        let no_display: PipPlacement =
+            serde_json::from_str(r#"{"x":0,"y":0,"width":464,"height":261}"#).unwrap();
+        assert_eq!(no_display.display, None);
+        assert_eq!(no_display.screen_px, None);
+        assert!(no_display.is_usable());
+        for bad in [
+            PipPlacement { width: 0.0, ..p.clone() },
+            PipPlacement { height: f32::NAN, ..p.clone() },
+            PipPlacement { width: 1.0e9, ..p.clone() },
+            PipPlacement { x: f32::INFINITY, ..p.clone() },
+        ] {
+            assert!(!bad.is_usable(), "{bad:?}");
+        }
     }
 
     #[test]
