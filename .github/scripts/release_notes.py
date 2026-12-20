@@ -59,7 +59,8 @@ def main(argv: list[str]) -> int:
             "- **Linux (x86_64)**: `CrustyFin-x86_64.AppImage` or `CrustyFin-linux-x86_64.tar.gz` *(both require system `mpv` / `libmpv2` and glibc 2.39+)*",
             "",
             "### Notes",
-            "- The macOS `.app` bundle uses ad-hoc signing; on first launch use Right-Click -> Open (or run `xattr -cr /Applications/CrustyFin.app`).",
+            "- The macOS app is ad-hoc signed, not notarized, so macOS blocks the first launch. On macOS 15 and later, try to open it once, then choose **Open Anyway** in System Settings -> Privacy & Security. On macOS 12-14, use Right-Click -> Open. Or run `xattr -cr /Applications/CrustyFin.app` first.",
+            "- The external MPV player bundled with the macOS app needs macOS 15 or later. On macOS 12-14, install mpv yourself (for example with MacPorts: `sudo port install mpv`) or use the in-app player, which works without it.",
         ]),
     ]
     sys.stdout.reconfigure(encoding="utf-8")

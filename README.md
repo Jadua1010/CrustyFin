@@ -158,9 +158,9 @@ Customize appearance mode (**System**, **Light**, **Dark**), switch between six 
 - **macOS builds**: **Xcode** installed (required for native macOS builds)
 - **Linux builds**: `pkg-config`, `libssl-dev`, `libasound2-dev`, `libclang-dev`, `libfontconfig-dev`, `libfreetype-dev`, `libvulkan-dev`, `libwayland-dev`, `libx11-dev`, `libx11-xcb-dev`, `libxcb1-dev`, `libxcb-render0-dev`, `libxcb-shape0-dev`, `libxcb-xfixes0-dev`, `libxkbcommon-dev`, `libxkbcommon-x11-dev`
 - **Playback Engine**:
-  - **Windows / macOS**: Inbuilt `libmpv` and external MPV CLI can be installed and updated directly from **Settings → MPV Engine & Hardware**, or via a system [MPV](https://mpv.io/) install (`C:\Program Files\MPV Player\mpv.exe` on Windows, `brew install mpv` / `/Applications/mpv.app` on macOS).
+  - **Windows / macOS**: Inbuilt `libmpv` and external MPV CLI can be installed and updated directly from **Settings → MPV Engine & Hardware**, or via a system [MPV](https://mpv.io/) install (`C:\Program Files\MPV Player\mpv.exe` on Windows, `brew install mpv`, MacPorts' `sudo port install mpv` or `/Applications/mpv.app` on macOS). mpv's own macOS builds need macOS 15 or later, so on macOS 12–14 Settings can't install the external MPV; install it with MacPorts instead.
   - **The Windows zip** includes `libmpv` (mpv's official LGPL build), so music and the inbuilt player work straight away. The standalone `CrustyFin.exe` doesn't; install the engine from Settings.
-  - **macOS releases** include `libmpv` (mpv 0.36, from [media-kit/libmpv-darwin-build](https://github.com/media-kit/libmpv-darwin-build), LGPL), so music and the inbuilt player work without Homebrew. When Homebrew's `mpv` is installed, CrustyFin uses its newer `libmpv` instead.
+  - **macOS releases** include `libmpv` (mpv 0.36, from [media-kit/libmpv-darwin-build](https://github.com/media-kit/libmpv-darwin-build), LGPL), so music and the inbuilt player work without Homebrew. When Homebrew's `mpv` is installed, CrustyFin uses its newer `libmpv` instead. The external MPV player bundled with them needs macOS 15 or later; on macOS 12–14, CrustyFin uses an mpv you install yourself instead, for example with MacPorts (`sudo port install mpv`).
   - **Linux**: Requires `glibc 2.39+` (Ubuntu 24.04+, Debian 13+, Fedora 40+, Arch/CachyOS) and system `mpv` / `libmpv2` (e.g., `sudo apt install mpv libmpv2` on Debian/Ubuntu, `sudo dnf install mpv mpv-libs` on Fedora, `sudo pacman -S mpv` on Arch/CachyOS).
     - Download either `CrustyFin-x86_64.AppImage` (`chmod +x CrustyFin-x86_64.AppImage && ./CrustyFin-x86_64.AppImage`) or `CrustyFin-linux-x86_64.tar.gz`, which includes `./install.sh` (`./install.sh --uninstall` to remove) to register the binary, icon, and `.desktop` entry for app menus and docks.
     - **WSLg note**: Under WSL2/WSLg, unset `WAYLAND_DISPLAY` (`env -u WAYLAND_DISPLAY ./crustyfin`) so GPUI uses XWayland instead of WSLg Weston's `xdg_wm_base` v1.
@@ -208,7 +208,7 @@ lipo -create \
 
 The native release binary is written to `target/release/crustyfin`.
 
-> **macOS Gatekeeper Note:** Ad-hoc signed macOS `.app` builds from CI must be opened via **Right-Click → Open** on first launch (or cleared with `xattr -cr /Applications/CrustyFin.app`).
+> **macOS Gatekeeper Note:** macOS `.app` builds from CI are ad-hoc signed, not notarized, so macOS blocks the first launch. On macOS 15 and later, try to open the app once, then choose **Open Anyway** in **System Settings → Privacy & Security**. On macOS 12–14, use **Right-Click → Open**. Or clear the quarantine flag first with `xattr -cr /Applications/CrustyFin.app`.
 
 ### Automated CI & Releases
 

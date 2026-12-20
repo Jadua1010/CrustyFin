@@ -70,6 +70,11 @@ pub fn managed_mpv_dir() -> PathBuf {
 }
 
 fn find_managed_mpv_binary() -> Option<String> {
+    // Settings installs mpv's own macOS builds, which can't run before macOS 15.
+    #[cfg(target_os = "macos")]
+    if !macos_runs_mpv_builds() {
+        return None;
+    }
     let dir = managed_mpv_dir();
     #[cfg(target_os = "windows")]
     let candidates = [dir.join("mpv.exe")];
@@ -106,7 +111,9 @@ fn find_bundled_mpv_binary() -> Option<String> {
         if sidecar.exists() {
             return Some(sidecar.to_string_lossy().into_owned());
         }
-        if let Some(contents_dir) = dir.parent() {
+        if let Some(contents_dir) = dir.parent()
+            && macos_runs_mpv_builds()
+        {
             let bundled_app = contents_dir
                 .join("Resources")
                 .join("mpv.app")
@@ -127,6 +134,35 @@ fn find_bundled_mpv_binary() -> Option<String> {
     }
 
     None
+}
+
+/// mpv's own macOS builds, both the mpv.app bundled for the external player (the `macos-15-*`
+/// assets pinned in release.yml, whose minimum CI checks against this) and the ones Settings
+/// downloads, need macOS 15 or later; older systems can't load them. There CrustyFin uses an mpv
+/// the user installed another way. The in-app player's libmpv runs on macOS 11 and later.
+#[cfg(target_os = "macos")]
+const MPV_BUILDS_MIN_MACOS: u64 = 15;
+
+/// Shown when Settings is asked to install mpv on a Mac too old for mpv's builds.
+#[cfg(target_os = "macos")]
+const MPV_BUILDS_NEED_NEWER_MACOS: &str = "mpv's macOS builds need macOS 15 or later. Install mpv \
+     another way (for example MacPorts: sudo port install mpv) or use the in-app player.";
+
+#[cfg(target_os = "macos")]
+fn macos_runs_mpv_builds() -> bool {
+    use cocoa::base::nil;
+    use cocoa::foundation::{NSOperatingSystemVersion, NSProcessInfo};
+
+    static RUNS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *RUNS.get_or_init(|| unsafe {
+        let info = NSProcessInfo::processInfo(nil);
+        info == nil
+            || info.isOperatingSystemAtLeastVersion(NSOperatingSystemVersion::new(
+                MPV_BUILDS_MIN_MACOS,
+                0,
+                0,
+            ))
+    })
 }
 
 fn find_system_mpv_binary() -> Option<String> {
@@ -802,6 +838,10 @@ pub fn mpv_update_available(status: &MpvLocalStatus, latest: &MpvReleaseInfo) ->
 }
 
 pub async fn check_latest_mpv_release() -> Result<MpvReleaseInfo> {
+    #[cfg(target_os = "macos")]
+    if !macos_runs_mpv_builds() {
+        bail!(MPV_BUILDS_NEED_NEWER_MACOS);
+    }
     let mut headers = HeaderMap::new();
     headers.insert(USER_AGENT, HeaderValue::from_static(app_user_agent()));
     headers.insert(
@@ -837,6 +877,10 @@ pub async fn check_latest_mpv_release() -> Result<MpvReleaseInfo> {
 }
 
 pub async fn install_or_update_mpv(release: &MpvReleaseInfo) -> Result<MpvLocalStatus> {
+    #[cfg(target_os = "macos")]
+    if !macos_runs_mpv_builds() {
+        bail!(MPV_BUILDS_NEED_NEWER_MACOS);
+    }
     let bytes = download_release_archive(release, "MPV archive").await?;
     let cache_root = crate::backend::cache::default_cache_dir();
     let tmp_dir = cache_root.join("mpv_tmp");
@@ -2277,6 +2321,22 @@ fn spawn_mpv_at(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_mpv_builds_gate_matches_the_running_macos_version() {
+        let out = Command::new("sw_vers")
+            .arg("-productVersion")
+            .output()
+            .expect("sw_vers runs");
+        let version = String::from_utf8_lossy(&out.stdout);
+        let major: u64 = version.trim().split('.').next().unwrap().parse().unwrap();
+        assert_eq!(macos_runs_mpv_builds(), major >= MPV_BUILDS_MIN_MACOS);
+        assert!(
+            MPV_BUILDS_NEED_NEWER_MACOS.chars().count() <= 200,
+            "user_facing_error cuts at 200"
+        );
+    }
 
     #[test]
     fn macs_prefer_homebrews_libmpv_to_the_bundled_one_and_never_borrow_iinas() {

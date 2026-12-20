@@ -121,6 +121,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # mpv_asset_suffix sets the bundled mpv's minimum macOS; keep MPV_BUILDS_MIN_MACOS in
+          # src/backend/mpv_runner.rs in step (checked after bundling).
           - rust_target: aarch64-apple-darwin
             arch_label: arm64
             mpv_asset_suffix: macos-15-arm
@@ -250,6 +252,16 @@ jobs:
             -srcfolder dist/dmg_stage \
             -ov -format UDZO \
             "$DMG_OUT"
+
+      - name: Check the bundled mpv's minimum macOS
+        run: |
+          # The app only uses the bundled mpv.app from MPV_BUILDS_MIN_MACOS on (mpv_runner.rs), so
+          # that has to match the mpv build pinned above. Bump both together.
+          want=$(sed -n 's/^const MPV_BUILDS_MIN_MACOS: u64 = \([0-9][0-9]*\);$/\1/p' src/backend/mpv_runner.rs)
+          got=$(otool -l dist/CrustyFin.app/Contents/Resources/mpv.app/Contents/MacOS/mpv |
+            awk '$1 == "cmd" && $2 == "LC_BUILD_VERSION" { f = 1 } f && $1 == "minos" { print $2; exit }')
+          echo "Bundled mpv needs macOS ${got}; CrustyFin uses it from macOS ${want}"
+          test -n "$want" && test "${got%%.*}" = "$want"
 
       - name: Check the bundled libmpv's signatures
         run: codesign --verify --strict --verbose=2 dist/CrustyFin.app/Contents/Frameworks/*.dylib
