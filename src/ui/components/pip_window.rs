@@ -6,7 +6,9 @@
 //!   reports each step of a resize (and when Snap or a display change resizes it), and "on top" is
 //!   the topmost z-order band. It can't be maximized: its return button goes to the full player.
 //! - macOS: the move is the system's window drag, the shape is the content aspect ratio AppKit
-//!   keeps from any edge, and "on top" is the floating window level.
+//!   keeps from any edge, and "on top" is the floating window level. The window is a
+//!   non-activating panel, as the system's picture-in-picture is, so it can show over fullscreen
+//!   apps and hears the pointer while another app is active.
 //! - Linux: the move is the desktop's interactive move. Wayland has no way for an app to keep a
 //!   window on top or keep its shape, and GPUI doesn't expose the X11 window to set those hints, so
 //!   there the desktop decides (most offer "Always on Top" in the window menu, Alt+Space).
@@ -56,16 +58,25 @@ pub fn reopen_size(saved: (f64, f64), aspect: Option<f64>, screen: (f64, f64)) -
         Some(a) => size_for(a, saved.0 * saved.1),
         None => (saved.0.max(MIN_SIZE.0), saved.1.max(MIN_SIZE.1)),
     };
-    let fit = (screen.0 / w).min(screen.1 / h).min(1.0);
-    let fit = if fit.is_finite() && fit > 0.0 { fit } else { 1.0 };
-    let (w, h) = (w * fit, h * fit);
+    let (w, h) = fit_within((w, h), screen);
     match aspect {
         Some(a) if w < min_size_for(a).0 => min_size_for(a),
         _ => (w, h),
     }
 }
 
+/// `size` made smaller, in the same shape, to fit in `room`; as it is when it already fits.
+pub fn fit_within(size: (f64, f64), room: (f64, f64)) -> (f64, f64) {
+    let fit = (room.0 / size.0).min(room.1 / size.1).min(1.0);
+    if fit.is_finite() && fit > 0.0 {
+        (size.0 * fit, size.1 * fit)
+    } else {
+        size
+    }
+}
+
 /// The edge or corner a window is being resized from.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SizingEdge {
     Left,
@@ -78,6 +89,7 @@ pub enum SizingEdge {
     BottomRight,
 }
 
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 impl SizingEdge {
     fn moves_left(self) -> bool {
         matches!(self, Self::Left | Self::TopLeft | Self::BottomLeft)
@@ -100,6 +112,7 @@ impl SizingEdge {
 /// where the pointer is, never on the shape this gave the step before, so the corner doesn't flip
 /// between the two as it moves. Only the edges being dragged move, plus the bottom (for a side
 /// edge) or the right (for a top or bottom edge).
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub fn keep_aspect_while_sizing(
     rect: [i32; 4],
     edge: SizingEdge,
@@ -148,6 +161,7 @@ pub fn keep_aspect_while_sizing(
 /// Fits a window rectangle `[left, top, right, bottom]` that the desktop proposes some other way
 /// than a resize from an edge (Snap, for one) to `aspect`: the largest content of that shape that
 /// fits, but no narrower than `min_width`, centred where the rectangle was.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub fn fit_aspect(rect: [i32; 4], frame: (i32, i32), aspect: f64, min_width: f64) -> [i32; 4] {
     let [left, top, right, bottom] = rect;
     let content_w = f64::from(right - left - frame.0).max(1.0);
@@ -205,10 +219,15 @@ pub fn keep_on_screen(window: &mut Window, screen_px: Option<(i32, i32)>) {
     imp::keep_on_screen(window, screen_px);
 }
 
-/// Gives the window content of `size` (logical pixels) without taking focus, keeping fixed the
-/// corner nearest the screen's corner it is in and keeping it on screen.
-pub fn resize_on_screen(window: &mut Window, size: (f64, f64)) {
-    imp::resize_on_screen(window, size);
+/// Gives the window content of `size` (logical pixels), or less when that is more than its screen
+/// has room for, without taking focus, keeping fixed the corner nearest the screen's corner it is
+/// in and keeping it on screen.
+///
+/// It happens once GPUI's current update is over. Windows and macOS report the new size while
+/// the window is still being resized, and GPUI, busy with an update (this is called from
+/// render), would miss it and keep laying the window out for its old size.
+pub fn resize_on_screen(window: &mut Window, size: (f64, f64), cx: &mut App) {
+    imp::resize_on_screen(window, size, cx);
 }
 
 /// Where a window at `old` (`[left, top, right, bottom]`, y down) goes when it becomes
@@ -414,10 +433,23 @@ mod imp {
         shift(hwnd, dx as i32, dy as i32);
     }
 
-    pub(super) fn resize_on_screen(window: &mut Window, size: (f64, f64)) {
+    pub(super) fn resize_on_screen(window: &mut Window, size: (f64, f64), cx: &mut App) {
         let Some(hwnd) = hwnd(window) else {
             return;
         };
+        let handle = window.window_handle();
+        cx.spawn(async move |cx| {
+            let open = cx
+                .update(|cx| cx.windows().contains(&handle))
+                .unwrap_or(false);
+            if open {
+                resize_now(hwnd, size);
+            }
+        })
+        .detach();
+    }
+
+    fn resize_now(hwnd: HWND, size: (f64, f64)) {
         let mut outer = RECT::default();
         let (Some(seen), Some(work), Some((client_w, client_h))) =
             (visible_rect(hwnd), work_area(hwnd), client_size(hwnd))
@@ -428,8 +460,14 @@ mod imp {
             return;
         }
         let scale = f64::from(unsafe { GetDpiForWindow(hwnd) }.max(96)) / 96.0;
-        let grow_w = (size.0 * scale).round() as i32 - client_w;
-        let grow_h = (size.1 * scale).round() as i32 - client_h;
+        // A new shape keeps the window's area, which can be wider or taller than the screen.
+        let room = (
+            f64::from((work.right - work.left) - (seen.right - seen.left - client_w)),
+            f64::from((work.bottom - work.top) - (seen.bottom - seen.top - client_h)),
+        );
+        let (w, h) = super::fit_within((size.0 * scale, size.1 * scale), room);
+        let grow_w = w.round() as i32 - client_w;
+        let grow_h = h.round() as i32 - client_h;
         let seen_size = (
             f64::from(seen.right - seen.left + grow_w),
             f64::from(seen.bottom - seen.top + grow_h),
@@ -791,6 +829,9 @@ mod imp {
                     let _: () = msg_send![button, setHidden: YES];
                 }
             }
+            // It is a panel (so it can sit over fullscreen apps), and panels hide when their app
+            // is no longer the active one: this one stays while you work in another app.
+            let _: () = msg_send![ns_window, setHidesOnDeactivate: NO];
         }
     }
 
@@ -808,14 +849,39 @@ mod imp {
         None
     }
 
-    pub(super) fn resize_on_screen(window: &mut Window, size: (f64, f64)) {
+    pub(super) fn resize_on_screen(window: &mut Window, size: (f64, f64), cx: &mut App) {
         let Some(ns_window) = ns_window(window) else {
             return;
         };
+        let handle = window.window_handle();
+        let ns_window: id = unsafe { msg_send![ns_window, retain] };
+        cx.spawn(async move |cx| {
+            let open = cx
+                .update(|cx| cx.windows().contains(&handle))
+                .unwrap_or(false);
+            unsafe {
+                if open {
+                    resize_now(ns_window, size);
+                }
+                let _: () = msg_send![ns_window, release];
+            }
+        })
+        .detach();
+    }
+
+    unsafe fn resize_now(ns_window: id, size: (f64, f64)) {
         unsafe {
             let screen: id = NSWindow::screen(ns_window);
             let old = NSWindow::frame(ns_window);
-            let content_size = NSSize::new(size.0, size.1);
+            // A new shape keeps the window's area, which can be wider or taller than the screen.
+            // The content fills the whole frame (its title bar is transparent).
+            let size = if screen != nil {
+                let vis = NSScreen::visibleFrame(screen);
+                super::fit_within(size, (vis.size.width, vis.size.height))
+            } else {
+                size
+            };
+            let content_size = NSSize::new(size.0.round(), size.1.round());
             let _: () = msg_send![ns_window, setContentSize: content_size];
             if screen == nil {
                 return;
@@ -882,7 +948,22 @@ mod imp {
     /// X11 window managers keep new windows on screen, and Wayland ones place them.
     pub(super) fn keep_on_screen(_window: &mut Window, _screen_px: Option<(i32, i32)>) {}
 
-    pub(super) fn resize_on_screen(window: &mut Window, size: (f64, f64)) {
+    /// GPUI's own resize already waits for the update to end.
+    pub(super) fn resize_on_screen(window: &mut Window, size: (f64, f64), cx: &mut App) {
+        // Room as the window opens with: the screen less a margin for panels.
+        let size = match window.display(cx) {
+            Some(display) => {
+                let screen = display.bounds().size;
+                super::fit_within(
+                    size,
+                    (
+                        f64::from(f32::from(screen.width)) - 24.0,
+                        f64::from(f32::from(screen.height)) - 64.0,
+                    ),
+                )
+            }
+            None => size,
+        };
         window.resize(gpui::size(gpui::px(size.0 as f32), gpui::px(size.1 as f32)));
     }
 
@@ -1110,6 +1191,20 @@ mod tests {
         assert!((w / h - WIDE).abs() < 1e-9);
         // But never below the smallest size.
         assert_eq!(reopen_size((2400.0, 1350.0), Some(WIDE), (200.0, 100.0)), MIN_SIZE);
+    }
+
+    #[test]
+    fn a_new_shape_never_takes_the_window_past_its_screen() {
+        // A big 4:3 window turning 3.5:1 keeps its area, which is wider than this screen.
+        let (w, h) = size_for(3.5, 1899.0 * 1424.0);
+        assert!(w > 2560.0, "{w}");
+        let (w, h) = fit_within((w, h), (2558.0, 1440.0));
+        assert!((w - 2558.0).abs() < 0.01 && h <= 1440.0, "{w}x{h}");
+        assert!((w / h - 3.5).abs() < 1e-9);
+        // One that fits is left as it is.
+        assert_eq!(fit_within((800.0, 450.0), (2558.0, 1440.0)), (800.0, 450.0));
+        // No room to measure by: as it is.
+        assert_eq!(fit_within((800.0, 450.0), (0.0, 0.0)), (800.0, 450.0));
     }
 
     #[test]

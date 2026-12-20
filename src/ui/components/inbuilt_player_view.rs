@@ -42,6 +42,9 @@ use crate::ui::transitions;
 const SEEK_BAR_IDLE_H: f32 = 4.0;
 const SEEK_BAR_HOVER_H: f32 = 6.0;
 const IDLE_HUD_TIMEOUT_MS: u64 = 2600;
+/// How long picture-in-picture's controls stay after the pointer last moved over it, where the
+/// desktop doesn't say when the pointer is over a window (macOS, while it isn't the active one).
+const PIP_POINTER_SHOW_MS: u64 = 2500;
 const PAUSE_SHOWCASE_DELAY_MS: u64 = 2000;
 /// The skip button stays up this long after the playhead enters a segment, then shows only with
 /// the rest of the controls.
@@ -4457,6 +4460,8 @@ pub struct InbuiltPipView {
     /// back if that click turns out to be the first of a double-click. Only a double-click that
     /// follows such a click returns to the full player.
     pre_click_paused: Option<(bool, Instant)>,
+    /// When the pointer last moved over the window.
+    pointer_moved_at: Option<Instant>,
     /// The last place the pointer moved with the button held and no press pending (see
     /// `drag_picture`).
     moved_from: Option<gpui::Point<Pixels>>,
@@ -4566,11 +4571,16 @@ impl InbuiltPipView {
                         return;
                     }
 
-                    // The window takes a new shape or pin setting when it next draws.
-                    let shape_changed = snap.shown_aspect().is_some_and(|a| {
-                        this.applied_aspect
-                            .is_none_or(|b| (a / b - 1.0).abs() > 0.01)
-                    });
+                    // The window takes a new shape or pin setting when it next draws. Its shape
+                    // stops at the widest and tallest, so a video beyond them is compared as that
+                    // (else it would never match, and redraw on every tick).
+                    let shape_changed = snap
+                        .shown_aspect()
+                        .map(super::pip_window::window_aspect)
+                        .is_some_and(|a| {
+                            this.applied_aspect
+                                .is_none_or(|b| (a / b - 1.0).abs() > 0.01)
+                        });
                     let pin_changed = this.app_state.read(cx).media_prefs.pip_on_top != this.on_top;
 
                     if new_seq != this.last_frame_seq
@@ -4605,6 +4615,7 @@ impl InbuiltPipView {
             is_closed: false,
             press: None,
             pre_click_paused: None,
+            pointer_moved_at: None,
             moved_from: None,
             applied_aspect,
             on_top,
@@ -4612,6 +4623,11 @@ impl InbuiltPipView {
             message: None,
             _bounds_sub: None,
         }
+    }
+
+    fn pointer_recently_moved(&self) -> bool {
+        self.pointer_moved_at
+            .is_some_and(|at| at.elapsed() < Duration::from_millis(PIP_POINTER_SHOW_MS))
     }
 
     /// Remembers where the window is and how big, to open it there next time.
@@ -4652,7 +4668,10 @@ impl InbuiltPipView {
             super::pip_window::keep_aspect(window, aspect);
             let vp = window.viewport_size();
             let area = f64::from(f32::from(vp.width)) * f64::from(f32::from(vp.height));
-            super::pip_window::resize_on_screen(window, super::pip_window::size_for(aspect, area));
+            let (w, h) = super::pip_window::size_for(aspect, area);
+            // Whole points: macOS rounds a fraction up, and the window would creep larger with
+            // each change of shape.
+            super::pip_window::resize_on_screen(window, (w.round(), h.round()), cx);
         }
         let on_top = self.app_state.read(cx).media_prefs.pip_on_top;
         if on_top != self.on_top {
@@ -4901,7 +4920,11 @@ impl Render for InbuiltPipView {
         self.pull_frame(window, cx);
         self.sync_window(window, cx);
         let snap = self.snapshot.clone();
-        let hovered = window.is_window_hovered() || snap.paused || self.dragging_seek;
+        // On macOS GPUI counts a window as hovered only while it is the active one. This panel
+        // hears the pointer anyway, so there its controls also show while the pointer moves.
+        let pointer_moving = cfg!(target_os = "macos") && self.pointer_recently_moved();
+        let hovered =
+            window.is_window_hovered() || snap.paused || self.dragging_seek || pointer_moving;
         let on_top = self.on_top;
         let (progress_frac, cached_frac) = compute_seek_fractions(
             snap.position_secs,
@@ -4931,6 +4954,11 @@ impl Render for InbuiltPipView {
                 }),
             )
             .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, _, cx| {
+                let was_moving = this.pointer_recently_moved();
+                this.pointer_moved_at = Some(Instant::now());
+                if cfg!(target_os = "macos") && !was_moving {
+                    cx.notify();
+                }
                 if this.dragging_seek {
                     // The button came up somewhere this window didn't hear of.
                     if ev.pressed_button != Some(MouseButton::Left) {
@@ -5036,7 +5064,7 @@ impl Render for InbuiltPipView {
                     .child(
                         div()
                             .when(hovered, |w| w)
-                            .when(!hovered, |w| w.opacity(0.01))
+                            .when(!hovered, |w| w.invisible())
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .child(pip_mini_button(
                                 "pip-expand-btn",
@@ -5072,7 +5100,7 @@ impl Render for InbuiltPipView {
                             .flex()
                             .items_center()
                             .gap(px(6.))
-                            .when(!hovered, |w| w.opacity(0.01))
+                            .when(!hovered, |w| w.invisible())
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .when(super::pip_window::can_stay_on_top(), |row| {
                                 row.child(pip_pin_button(
@@ -5432,8 +5460,13 @@ fn open_pip_window(
         }),
         focus: false,
         show: true,
+        // On macOS a non-activating panel, like the system's picture-in-picture: it can show over
+        // fullscreen apps, a click on it doesn't bring CrustyFin forward, and it hears the pointer
+        // while another app is active.
         kind: if cfg!(target_os = "linux") {
             WindowKind::Normal
+        } else if cfg!(target_os = "macos") {
+            WindowKind::PopUp
         } else {
             WindowKind::Floating
         },
@@ -5474,6 +5507,13 @@ fn open_pip_window(
         created_entity = Some(ent.clone());
         ent
     })?;
+
+    // Remember the spot it was put in (kept on screen, or the corner) once it is open: it is moved
+    // there while GPUI is busy opening it, which keeps GPUI from hearing of the move.
+    app.spawn(async move |cx| {
+        let _ = handle.update(cx, |view, window, cx| view.note_placement(window, cx));
+    })
+    .detach();
 
     let any_handle: AnyWindowHandle = handle.into();
     app_state.update(app, |state, cx| {
