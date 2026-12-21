@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.5] - 2026-12-21
+
 ### Added
 - **Keep picture-in-picture on top, or not**: a pin button at the top of the picture-in-picture window, and **Settings → Audio & Subtitles → Picture-in-Picture**, choose whether it stays above other windows. The choice is remembered. Windows and macOS; on Linux the desktop decides, and most offer "Always on Top" in the window menu (Alt+Space).
 - **More player keys**: `J` and `L` skip back and forward 10 seconds like the arrow keys (`Shift` for 30), `V` turns subtitles off and back on (to the track you had, else your preferred language), `0`–`9` jump to that tenth of the video, `,` and `.` step one frame back or forward, and `<` and `>` slow down or speed up (0.75× to 2×). A short message over the picture says what changed, such as "Volume 40%", "Subtitles off" or "Speed 1.25×". All of them work in picture-in-picture too, where `F` or `Esc` returns to the full player.
@@ -220,7 +222,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - Inbuilt `libmpv` player, redesigned series layout, Picture-in-Picture mode, and UI polish.
 
-[Unreleased]: https://github.com/denindavis01/CrustyFin/compare/v0.9.4...HEAD
+[Unreleased]: https://github.com/denindavis01/CrustyFin/compare/v0.9.5...HEAD
+[0.9.5]: https://github.com/denindavis01/CrustyFin/compare/v0.9.4...v0.9.5
 [0.9.4]: https://github.com/denindavis01/CrustyFin/compare/v0.9.3...v0.9.4
 [0.9.3]: https://github.com/denindavis01/CrustyFin/compare/v0.9.2...v0.9.3
 [0.9.2]: https://github.com/denindavis01/CrustyFin/compare/v0.9.1...v0.9.2
