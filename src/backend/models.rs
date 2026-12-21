@@ -2081,6 +2081,9 @@ pub struct UserHomePreferences {
     pub hidden_nav_views: Vec<String>,
     #[serde(default)]
     pub nav_view_order: Vec<String>,
+    /// Next Up above the shows on the Shows tab. The Home section has its own switch.
+    #[serde(default = "default_true")]
+    pub shows_next_up: bool,
 }
 
 impl Default for UserHomePreferences {
@@ -2100,6 +2103,7 @@ impl Default for UserHomePreferences {
             details_hero_height_pct: HERO_HEIGHT_PCT_DEFAULT,
             hidden_nav_views: Vec::new(),
             nav_view_order: Vec::new(),
+            shows_next_up: true,
         }
     }
 }
@@ -2144,6 +2148,7 @@ impl UserHomePreferences {
             details_hero_height_pct: normalize_hero_height_pct(self.details_hero_height_pct),
             hidden_nav_views,
             nav_view_order,
+            shows_next_up: self.shows_next_up,
         }
     }
 }
@@ -3448,6 +3453,10 @@ mod tests {
         assert_eq!(legacy.ui_scale, UiScaleMode::Compact);
         assert_eq!(legacy.home_hero_height_pct, 100);
         assert_eq!(legacy.details_hero_height_pct, 100);
+        assert!(legacy.shows_next_up, "Next Up stays on the Shows tab until hidden");
+        let hidden: UserHomePreferences =
+            serde_json::from_str(r#"{"sections":[],"showsNextUp":false}"#).expect("parses");
+        assert!(!hidden.normalized().shows_next_up);
 
         let dirty = UserHomePreferences {
             sections: Vec::new(),
@@ -3467,6 +3476,7 @@ mod tests {
                 "v1".into(),
                 "v2".into(),
             ],
+            shows_next_up: true,
         };
         let norm = dirty.normalized();
         assert_eq!(norm.hidden_nav_views, vec!["view-b", "view-a"]);

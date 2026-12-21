@@ -61,7 +61,7 @@ pub fn render_shows_catalog(
         .flex_col()
         .gap(px(26.))
         // Next Up 16:9 section
-        .when(!state.next_up_shows.is_empty(), |col| {
+        .when(state.home_prefs.shows_next_up && !state.next_up_shows.is_empty(), |col| {
             col.child(
                 div()
                     .flex()

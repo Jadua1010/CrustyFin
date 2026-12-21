@@ -2003,6 +2003,13 @@ impl CrustyFinState {
         cx.notify();
     }
 
+    pub fn set_shows_next_up_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        self.home_prefs = self.home_prefs.normalized();
+        self.home_prefs.shows_next_up = visible;
+        self.save_home_prefs();
+        cx.notify();
+    }
+
     pub fn move_home_section(&mut self, index: usize, delta: isize, cx: &mut Context<Self>) {
         self.home_prefs = self.home_prefs.normalized();
         let len = self.home_prefs.sections.len();

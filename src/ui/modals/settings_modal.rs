@@ -2598,6 +2598,136 @@ impl SettingsModal {
     }
 }
 
+impl SettingsModal {
+    /// The Shows tab's Next Up, which the Home layout above doesn't cover.
+    fn render_shows_next_up_row(
+        &self,
+        visible: bool,
+        metrics: &DisplayMetrics,
+        ui_scale: f32,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let tog_key = "st-shows-nextup-tog";
+        let tog_t = transitions::is_hover_animated(tog_key);
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(metrics.s(10.)))
+            .child(
+                div()
+                    .text_size(px(metrics.t(12.)))
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_color(colors::text_muted())
+                    .child("SHOWS TAB"),
+            )
+            .child(
+                div()
+                    .px(px(metrics.s(14.)))
+                    .py(px(metrics.s(11.)))
+                    .rounded(radii::control())
+                    .bg(if visible {
+                        colors::ink_alpha(0.05)
+                    } else {
+                        colors::modal_wizard()
+                    })
+                    .border_1()
+                    .border_color(if visible {
+                        colors::border_medium()
+                    } else {
+                        colors::border_faint()
+                    })
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(metrics.s(12.)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(metrics.s(2.)))
+                            .child(
+                                div()
+                                    .text_size(px(metrics.t(13.)))
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_color(if visible {
+                                        colors::text_primary()
+                                    } else {
+                                        colors::text_muted()
+                                    })
+                                    .child("Next Up"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(metrics.t(11.)))
+                                    .text_color(colors::text_subtle())
+                                    .child("Episodes to watch next, above the shows"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id(tog_key)
+                            .relative()
+                            .cursor(CursorStyle::PointingHand)
+                            .px(px(metrics.s(12.)))
+                            .py(px(metrics.s(5.)))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(metrics.t(11.)))
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(if visible {
+                                colors::emerald_light()
+                            } else {
+                                lerp_hsla(colors::text_muted(), colors::text_primary(), tog_t)
+                            })
+                            .on_hover(move |hovered, window, cx| {
+                                transitions::set_target(
+                                    tog_key,
+                                    if *hovered { 1.0 } else { 0.0 },
+                                    165,
+                                    window,
+                                    cx,
+                                );
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.app_state.update(cx, |s, cx| {
+                                    s.set_shows_next_up_visible(!visible, cx);
+                                });
+                                this.flash_saved(cx);
+                            }))
+                            .child(hover_pill_layer(
+                                tog_t,
+                                1.5 * ui_scale,
+                                radii::pill(),
+                                if visible {
+                                    lerp_hsla(
+                                        colors::emerald_tint(),
+                                        colors::with_alpha(colors::emerald(), 0.21),
+                                        tog_t,
+                                    )
+                                } else {
+                                    lerp_hsla(colors::pill_surface(), colors::pill_hover(), tog_t)
+                                },
+                                if visible {
+                                    colors::emerald_border()
+                                } else {
+                                    lerp_hsla(colors::border_subtle(), colors::border_strong(), tog_t)
+                                },
+                                if visible {
+                                    colors::emerald_light()
+                                } else {
+                                    colors::hover_glow()
+                                },
+                                if visible { 0.28 } else { 0.18 },
+                            ))
+                            .child(if visible { "Visible" } else { "Hidden" }),
+                    ),
+            )
+    }
+}
+
 impl Render for SettingsModal {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let st = self.app_state.read(cx);
@@ -3523,6 +3653,12 @@ impl Render for SettingsModal {
                                                         })),
                                                 ),
                                         )
+                                        .child(self.render_shows_next_up_row(
+                                            home_prefs.shows_next_up,
+                                            &metrics,
+                                            ui_scale,
+                                            cx,
+                                        ))
                                         // 2. Display Resolution Scaling
                                         .child(
                                             div()
