@@ -14,6 +14,7 @@ use gpui::{App, AsyncApp, Entity, WeakEntity, Window};
 
 use crate::backend::inbuilt_player::PlayerSnapshot;
 use crate::backend::models::MediaItem;
+use crate::ui::components::inbuilt_player_view::InbuiltPipView;
 use crate::ui::app_state::{CrustyFinState, compute_next_music_index};
 
 /// How often the panel is brought up to date while something plays.
@@ -234,6 +235,13 @@ fn run_command(state: &Entity<CrustyFinState>, command: MediaCommand, cx: &mut A
         return;
     }
     if let Some(session) = state.read(cx).active_pip_session.clone() {
+        if let Some(pip) = state
+            .read(cx)
+            .active_pip_window
+            .and_then(|window| window.downcast::<InbuiltPipView>())
+        {
+            let _ = pip.update(cx, |view, _, _| view.note_media_key());
+        }
         match command {
             MediaCommand::Play => session.player.set_paused(false),
             MediaCommand::Pause => session.player.set_paused(true),

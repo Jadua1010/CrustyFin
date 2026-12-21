@@ -241,6 +241,12 @@ pub struct InbuiltPlayerView {
     /// Seasons being fetched in the background so the next episode is known before it's needed.
     prefetching_seasons: HashSet<String>,
     last_activity: Instant,
+    /// The video was last paused (or played) from the keyboard or media keys: the controls then
+    /// stay hidden while it is paused, as they do while it plays.
+    quiet_pause: bool,
+    /// The window's bounds and the pointer's place in it at the last pointer move (or the first
+    /// frame), to tell the user moving the pointer from a move the window reports by itself.
+    last_pointer: Option<(gpui::Bounds<Pixels>, gpui::Point<Pixels>)>,
     paused_since: Option<Instant>,
     pre_dblclick_paused: Option<bool>,
     transferred_to_pip: bool,
@@ -304,6 +310,8 @@ impl InbuiltPlayerView {
             up_next_dismissed: false,
             prefetching_seasons: HashSet::new(),
             last_activity: Instant::now(),
+            quiet_pause: false,
+            last_pointer: None,
             sub_pos_sent: None,
             paused_since: initial_paused,
             pre_dblclick_paused: None,
@@ -399,6 +407,7 @@ impl InbuiltPlayerView {
                         || snap.tracks.len() != this.snapshot.tracks.len()
                         || snap.aid != this.snapshot.aid
                         || snap.sid != this.snapshot.sid
+                        || snap.sub_visible != this.snapshot.sub_visible
                         || snap.muted != this.snapshot.muted
                         || (snap.volume - this.snapshot.volume).abs() >= 0.5;
 
@@ -1181,6 +1190,7 @@ impl InbuiltPlayerView {
         let Some(sess) = self.session.as_ref() else {
             return;
         };
+        self.quiet_pause = true;
         match command {
             MediaCommand::Play => sess.player.set_paused(false),
             MediaCommand::Pause => sess.player.set_paused(true),
@@ -1237,10 +1247,11 @@ impl InbuiltPlayerView {
         self.subtitles_menu_open || self.audio_menu_open || self.info_panel_open || self.episodes_drawer_open
     }
 
-    /// Whether the controls are showing: while paused or in use, and for a while after the
-    /// pointer last moved. The app-drawn title bar, where there is one, follows them.
+    /// Whether the controls are showing: while paused (unless from the keyboard) or in use, and
+    /// for a while after the pointer last moved. Keys never bring them up. The app-drawn title
+    /// bar, where there is one, follows them.
     pub fn hud_visible(&self) -> bool {
-        self.snapshot.paused
+        (self.snapshot.paused && !self.quiet_pause)
             || self.has_popover_open()
             || self.dragging_seek
             || self.dragging_volume
@@ -1377,8 +1388,10 @@ impl InbuiltPlayerView {
         });
     }
 
+    /// The pointer or a click was used: bring the controls up for a while.
     fn touch_activity(&mut self) {
         self.last_activity = Instant::now();
+        self.quiet_pause = false;
     }
 
     fn close_all_popups(&mut self) {
@@ -1442,15 +1455,17 @@ impl InbuiltPlayerView {
     }
 
     pub fn handle_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.touch_activity();
+        // Closing a menu leaves the controls up a moment; leaving fullscreen doesn't bring them up.
         if self.season_dropdown_open
             || self.subtitles_menu_open
             || self.audio_menu_open
             || self.info_panel_open
         {
+            self.touch_activity();
             self.close_all_popups();
             cx.notify();
         } else if self.episodes_drawer_open {
+            self.touch_activity();
             self.episodes_drawer_open = false;
             cx.notify();
         } else if window.is_fullscreen() {
@@ -1465,7 +1480,7 @@ impl InbuiltPlayerView {
         if self.app_state.read(cx).active_modal.is_some() {
             return;
         }
-        self.touch_activity();
+        // Keys work the player without bringing up its controls.
         let sub_lang = self
             .app_state
             .read(cx)
@@ -1476,6 +1491,7 @@ impl InbuiltPlayerView {
             && let Some(said) =
                 playback_key(&sess.player, &event.keystroke, &mut self.last_sub, &sub_lang)
         {
+            self.quiet_pause = true;
             if let Some(text) = said {
                 self.flash(text, cx);
             }
@@ -1613,6 +1629,9 @@ impl Render for InbuiltPlayerView {
             self.focus_handle.focus(window);
         }
 
+        if self.last_pointer.is_none() {
+            self.last_pointer = Some((window.bounds(), window.mouse_position()));
+        }
         if let Some(sess) = self.session.as_ref() {
             sess.player.set_stats_enabled(self.info_panel_open);
         }
@@ -1772,14 +1791,18 @@ impl Render for InbuiltPlayerView {
                     cx.notify();
                 }
             }))
-            .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, _, cx| {
-                // The view redraws per video frame, not per display refresh: wake it when this move
-                // brings back hidden controls or ends the pause showcase (each needs two seconds of
-                // stillness), so they show at once even when no frames arrive.
-                if this.last_activity.elapsed() >= Duration::from_millis(PAUSE_SHOWCASE_DELAY_MS) {
-                    cx.notify();
+            .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, window, cx| {
+                if pointer_really_moved(&mut this.last_pointer, window.bounds(), ev.position) {
+                    // The view redraws per video frame, not per display refresh: wake it when this
+                    // move brings back hidden controls or ends the pause showcase (each needs two
+                    // seconds of stillness), so they show at once even when no frames arrive.
+                    if this.last_activity.elapsed()
+                        >= Duration::from_millis(PAUSE_SHOWCASE_DELAY_MS)
+                    {
+                        cx.notify();
+                    }
+                    this.touch_activity();
                 }
-                this.touch_activity();
                 if this.dragging_seek {
                     this.seek_at_mouse_x(ev.position.x);
                     this.hover_seek_secs = this.hover_time_at_mouse_x(ev.position.x);
@@ -2136,7 +2159,7 @@ impl Render for InbuiltPlayerView {
             })
             // Separate Subtitles Popover (Bottom-right above Subtitles button)
             .when(self.subtitles_menu_open && hud_visible, |root| {
-                root.child(self.render_subtitles_popover(&snap.tracks, sub_style, &metrics, cx))
+                root.child(self.render_subtitles_popover(&snap.tracks, snap.sub_visible, sub_style, &metrics, cx))
             })
             // Audio Track & Playback Speed Popover (Bottom-right)
             .when(self.audio_menu_open && hud_visible, |root| {
@@ -2988,6 +3011,7 @@ impl InbuiltPlayerView {
     fn render_subtitles_popover(
         &self,
         tracks: &[PlayerTrack],
+        sub_visible: bool,
         sub_style: SubtitleStyleSettings,
         metrics: &theme::DisplayMetrics,
         cx: &mut Context<Self>,
@@ -2997,7 +3021,9 @@ impl InbuiltPlayerView {
             .filter(|t| t.track_type == "sub")
             .cloned()
             .collect();
-        let sub_off = sub_tracks.iter().all(|t| !t.selected);
+        // A hidden track counts as off: "Off" hides the track rather than switching it off, so
+        // turning it back on is instant.
+        let sub_off = !sub_visible || sub_tracks.iter().all(|t| !t.selected);
         let sub_pop_max_h = (metrics.vh - metrics.s(102.) - metrics.s(76.))
             .max(200.)
             .min(metrics.s(540.));
@@ -3110,7 +3136,7 @@ impl InbuiltPlayerView {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.touch_activity();
                                 if let Some(sess) = this.session.as_ref() {
-                                    sess.player.set_subtitle_track("no");
+                                    sess.player.set_subtitles_visible(false);
                                 }
                                 cx.notify();
                             }))
@@ -3120,7 +3146,8 @@ impl InbuiltPlayerView {
                             }),
                     )
                     .children(sub_tracks.into_iter().map(|t| {
-                        let active = t.selected;
+                        let active = t.selected && sub_visible;
+                        let already_selected = t.selected;
                         let tid = t.id.to_string();
                         let label = format_track_label("Subtitle", &t);
                         div()
@@ -3158,7 +3185,11 @@ impl InbuiltPlayerView {
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.touch_activity();
                                 if let Some(sess) = this.session.as_ref() {
-                                    sess.player.set_subtitle_track(&tid);
+                                    // Showing the hidden track needs no switch (and no rebuffer).
+                                    if !already_selected {
+                                        sess.player.set_subtitle_track(&tid);
+                                    }
+                                    sess.player.set_subtitles_visible(true);
                                 }
                                 cx.notify();
                             }))
@@ -4513,6 +4544,8 @@ pub struct InbuiltPipView {
     pre_click_paused: Option<(bool, Instant)>,
     /// When the pointer last moved over the window.
     pointer_moved_at: Option<Instant>,
+    /// Paused (or played) from the keyboard: the controls don't come up for it.
+    quiet_pause: bool,
     /// The last place the pointer moved with the button held and no press pending (see
     /// `drag_picture`).
     moved_from: Option<gpui::Point<Pixels>>,
@@ -4667,6 +4700,7 @@ impl InbuiltPipView {
             press: None,
             pre_click_paused: None,
             pointer_moved_at: None,
+            quiet_pause: false,
             moved_from: None,
             applied_aspect,
             on_top,
@@ -4676,10 +4710,18 @@ impl InbuiltPipView {
         }
     }
 
+    /// A media key (Windows' media controls) worked the player: like a key, it doesn't bring up
+    /// the controls.
+    #[cfg(windows)]
+    pub fn note_media_key(&mut self) {
+        self.quiet_pause = true;
+    }
+
     /// The pointer is over the window now: keep the controls up for a while.
     fn note_pointer(&mut self, cx: &mut Context<Self>) {
         let was_moving = self.pointer_recently_moved();
         self.pointer_moved_at = Some(Instant::now());
+        self.quiet_pause = false;
         if cfg!(target_os = "macos") && !was_moving {
             cx.notify();
         }
@@ -4950,6 +4992,7 @@ impl InbuiltPipView {
             && let Some(said) =
                 playback_key(&sess.player, &ev.keystroke, &mut self.last_sub, &sub_lang)
         {
+            self.quiet_pause = true;
             if let Some(text) = said {
                 self.message = Some((text.into(), Instant::now()));
                 clear_message_later(cx);
@@ -4994,7 +5037,10 @@ impl Render for InbuiltPipView {
         // is. The panel hears the pointer anyway: there its controls show while the pointer moves.
         let pointer_moving = cfg!(target_os = "macos") && self.pointer_recently_moved();
         let window_hovered = !cfg!(target_os = "macos") && window.is_window_hovered();
-        let hovered = window_hovered || snap.paused || self.dragging_seek || pointer_moving;
+        let hovered = window_hovered
+            || (snap.paused && !self.quiet_pause)
+            || self.dragging_seek
+            || pointer_moving;
         let on_top = self.on_top;
         let (progress_frac, cached_frac) = compute_seek_fractions(
             snap.position_secs,
@@ -5078,6 +5124,7 @@ impl Render for InbuiltPipView {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, ev: &gpui::MouseDownEvent, window, cx| {
+                            this.quiet_pause = false;
                             this.press_picture(ev, window, cx);
                         }),
                     )
@@ -5893,9 +5940,10 @@ fn playback_key(
             player.toggle_pause();
             None
         }
+        // The controls stay hidden for keys, so a seek says how far it went or where it landed.
         PlaybackKey::Seek(delta) => {
             player.seek_relative(delta);
-            None
+            Some(seek_message(delta))
         }
         PlaybackKey::Volume(step) => Some(change_volume(player, step)),
         PlaybackKey::Mute => {
@@ -5908,10 +5956,15 @@ fn playback_key(
         }
         PlaybackKey::Subtitles => Some(toggle_subtitles(player, &snap, last_sub, sub_lang)),
         PlaybackKey::JumpToTenth(tenth) => {
-            if snap.duration_secs > 0.0 {
-                player.seek_absolute(snap.duration_secs * f64::from(tenth) / 10.0);
-            }
-            None
+            (snap.duration_secs > 0.0).then(|| {
+                let to = snap.duration_secs * f64::from(tenth) / 10.0;
+                player.seek_absolute(to);
+                format!(
+                    "{} / {}",
+                    crate::ui::theme::format_duration_colon(to as i64),
+                    crate::ui::theme::format_duration_colon(snap.duration_secs as i64)
+                )
+            })
         }
         PlaybackKey::Frame(forward) => {
             player.frame_step(forward);
@@ -5926,6 +5979,12 @@ fn playback_key(
     Some(said)
 }
 
+/// "+10 s" for a seek forward of ten seconds, "−10 s" for one back.
+fn seek_message(delta: f64) -> String {
+    let sign = if delta < 0.0 { '−' } else { '+' };
+    format!("{sign}{} s", delta.abs().round() as i64)
+}
+
 /// The next speed on offer above (`faster`) or below `current`, or the fastest or slowest.
 fn next_speed(current: f64, faster: bool) -> f64 {
     let next = if faster {
@@ -5938,6 +5997,18 @@ fn next_speed(current: f64, faster: bool) -> f64 {
     } else {
         PLAYER_SPEEDS[0]
     })
+}
+
+/// Whether a pointer move came from the user. A window that changes size or place (going
+/// fullscreen, say) reports a move with the pointer still where it was, and so can Windows when
+/// something else changes under it: those don't bring back the controls. `last` is updated.
+fn pointer_really_moved(
+    last: &mut Option<(gpui::Bounds<Pixels>, gpui::Point<Pixels>)>,
+    window: gpui::Bounds<Pixels>,
+    position: gpui::Point<Pixels>,
+) -> bool {
+    last.replace((window, position))
+        .is_none_or(|(was_window, was_position)| was_window == window && was_position != position)
 }
 
 /// How far a scroll over the picture turns the volume (in percent), up for a scroll up. Only
@@ -5975,8 +6046,9 @@ fn volume_message(volume: f64, muted: bool) -> String {
     }
 }
 
-/// Turns subtitles off, remembering the track, or back on: that track if it is still there, else
-/// one in `sub_lang`, else the first.
+/// Turns subtitles off or back on. A selected track is hidden and shown rather than switched off
+/// and on, which would make mpv read the stream again for it (a rebuffer). With no track selected,
+/// turns on the one last used if it is still there, else one in `sub_lang`, else the first.
 fn toggle_subtitles(
     player: &InbuiltMpvPlayer,
     snap: &PlayerSnapshot,
@@ -5986,8 +6058,12 @@ fn toggle_subtitles(
     let subs: Vec<&PlayerTrack> = snap.tracks.iter().filter(|t| t.track_type == "sub").collect();
     if let Some(on) = subs.iter().find(|t| t.selected) {
         *last_sub = Some(on.id.to_string());
-        player.set_subtitle_track("no");
-        return "Subtitles off".to_string();
+        if snap.sub_visible {
+            player.set_subtitles_visible(false);
+            return "Subtitles off".to_string();
+        }
+        player.set_subtitles_visible(true);
+        return format!("Subtitles: {}", format_track_label("Subtitle", on));
     }
     let remembered = last_sub
         .as_deref()
@@ -6005,6 +6081,7 @@ fn toggle_subtitles(
     match remembered.or_else(in_language).or(subs.first()) {
         Some(track) => {
             player.set_subtitle_track(&track.id.to_string());
+            player.set_subtitles_visible(true);
             format!("Subtitles: {}", format_track_label("Subtitle", track))
         }
         None => "No subtitles".to_string(),
@@ -6728,7 +6805,7 @@ impl Element for BoundsTracker {
 mod tests {
     use super::{
         PlaybackKey, compute_seek_fractions, fit_image_contain_bounds, next_speed,
-        subtitle_pos_above, video_scroll_step, volume_message,
+        pointer_really_moved, seek_message, subtitle_pos_above, video_scroll_step, volume_message,
     };
     use gpui::{Bounds, point, px, size};
 
@@ -6889,6 +6966,29 @@ mod tests {
         assert_eq!(video_scroll_step(ScrollDelta::Pixels(point(px(30.0), px(4.0)))), 0.0);
         assert_eq!(video_scroll_step(ScrollDelta::Pixels(point(px(6.0), px(-6.0)))), 0.0);
         assert_eq!(video_scroll_step(ScrollDelta::Lines(point(-1.0, 0.0))), 0.0);
+    }
+
+    #[test]
+    fn a_seek_key_says_how_far_it_went() {
+        assert_eq!(seek_message(10.0), "+10 s");
+        assert_eq!(seek_message(-30.0), "−30 s");
+    }
+
+    #[test]
+    fn only_a_pointer_the_user_moves_brings_back_the_controls() {
+        let window = Bounds::new(point(px(40.0), px(120.0)), size(px(1440.0), px(900.0)));
+        let fullscreen = Bounds::new(point(px(0.0), px(0.0)), size(px(1920.0), px(1080.0)));
+        let mut last = Some((window, point(px(300.0), px(200.0))));
+        // Windows repeating a move with the pointer where it was.
+        assert!(!pointer_really_moved(&mut last, window, point(px(300.0), px(200.0))));
+        // Going fullscreen under a still pointer moves it within the window.
+        assert!(!pointer_really_moved(&mut last, fullscreen, point(px(340.0), px(320.0))));
+        // The user moving it.
+        assert!(pointer_really_moved(&mut last, fullscreen, point(px(345.0), px(320.0))));
+        // Nothing to compare with yet: count it.
+        let mut last = None;
+        assert!(pointer_really_moved(&mut last, window, point(px(1.0), px(1.0))));
+        assert_eq!(last, Some((window, point(px(1.0), px(1.0)))));
     }
 
     #[test]

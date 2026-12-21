@@ -404,6 +404,30 @@ pub fn select_preferred_subtitle_track(
         .map(|t| t.index)
 }
 
+/// The subtitle track inside the stream to load hidden when playback starts with subtitles off,
+/// so turning them on later only shows it: switching a track on makes mpv read the stream again
+/// for it, which is a rebuffer. Prefers a full (not forced) track in `preferred_lang`, then any
+/// full track, then the first. Files stored next to the video are left out: they are not part of
+/// the stream, so turning one on costs nothing.
+pub fn select_hidden_subtitle_track(tracks: &[MediaStreamTrack], preferred_lang: &str) -> Option<i32> {
+    let embedded: Vec<&MediaStreamTrack> = tracks
+        .iter()
+        .filter(|t| t.stream_type.eq_ignore_ascii_case("Subtitle") && !t.is_external)
+        .collect();
+    let pref_norm = normalize_language_code(preferred_lang);
+    let full = |t: &&&MediaStreamTrack| !t.is_forced.unwrap_or(false);
+    let in_language = |t: &&&MediaStreamTrack| {
+        t.language.as_deref().map(normalize_language_code).is_some_and(|l| l == pref_norm)
+    };
+    embedded
+        .iter()
+        .filter(full)
+        .find(in_language)
+        .or_else(|| embedded.iter().find(full))
+        .or_else(|| embedded.first())
+        .map(|t| t.index)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -441,5 +465,26 @@ mod tests {
         // Off stays off.
         let tracks = vec![sub(0, None, false, true)];
         assert_eq!(select_preferred_subtitle_track(&tracks, "off", "eng", Some("eng")), None);
+    }
+
+    #[test]
+    fn hidden_subtitle_is_a_full_track_inside_the_stream() {
+        // The preferred language wins, but not a forced track or a file next to the video.
+        let tracks = vec![
+            sub(0, Some("eng"), false, true),
+            sub(3, Some("eng"), true, false),
+            sub(4, Some("fra"), false, false),
+            sub(5, Some("eng"), false, false),
+        ];
+        assert_eq!(select_hidden_subtitle_track(&tracks, "eng"), Some(5));
+        // No track in that language: the first full one.
+        let tracks = vec![sub(3, Some("eng"), true, false), sub(4, Some("fra"), false, false)];
+        assert_eq!(select_hidden_subtitle_track(&tracks, "deu"), Some(4));
+        // Only forced tracks: the first one.
+        let tracks = vec![sub(3, Some("eng"), true, false)];
+        assert_eq!(select_hidden_subtitle_track(&tracks, "deu"), Some(3));
+        // Only files next to the video: nothing to load.
+        let tracks = vec![sub(0, Some("eng"), false, true)];
+        assert_eq!(select_hidden_subtitle_track(&tracks, "eng"), None);
     }
 }

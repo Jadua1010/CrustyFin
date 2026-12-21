@@ -3340,6 +3340,22 @@ impl CrustyFinState {
             ),
             None => Some("no".to_string()),
         };
+        // With subtitles off, load a track inside the stream anyway, hidden, so `V` or the
+        // subtitle menu can show it later without mpv reading the stream again (a rebuffer).
+        let hidden_sub_idx = if chosen_sub_idx.is_none() && !is_audio && !audio_only {
+            audio_ranker::select_hidden_subtitle_track(tracks, &prefs.preferred_subtitle_language)
+        } else {
+            None
+        };
+        let subtitle_hidden = hidden_sub_idx.is_some();
+        let sid_arg = match hidden_sub_idx {
+            Some(jf_idx) => embedded_subs
+                .iter()
+                .position(|t| t.index == jf_idx)
+                .map(|p| (p + 1).to_string())
+                .or(sid_arg),
+            None => sid_arg,
+        };
 
         let alang_arg = if aid_arg.is_none() {
             let arg = audio_ranker::get_mpv_audio_lang_arg(&prefs.preferred_audio_language);
@@ -3390,6 +3406,7 @@ impl CrustyFinState {
             token: Some(sess.token),
             audio_id: aid_arg,
             subtitle_id: sid_arg,
+            subtitle_hidden,
             audio_lang: alang_arg,
             subtitle_lang: Some(prefs.preferred_subtitle_language.clone()),
             subtitle_style: self.subtitle_settings,

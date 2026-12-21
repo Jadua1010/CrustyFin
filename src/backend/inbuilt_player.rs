@@ -420,6 +420,9 @@ pub struct PlayerSnapshot {
     pub speed: f64,
     pub aid: String,
     pub sid: String,
+    /// mpv's `sub-visibility`: false hides the selected subtitle track without turning it off,
+    /// so showing it again needs no fresh read of the stream.
+    pub sub_visible: bool,
     pub tracks: Vec<PlayerTrack>,
     pub stats: PlayerStreamStats,
     pub file_loaded: bool,
@@ -475,6 +478,9 @@ pub struct InbuiltPlaybackRequest {
     pub token: Option<String>,
     pub audio_id: Option<String>,
     pub subtitle_id: Option<String>,
+    /// Start with the `subtitle_id` track loaded but hidden (mpv's `sub-visibility=no`), so
+    /// turning subtitles on later does not make mpv read the stream again for it.
+    pub subtitle_hidden: bool,
     pub audio_lang: Option<String>,
     pub subtitle_lang: Option<String>,
     pub subtitle_style: SubtitleStyleSettings,
@@ -676,6 +682,7 @@ impl InbuiltMpvPlayer {
             speed: 1.0,
             aid: req.audio_id.clone().unwrap_or_else(|| "auto".into()),
             sid: req.subtitle_id.clone().unwrap_or_else(|| "no".into()),
+            sub_visible: !req.subtitle_hidden,
             tracks: Vec::new(),
             stats: PlayerStreamStats::default(),
             file_loaded: false,
@@ -801,6 +808,7 @@ impl InbuiltMpvPlayer {
             speed: 1.0,
             aid: "auto".into(),
             sid: "no".into(),
+            sub_visible: true,
             tracks: Vec::new(),
             stats: PlayerStreamStats::default(),
             file_loaded: false,
@@ -872,6 +880,19 @@ impl InbuiltMpvPlayer {
 
     pub fn set_audio_track(&self, aid: &str) {
         self.send_cmd(PlayerCmd::SetPropertyStr("aid", aid.to_string()));
+    }
+
+    /// Shows or hides the selected subtitle track. Unlike switching the track off and on, this
+    /// keeps mpv reading it, so it takes effect at once without the stream rebuffering.
+    pub fn set_subtitles_visible(&self, visible: bool) {
+        // Noted at once, so a second `V` straight after reads the new state rather than the old.
+        if let Ok(mut s) = self.snapshot.lock() {
+            s.sub_visible = visible;
+        }
+        self.send_cmd(PlayerCmd::SetPropertyStr(
+            "sub-visibility",
+            if visible { "yes" } else { "no" }.to_string(),
+        ));
     }
 
     pub fn set_subtitle_track(&self, sid: &str) {
@@ -1259,6 +1280,9 @@ fn run_mpv_session(
                 && !sid.trim().is_empty() {
                     let _ = api.set_opt(mpv, "sid", sid.trim());
                 }
+            if req.subtitle_hidden {
+                let _ = api.set_opt(mpv, "sub-visibility", "no");
+            }
             if let Some(alang) = req.audio_lang.as_deref()
                 && !alang.trim().is_empty() {
                     let _ = api.set_opt(mpv, "alang", alang.trim());
@@ -1303,6 +1327,7 @@ fn run_mpv_session(
             api.observe(mpv, 13, "eof-reached", MPV_FORMAT_FLAG);
             api.observe(mpv, 14, "video-params/aspect", MPV_FORMAT_DOUBLE);
             api.observe(mpv, 15, "video-params/rotate", MPV_FORMAT_INT64);
+            api.observe(mpv, 16, "sub-visibility", MPV_FORMAT_FLAG);
 
             if req.audio_only {
                 return Ok((ptr::null_mut(), RenderBackend::Sw));
@@ -1891,6 +1916,12 @@ fn run_mpv_session(
                             s.video_aspect = Some(val);
                         }
                     }
+                    16 if prop.format == MPV_FORMAT_FLAG => {
+                        let val = unsafe { *(prop.data as *const c_int) } != 0;
+                        if let Ok(mut s) = snapshot.lock() {
+                            s.sub_visible = val;
+                        }
+                    }
                     15 if prop.format == MPV_FORMAT_INT64 => {
                         let val = unsafe { *(prop.data as *const i64) };
                         if let Ok(mut s) = snapshot.lock() {
@@ -2101,6 +2132,7 @@ mod tests {
             token: Some("test-token".into()),
             audio_id: None,
             subtitle_id: None,
+            subtitle_hidden: false,
             audio_lang: None,
             subtitle_lang: None,
             subtitle_style: Default::default(),

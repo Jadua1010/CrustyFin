@@ -155,6 +155,8 @@ Customize appearance mode (**System**, **Light**, **Dark**), switch between six 
 | `F` / `F11` | Toggle Fullscreen |
 | `Esc` | Close Menu / Exit Fullscreen / Close Player |
 
+The playback keys work without bringing up the player's controls; moving the pointer brings them back.
+
 In picture-in-picture, the playback keys (`Space`/`K`, `J`/`L`, the arrows, `M`, `V`, `0`–`9`, `,` `.` `<` `>`) work the same, scrolling over it changes the volume, and `F` or `Esc` returns to the full player.
 
 ### Media Keys *(Windows)*
