@@ -38,6 +38,9 @@ pub enum MediaCommand {
     /// Back to the start (music goes to the track before when near the start already).
     Previous,
     SeekTo(f64),
+    /// Ends playback as the player's own close button does: the player or picture-in-picture
+    /// closes, or the music stops.
+    Stop,
 }
 
 /// The title, artwork and buttons to show; changing any of them redraws the panel.
@@ -238,6 +241,9 @@ fn run_command(state: &Entity<CrustyFinState>, command: MediaCommand, cx: &mut A
             MediaCommand::SeekTo(secs) => session.player.seek_absolute(secs),
             // The picture-in-picture window has no next episode to go to.
             MediaCommand::Next => {}
+            MediaCommand::Stop => {
+                state.update(cx, |state, cx| state.close_active_pip_window(true, cx));
+            }
         }
         cx.refresh_windows();
         return;
@@ -252,6 +258,7 @@ fn run_command(state: &Entity<CrustyFinState>, command: MediaCommand, cx: &mut A
             MediaCommand::Next => state.music_next_track(false, cx),
             MediaCommand::Previous => state.music_prev_track(cx),
             MediaCommand::SeekTo(secs) => state.music_seek_absolute(secs, cx),
+            MediaCommand::Stop => state.stop_music_player(cx),
         }
         cx.notify();
     });
@@ -323,6 +330,7 @@ mod smtc {
                         SystemMediaTransportControlsButton::Previous => {
                             Some(MediaCommand::Previous)
                         }
+                        SystemMediaTransportControlsButton::Stop => Some(MediaCommand::Stop),
                         _ => None,
                     };
                     if let Some(command) = command {
@@ -376,6 +384,7 @@ mod smtc {
                 self.smtc.SetIsPlayEnabled(true)?;
                 self.smtc.SetIsPauseEnabled(true)?;
                 self.smtc.SetIsPreviousEnabled(true)?;
+                self.smtc.SetIsStopEnabled(true)?;
                 self.enabled = true;
             }
             let last = self.shown.as_ref();

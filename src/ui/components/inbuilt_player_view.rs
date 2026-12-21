@@ -1187,6 +1187,8 @@ impl InbuiltPlayerView {
             MediaCommand::Previous => sess.player.seek_absolute(0.0),
             MediaCommand::SeekTo(secs) => sess.player.seek_absolute(secs),
             MediaCommand::Next => self.play_next_episode(None, cx),
+            // As the back button does: report the stop and go back to the library.
+            MediaCommand::Stop => self.close_player(None, cx),
         }
         cx.notify();
     }

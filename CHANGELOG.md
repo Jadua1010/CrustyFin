@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Stop in Windows' media controls**: the Stop button, such as KDE Connect's on a phone, now ends playback as the player's own close button does. The player or picture-in-picture closes, or the music stops. Before, it did nothing. ([#13](https://github.com/denindavis01/CrustyFin/issues/13))
+
 ## [0.9.5] - 2026-12-21
 
 ### Added

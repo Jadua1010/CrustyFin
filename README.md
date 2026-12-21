@@ -159,7 +159,7 @@ In picture-in-picture, the playback keys (`Space`/`K`, `J`/`L`, the arrows, `M`,
 
 ### Media Keys *(Windows)*
 
-CrustyFin appears in Windows' media controls with what is playing in the player, picture-in-picture or the music player. The play/pause, next and previous keys on keyboards and headsets control it, as do the media panel in the volume flyout and on the lock screen, and remotes such as KDE Connect. Next plays the next episode or track; Previous goes back to the start (for music, to the track before when near the start already).
+CrustyFin appears in Windows' media controls with what is playing in the player, picture-in-picture or the music player. The play/pause, next and previous keys on keyboards and headsets control it, as do the media panel in the volume flyout and on the lock screen, and remotes such as KDE Connect. Next plays the next episode or track; Previous goes back to the start (for music, to the track before when near the start already); Stop closes the player or picture-in-picture, or stops the music.
 
 ## Development Setup
 
