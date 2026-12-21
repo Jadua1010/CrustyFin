@@ -108,6 +108,13 @@ pub fn render_details_page(
     let Some(item) = state.selected_media_for_details.as_ref() else {
         return div().into_any_element();
     };
+    if item.is_person() {
+        return crate::ui::components::person_page::render_person_page(
+            state, entity, metrics, ambient,
+        );
+    }
+    let credits = crate::backend::credits::credits(item.people.as_deref().unwrap_or(&[]));
+    let credit_block = credit_lines(&credits, item, &entity, metrics);
 
     let item_play = item.clone();
     let item_watch = item.clone();
@@ -848,6 +855,7 @@ pub fn render_details_page(
                                     .child(item.overview.clone()),
                             )
                         })
+                        .when_some(credit_block, |col, block| col.child(block))
                         .when(!item.genres.is_empty(), |col| {
                             col.child(
                                 div()
@@ -2683,8 +2691,10 @@ pub fn render_details_page(
                     }),
             )
         })
-        // CAST & CREW HORIZONTAL SCROLLER
-        .when_some(item.people.as_ref().filter(|p| !p.is_empty()), |col, people| {
+        // CAST HORIZONTAL SCROLLER (the crew is named under the overview)
+        .when(!credits.cast.is_empty(), |col| {
+            let people = &credits.cast;
+            let cast_from = std::rc::Rc::new(item.clone());
             let cast_track = cast_scroll.clone();
             col.child(
                 div()
@@ -2703,7 +2713,7 @@ pub fn render_details_page(
                                     .text_size(px(sec_title_px))
                                     .font_weight(gpui::FontWeight::BOLD)
                                     .text_color(colors::text_primary())
-                                    .child("Cast & Crew"),
+                                    .child("Cast"),
                             )
                             .child(
                                 crate::ui::widgets::scroll_controls::horizontal_scroll_arrows(
@@ -2728,7 +2738,10 @@ pub fn render_details_page(
                                 .flex()
                                 .flex_row()
                                 .gap(px(14.));
-                            sc.children(people.iter().take(20).map(|person| {
+                            sc.children(people.iter().take(40).enumerate().map(|(i, person)| {
+                                let st_person = entity.clone();
+                                let open_from = cast_from.clone();
+                                let open_who = person.clone();
                                 let primary = person.image_url.clone().unwrap_or_default();
                                 let fallback = person.fallback_image_url.clone().unwrap_or_default();
                                 let initials = person
@@ -2741,10 +2754,18 @@ pub fn render_details_page(
                                 let role = person
                                     .role
                                     .clone()
-                                    .or_else(|| person.member_type.clone())
+                                    .filter(|r| !r.trim().is_empty())
+                                    .or_else(|| {
+                                        person
+                                            .member_type
+                                            .as_deref()
+                                            .filter(|t| t.eq_ignore_ascii_case("GuestStar"))
+                                            .map(|_| "Guest star".to_string())
+                                    })
                                     .unwrap_or_default();
 
                                 div()
+                                    .id(SharedString::from(format!("cast-card-{i}")))
                                     .w(px(150.))
                                     .flex_shrink_0()
                                     .p(px(14.))
@@ -2752,6 +2773,13 @@ pub fn render_details_page(
                                     .bg(ambient.card_bg)
                                     .border_1()
                                     .border_color(colors::border_subtle())
+                                    .cursor(CursorStyle::PointingHand)
+                                    .hover(|st| st.border_color(colors::border_strong()))
+                                    .on_click(move |_, _, cx| {
+                                        st_person.update(cx, |s, cx| {
+                                            s.open_person(&open_who, &open_from, cx)
+                                        });
+                                    })
                                     .flex()
                                     .flex_col()
                                     .items_center()
@@ -2823,6 +2851,115 @@ pub fn render_details_page(
             |this, delta| this.opacity(0.2 + delta * 0.8),
         )
         .into_any_element()
+}
+
+/// The "Directed by", "Written by" and "Cinematography" lines under the overview, for the
+/// credits the title has. Each name opens that person's page.
+fn credit_lines(
+    credits: &crate::backend::credits::Credits,
+    item: &crate::backend::models::MediaItem,
+    entity: &Entity<CrustyFinState>,
+    metrics: &DisplayMetrics,
+) -> Option<gpui::AnyElement> {
+    const MAX_NAMES: usize = 8;
+    let rows: Vec<(&'static str, &'static str, &[crate::backend::models::CastMember])> = [
+        ("Directed by", "dir", credits.directors.as_slice()),
+        ("Written by", "wri", credits.writers.as_slice()),
+        ("Cinematography", "cin", credits.cinematographers.as_slice()),
+    ]
+    .into_iter()
+    .filter(|(_, _, people)| !people.is_empty())
+    .collect();
+    if rows.is_empty() {
+        return None;
+    }
+    let from = std::rc::Rc::new(item.clone());
+    let text_px = metrics.t(13.5);
+    let line_h = metrics.lh(21.);
+    Some(
+        div()
+            .pt(px(2.))
+            .max_w(px(780.))
+            .flex()
+            .flex_col()
+            .gap(px(metrics.s(5.)))
+            .children(rows.into_iter().map(|(label, key, people)| {
+                let shown = people.len().min(MAX_NAMES);
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_start()
+                    .gap(px(metrics.s(14.)))
+                    .child(
+                        div()
+                            .w(px(metrics.s(112.)))
+                            .flex_shrink_0()
+                            .text_size(px(text_px))
+                            .line_height(px(line_h))
+                            .text_color(gpui::rgba(0xFFFFFF8C))
+                            .child(label),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .children(people.iter().take(shown).enumerate().map(|(i, person)| {
+                                let st = entity.clone();
+                                let open_from = from.clone();
+                                let open_who = person.clone();
+                                let hover_key = format!("credit-{key}-{i}");
+                                let hover_t = transitions::is_hover_animated(&hover_key);
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(hover_key.clone()))
+                                            .cursor(CursorStyle::PointingHand)
+                                            .text_size(px(text_px))
+                                            .line_height(px(line_h))
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            // Text colour is fixed before hover is known, so the
+                                            // hover fades through the transitions instead.
+                                            .text_color(lerp_hsla(
+                                                gpui::rgba(0xFFFFFFE6).into(),
+                                                colors::emerald_light(),
+                                                hover_t,
+                                            ))
+                                            .on_hover(move |hovered, window, cx| {
+                                                transitions::set_target(
+                                                    &hover_key,
+                                                    if *hovered { 1.0 } else { 0.0 },
+                                                    140,
+                                                    window,
+                                                    cx,
+                                                );
+                                            })
+                                            .on_click(move |_, _, cx| {
+                                                st.update(cx, |s, cx| {
+                                                    s.open_person(&open_who, &open_from, cx)
+                                                });
+                                            })
+                                            .child(person.name.clone()),
+                                    )
+                                    .when(i + 1 < shown, |d| {
+                                        d.child(
+                                            div()
+                                                .mr(px(6.))
+                                                .text_size(px(text_px))
+                                                .line_height(px(line_h))
+                                                .text_color(gpui::rgba(0xFFFFFF8C))
+                                                .child(","),
+                                        )
+                                    })
+                            })),
+                    )
+            }))
+            .into_any_element(),
+    )
 }
 
 fn circle_action_btn(

@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - **Media controls on macOS and Linux**: what plays in the player, picture-in-picture or the music player now shows in the system's media controls, with its title, artwork and position, as it already did on Windows. On macOS, that is Now Playing in Control Center and on the lock screen; the media keys and AirPods control it. On Linux, CrustyFin speaks MPRIS, so GNOME's and KDE Plasma's media controls, the media keys, KDE Connect and `playerctl` work with it. There, the volume can be set from the media controls too, and clicking CrustyFin brings its window to the front. CrustyFin leaves the controls when nothing plays.
+- **Credits on details pages**: under the synopsis, "Directed by", "Written by" and "Cinematography" name the crew, when the server lists them. Producers and casting directors are left out. The row of cards at the bottom, now called **Cast**, shows only the actors and guest stars; someone who plays two parts has one card with both. Jellyfin's usual metadata (TMDb) brings directors and writers but not cinematographers, so that line only shows where a library has them.
+- **A page for each person**: click a director's or writer's name, or an actor's card, to see their photo, birth date and place, and biography, then every movie and show they are in or worked on, newest first. With the Unified Library it lists titles from every server, one card per title. Other servers are searched by the person's name. Back and `Esc` return to where you were.
+
+### Fixed
+- **Next Up on the Shows tab can be hidden**: Next Up's switch in **Settings → Home & Interface** only hid the Home row, so Next Up still showed above the shows on the Shows tab. That row now has its own switch under **Shows tab**.
 
 ## [0.9.6] - 2026-12-21
 

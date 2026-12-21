@@ -896,6 +896,25 @@ pub fn sort_by_title(items: &mut [MediaItem]) {
     items.sort_by_cached_key(|m| normalize_title(m.title.trim_start_matches("The ")));
 }
 
+/// Order a combined filmography newest first: by year, then release date, then title. Titles
+/// with no year go last.
+pub fn sort_newest_first(items: &mut [MediaItem]) {
+    items.sort_by(|a, b| {
+        b.year
+            .cmp(&a.year)
+            .then_with(|| match (&a.premiere_date, &b.premiere_date) {
+                (Some(x), Some(y)) => cmp_dates(y, x),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => std::cmp::Ordering::Equal,
+            })
+            .then_with(|| {
+                normalize_title(a.title.trim_start_matches("The "))
+                    .cmp(&normalize_title(b.title.trim_start_matches("The ")))
+            })
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1092,6 +1111,26 @@ mod tests {
             chosen.media_sources.unwrap()[0].origin_item_id.as_deref(),
             Some("chosen")
         );
+    }
+
+    #[test]
+    fn a_filmography_from_two_servers_is_one_list_newest_first() {
+        let nas = vec![
+            movie("nas", "a1", "Old One", 1999, serde_json::json!({"Tmdb": "1"}), 1080),
+            movie("nas", "a2", "Shared", 2015, serde_json::json!({"Tmdb": "2"}), 720),
+        ];
+        let cloud = vec![
+            movie("cloud", "b1", "Shared", 2015, serde_json::json!({"Tmdb": "2"}), 2160),
+            movie("cloud", "b2", "Newest", 2023, serde_json::json!({"Tmdb": "3"}), 1080),
+            movie("cloud", "b3", "Undated", 0, serde_json::json!({"Tmdb": "4"}), 1080),
+            movie("cloud", "b4", "Also 2015", 2015, serde_json::json!({"Tmdb": "5"}), 1080),
+        ];
+        let mut all = merge_catalog(vec![nas, cloud]);
+        sort_newest_first(&mut all);
+        let titles: Vec<&str> = all.iter().map(|m| m.title.as_str()).collect();
+        assert_eq!(titles, ["Newest", "Also 2015", "Shared", "Old One", "Undated"]);
+        let shared = all.iter().find(|m| m.title == "Shared").unwrap();
+        assert_eq!(shared.server_count(), 2);
     }
 
     #[test]

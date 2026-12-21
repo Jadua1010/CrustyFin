@@ -1112,6 +1112,13 @@ impl MediaItem {
         )
     }
 
+    /// A person's page (an actor's or a director's), opened from a title's credits.
+    pub fn is_person(&self) -> bool {
+        self.media_type
+            .as_deref()
+            .is_some_and(|t| t.eq_ignore_ascii_case("Person"))
+    }
+
     pub fn has_origin(&self, server: Option<&str>, id: &str) -> bool {
         (self.id == id && self.origin_server_id.as_deref() == server)
             || self

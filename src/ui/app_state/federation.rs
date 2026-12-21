@@ -16,7 +16,7 @@ use gpui::Context;
 
 use super::{CrustyFinState, UserChange, ViewCategory, build_hero_spotlight, classify_library};
 use crate::backend::federation::{self, MergeBase, OriginTag};
-use crate::backend::jellyfin::{JellyfinService, PublicServerInfo, user_facing_error};
+use crate::backend::jellyfin::{JellyfinService, PersonFilter, PublicServerInfo, user_facing_error};
 use crate::backend::models::SourceKey;
 use crate::backend::models::{
     FederatedItemRef, FederationMember, FederationSettings, JellyfinServer, JellyfinSession,
@@ -199,6 +199,70 @@ impl PoolView {
             })
             .collect();
         federation::merge_seasons(join_all(futs).await)
+    }
+
+    /// A person's page: their photo and bio from the server they were credited on, and the movies
+    /// and shows they worked on across every server, one card per title, newest first.
+    ///
+    /// Only that server knows the person's id; the others, or every server when it is offline or
+    /// gave no id, are asked by name. A server that fails is left out; it only errors when none
+    /// answers.
+    pub async fn fetch_person_page(
+        &self,
+        jf: &JellyfinService,
+        person: &MediaItem,
+    ) -> anyhow::Result<(Option<MediaItem>, Vec<MediaItem>)> {
+        let name = person.title.trim();
+        if self.members.is_empty() {
+            anyhow::bail!("No server is connected");
+        }
+        // An empty PersonIds filter matches every title, so a person without an id goes by name.
+        let id = person.id.trim();
+        let home = self
+            .get(person.origin_server_id.as_deref())
+            .filter(|_| !id.is_empty());
+        let home_id = home.map(|(t, _)| t.server_id.clone());
+        let bio = async {
+            let (tag, s) = home?;
+            let mut p = jf
+                .fetch_typed_item_details(&s.server_url, &s.user_id, id, &s.token)
+                .await
+                .ok()?;
+            federation::tag_item(&mut p, tag);
+            Some(p)
+        };
+        let lists = join_all(self.members.iter().map(|(t, s)| {
+            let filter = if home_id.as_deref() == Some(t.server_id.as_str()) {
+                PersonFilter::Id(id)
+            } else {
+                PersonFilter::Name(name)
+            };
+            async move {
+                let mut items = jf
+                    .fetch_person_filmography(&s.server_url, &s.user_id, &s.token, filter, 400)
+                    .await?;
+                federation::tag_items(&mut items, t);
+                anyhow::Ok(items)
+            }
+        }));
+        let (bio, results) = futures::join!(bio, lists);
+        let mut first_err = None;
+        let mut per_server = Vec::new();
+        for r in results {
+            match r {
+                Ok(l) => per_server.push(l),
+                Err(e) if first_err.is_none() => first_err = Some(e),
+                Err(_) => {}
+            }
+        }
+        if per_server.is_empty()
+            && let Some(e) = first_err
+        {
+            return Err(e);
+        }
+        let mut titles = federation::merge_catalog(per_server);
+        federation::sort_newest_first(&mut titles);
+        Ok((bio, titles))
     }
 
     /// One season's episodes from every server holding it, matched by episode number.

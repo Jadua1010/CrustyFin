@@ -15,7 +15,7 @@ use crate::backend::{
         JellyfinService, PlaybackReportMeta, PlaybackSessionReporter, effective_playback_stop_secs,
     },
     models::{
-        ColorSchemeMode, CustomThemeSpec, FederationSettings, FontScaleMode, HERO_HEIGHT_PCT_MAX,
+        CastMember, ColorSchemeMode, CustomThemeSpec, FederationSettings, FontScaleMode, HERO_HEIGHT_PCT_MAX,
         HERO_HEIGHT_PCT_MIN, HiddenNextUp,
         HomeSectionKind, InterfaceFontMode, JellyfinPublicUser, JellyfinServer, JellyfinSession, LibraryView, LiveStreamInfo,
         LiveTvChannel, MediaItem, MpvEngineSettings, MusicArtist, MusicGenreItem,
@@ -333,6 +333,8 @@ pub struct CrustyFinState {
     pub library_views: Vec<LibraryView>,
     pub active_view_id: String, // "home" or LibraryView.id
     pub selected_media_for_details: Option<MediaItem>,
+    /// What the person on a person's page worked on, from every server, newest first.
+    pub person_filmography: Vec<MediaItem>,
     pub details_loading: bool,
     pub details_seasons: Vec<SeasonItem>,
     pub selected_season_id: Option<String>,
@@ -526,6 +528,7 @@ impl CrustyFinState {
             library_views: Vec::new(),
             active_view_id: "home".to_string(),
             selected_media_for_details: None,
+            person_filmography: Vec::new(),
             details_loading: false,
             details_seasons: Vec::new(),
             selected_season_id: None,
@@ -1780,7 +1783,14 @@ impl CrustyFinState {
             self.ensure_active_view_loaded(cx);
         }
         if let Some(item) = self.selected_media_for_details.clone() {
-            if self.pool_view().playback_target(&item, None).is_some() {
+            if item.is_person() {
+                // Every connected server is asked, by name when the person's own is offline.
+                if self.pool_view().members().is_empty() {
+                    self.close_details(cx);
+                } else {
+                    self.load_details_no_history(item, None, cx);
+                }
+            } else if self.pool_view().playback_target(&item, None).is_some() {
                 self.load_details_no_history(item, self.selected_season_id.clone(), cx);
             } else {
                 self.close_details(cx);
@@ -2158,7 +2168,8 @@ impl CrustyFinState {
 
     pub fn current_details_or_hero_item(&self) -> Option<MediaItem> {
         if let Some(item) = &self.selected_media_for_details {
-            return Some(item.clone());
+            // A person's page has nothing to play, favourite or mark watched.
+            return (!item.is_person()).then(|| item.clone());
         }
         if self.active_view_category() == ViewCategory::Home && !self.hero_items.is_empty() {
             let idx = self.hero_index % self.hero_items.len();
@@ -2431,6 +2442,10 @@ impl CrustyFinState {
         // other servers; promote from the combined catalogs while keeping the clicked copy active.
         self.details_epoch = self.details_epoch.wrapping_add(1);
         let details_epoch = self.details_epoch;
+        if item.is_person() {
+            self.load_person_page(item, details_epoch, cx);
+            return;
+        }
         let clicked_server = item.origin_server_id.clone();
         let preferred_item_id = item.id.clone();
         let merged = self.full_card(&item).cloned();
@@ -2546,6 +2561,90 @@ impl CrustyFinState {
         .detach();
     }
 
+    /// The open details page (or person's page) could not be fetched.
+    pub fn details_fetch_failed(&self) -> bool {
+        self.details_fetch_failed
+    }
+
+    /// Opens the page of someone credited on `from`: their photo and bio, and every movie and
+    /// show they worked on, on every server. Back returns to `from`.
+    pub fn open_person(&mut self, person: &CastMember, from: &MediaItem, cx: &mut Context<Self>) {
+        if person.name.trim().is_empty() {
+            return;
+        }
+        // Only image links use the server address, and the page sets its own photo.
+        let server_url = self
+            .session_for_item(from)
+            .map(|s| s.server_url)
+            .unwrap_or_default();
+        let mut page = crate::backend::normalizer::normalize_jellyfin_item(
+            &serde_json::json!({ "Id": person.id.trim(), "Name": person.name.trim(), "Type": "Person" }),
+            &server_url,
+        );
+        page.origin_user_id = from.origin_user_id.clone();
+        page.origin_server_id = from.origin_server_id.clone();
+        page.origin_server_name = from.origin_server_name.clone();
+        page.poster_url = person.image_url.clone().unwrap_or_default();
+        page.backdrop_url = String::new();
+        self.open_details(page, cx);
+    }
+
+    fn load_person_page(&mut self, person: MediaItem, details_epoch: u64, cx: &mut Context<Self>) {
+        self.selected_source = None;
+        self.selected_audio_stream_index = None;
+        self.selected_subtitle_stream_index = None;
+        self.details_seasons.clear();
+        self.details_episodes.clear();
+        self.selected_season_id = None;
+        self.person_filmography.clear();
+        self.selected_media_for_details = Some(person.clone());
+        self.details_loading = true;
+        self.details_fetch_failed = false;
+        cx.notify();
+
+        if self.active_session.is_none() {
+            self.details_loading = false;
+            cx.notify();
+            return;
+        }
+        let target_id = person.id.clone();
+        let target_server = person.origin_server_id.clone();
+        let photo = person.poster_url.clone();
+        let jf = self.jellyfin.clone();
+        let pool = self.pool_view();
+        let generation = self.content_generation;
+        cx.spawn(async move |this: WeakEntity<Self>, cx| {
+            let fetched = crate::tokio_rt::run_tokio(async move {
+                pool.fetch_person_page(&jf, &person).await
+            })
+            .await;
+            let _ = this.update(cx, |state, cx| {
+                if state.content_generation != generation
+                    || state.details_epoch != details_epoch
+                    || !state.selected_media_for_details.as_ref().is_some_and(|m| {
+                        m.is_person() && m.has_origin(target_server.as_deref(), &target_id)
+                    })
+                {
+                    return;
+                }
+                state.details_loading = false;
+                state.details_fetch_failed = fetched.is_err();
+                if let Ok((bio, titles)) = fetched {
+                    if let Some(mut bio) = bio.filter(|b| b.id == target_id) {
+                        // The credit's photo is known to exist; the person's own may not.
+                        bio.media_type = Some("Person".into());
+                        bio.poster_url = photo;
+                        bio.backdrop_url = String::new();
+                        state.selected_media_for_details = Some(bio);
+                    }
+                    state.person_filmography = titles;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub fn select_season_and_scroll(&mut self, series_id: String, season_id: String, cx: &mut Context<Self>) {
         self.season_scroll_epoch = self.season_scroll_epoch.wrapping_add(1);
         self.select_season(series_id, season_id, cx);
@@ -2629,6 +2728,7 @@ impl CrustyFinState {
 
     pub fn close_details(&mut self, cx: &mut Context<Self>) {
         self.selected_media_for_details = None;
+        self.person_filmography.clear();
         self.details_more_menu_open = false;
         self.details_season_dropdown_open = false;
         self.open_sort_dropdown = None;
@@ -2666,6 +2766,10 @@ impl CrustyFinState {
         let Some(current) = self.selected_media_for_details.clone() else {
             return;
         };
+        if current.is_person() {
+            self.load_details_no_history(current, None, cx);
+            return;
+        }
         let kept_season_id = self.selected_season_id.clone();
         let jf = self.jellyfin.clone();
         let pool = self.pool_view();
