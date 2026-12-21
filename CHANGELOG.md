@@ -12,6 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Credits on details pages**: under the synopsis, "Directed by", "Written by" and "Cinematography" name the crew, when the server lists them. Producers and casting directors are left out. The row of cards at the bottom, now called **Cast**, shows only the actors and guest stars; someone who plays two parts has one card with both. Jellyfin's usual metadata (TMDb) brings directors and writers but not cinematographers, so that line only shows where a library has them.
 - **A page for each person**: click a director's or writer's name, or an actor's card, to see their photo, birth date and place, and biography, then every movie and show they are in or worked on, newest first. With the Unified Library it lists titles from every server, one card per title. Other servers are searched by the person's name. Back and `Esc` return to where you were.
 
+- **Home card size**: a slider in **Settings → Home & Interface**, under **Hero height & card size**, makes the cards in Home's rows smaller, down to 50%, to fit more on screen, or larger, up to 130%. Library tabs keep their own size.
+
 ### Fixed
 - **Next Up on the Shows tab can be hidden**: Next Up's switch in **Settings → Home & Interface** only hid the Home row, so Next Up still showed above the shows on the Shows tab. That row now has its own switch under **Shows tab**.
 

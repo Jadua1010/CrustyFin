@@ -31,6 +31,8 @@ pub fn render_recently_added_feed(
     let arrow_sz = metrics.s(30.0);
     let arrow_icon_sz = metrics.s(14.0);
     let ui_scale = metrics.scale;
+    // Smaller Home cards get smaller buttons and text to match, within reason.
+    let card_scale = metrics.home_card_factor.clamp(0.7, 1.0);
     let prev_id = SharedString::from(format!("{}-scroll-prev", id_prefix));
     let next_id = SharedString::from(format!("{}-scroll-next", id_prefix));
     let scroll_anim_key = SharedString::from(format!("{}-scroll", id_prefix));
@@ -93,9 +95,9 @@ pub fn render_recently_added_feed(
                             id_prefix,
                             Some(card_w),
                             card_h,
-                            card_title_px,
-                            card_sub_px,
-                            ui_scale,
+                            (card_title_px * card_scale.max(0.85)).round(),
+                            (card_sub_px * card_scale.max(0.85)).round(),
+                            ui_scale * card_scale,
                             entity.clone(),
                         )
                         .into_any_element()

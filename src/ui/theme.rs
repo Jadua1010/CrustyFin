@@ -1207,6 +1207,8 @@ pub struct DisplayMetrics {
     pub cw_card_h: f32,
     pub rec_card_w: f32,
     pub rec_card_h: f32,
+    /// Home's card size setting as a factor (1.0 = usual size).
+    pub home_card_factor: f32,
     pub poster_cols: u16,
     pub poster_card_h: f32,
     pub wide_cols: u16,
@@ -1265,8 +1267,12 @@ impl DisplayMetrics {
         let usable_w = (vw - page_pad_x * 2.0).max(720.0);
         let cw_gap = (18.0 * scale).round();
         let cw_visible = (usable_w / (385.0 * scale)).clamp(2.2, 5.4);
-        let cw_card_w = ((usable_w - cw_gap * (cw_visible - 1.0)) / cw_visible)
+        // Home's rows can be made smaller (more cards on screen) or larger than usual.
+        let home_card_factor = norm.home_card_size_pct as f32 / 100.0;
+        let cw_card_w = (((usable_w - cw_gap * (cw_visible - 1.0)) / cw_visible)
             .clamp(250.0, 620.0)
+            * home_card_factor)
+            .max(140.0)
             .round();
         let cw_card_h = (cw_card_w * 9.0 / 16.0).round();
 
@@ -1281,8 +1287,10 @@ impl DisplayMetrics {
         let poster_card_h = (grid_col_w * 1.5).round();
 
         let rec_visible = (poster_cols as f32 - 0.35).max(2.6);
-        let rec_card_w = ((usable_w - poster_gap * (rec_visible.floor())) / rec_visible)
+        let rec_card_w = (((usable_w - poster_gap * (rec_visible.floor())) / rec_visible)
             .clamp(165.0, 390.0)
+            * home_card_factor)
+            .max(90.0)
             .round();
         let rec_card_h = (rec_card_w * 1.5).round();
 
@@ -1308,6 +1316,7 @@ impl DisplayMetrics {
             cw_card_h,
             rec_card_w,
             rec_card_h,
+            home_card_factor,
             poster_cols,
             poster_card_h,
             wide_cols,
@@ -1466,6 +1475,33 @@ mod tests {
         assert_eq!(compact_details.hero_height, full.hero_height);
         assert!(compact_details.details_hero_height < full.details_hero_height - 350.0);
         assert!(compact_details.details_hero_height < 480.0);
+    }
+
+    #[test]
+    fn home_card_size_changes_only_homes_row_cards() {
+        let mut prefs = crate::backend::models::UserHomePreferences::default();
+        let usual = DisplayMetrics::compute_for(1440.0, 900.0, &prefs);
+
+        prefs.home_card_size_pct = 60;
+        let small = DisplayMetrics::compute_for(1440.0, 900.0, &prefs);
+        // About 60% as wide, so well over half as many again fit across the screen.
+        assert!(small.rec_card_w <= (usual.rec_card_w * 0.62).round());
+        assert!(small.cw_card_w <= (usual.cw_card_w * 0.62).round());
+        assert_eq!(small.rec_card_h, (small.rec_card_w * 1.5).round());
+        assert_eq!(small.cw_card_h, (small.cw_card_w * 9.0 / 16.0).round());
+        // Library grids, the hero and type keep their size.
+        assert_eq!(small.poster_cols, usual.poster_cols);
+        assert_eq!(small.poster_card_h, usual.poster_card_h);
+        assert_eq!(small.hero_height, usual.hero_height);
+        assert_eq!(small.card_title_px, usual.card_title_px);
+
+        prefs.home_card_size_pct = 130;
+        let big = DisplayMetrics::compute_for(1440.0, 900.0, &prefs);
+        assert!(big.rec_card_w > usual.rec_card_w && big.cw_card_w > usual.cw_card_w);
+
+        prefs.home_card_size_pct = 50;
+        let tiny = DisplayMetrics::compute_for(800.0, 600.0, &prefs);
+        assert!(tiny.rec_card_w >= 90.0 && tiny.cw_card_w >= 140.0);
     }
 
     #[test]

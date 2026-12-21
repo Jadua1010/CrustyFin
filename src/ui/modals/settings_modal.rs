@@ -13,7 +13,8 @@ use crate::backend::{
     app_updater::{self, AppUpdateApplyResult, AppUpdateInfo, GITHUB_RELEASES_URL},
     models::{
         ColorSchemeMode, CustomThemeSpec, FontScaleMode, HERO_HEIGHT_PCT_DEFAULT,
-        HERO_HEIGHT_PCT_MAX, HERO_HEIGHT_PCT_MIN, HomeSectionKind, InterfaceFontMode,
+        HERO_HEIGHT_PCT_MAX, HERO_HEIGHT_PCT_MIN, HOME_CARD_PCT_DEFAULT, HOME_CARD_PCT_MAX,
+        HOME_CARD_PCT_MIN, HomeSectionKind, InterfaceFontMode,
         PlaybackEngineMode, UiScaleMode, built_in_theme_presets,
         format_hex_rgb, parse_hex_rgb,
     },
@@ -61,6 +62,17 @@ enum ThemeSlider {
     GlassOpacity,
     HomeHeroHeight,
     DetailsHeroHeight,
+    HomeCardSize,
+}
+
+impl ThemeSlider {
+    /// The lowest, highest and usual value of a size slider.
+    fn size_range(self) -> (u8, u8, u8) {
+        match self {
+            Self::HomeCardSize => (HOME_CARD_PCT_MIN, HOME_CARD_PCT_MAX, HOME_CARD_PCT_DEFAULT),
+            _ => (HERO_HEIGHT_PCT_MIN, HERO_HEIGHT_PCT_MAX, HERO_HEIGHT_PCT_DEFAULT),
+        }
+    }
 }
 
 const CURATED_ACCENT_SWATCHES: &[(&str, u32)] = &[
@@ -108,6 +120,7 @@ pub struct SettingsModal {
     glass_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
     home_hero_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
     details_hero_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    home_card_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
     theme_creator_open: bool,
     editing_custom_theme_id: Option<String>,
     custom_theme_name_input: Entity<TextInput>,
@@ -231,6 +244,7 @@ impl SettingsModal {
             glass_slider_bounds: Rc::new(Cell::new(Bounds::default())),
             home_hero_slider_bounds: Rc::new(Cell::new(Bounds::default())),
             details_hero_slider_bounds: Rc::new(Cell::new(Bounds::default())),
+            home_card_slider_bounds: Rc::new(Cell::new(Bounds::default())),
             theme_creator_open: false,
             editing_custom_theme_id: None,
             custom_theme_name_input,
@@ -603,6 +617,11 @@ impl SettingsModal {
                 HERO_HEIGHT_PCT_MIN as f32,
                 HERO_HEIGHT_PCT_MAX as f32,
             ),
+            ThemeSlider::HomeCardSize => (
+                self.home_card_slider_bounds.get(),
+                HOME_CARD_PCT_MIN as f32,
+                HOME_CARD_PCT_MAX as f32,
+            ),
         };
         let w: f32 = bounds.size.width.into();
         if w <= 4.0 {
@@ -621,6 +640,9 @@ impl SettingsModal {
             ThemeSlider::DetailsHeroHeight => {
                 self.app_state.read(cx).home_prefs.normalized().details_hero_height_pct
             }
+            ThemeSlider::HomeCardSize => {
+                self.app_state.read(cx).home_prefs.normalized().home_card_size_pct
+            }
         };
         if next_val != current {
             self.app_state.update(cx, |s, cx| match slider {
@@ -628,6 +650,7 @@ impl SettingsModal {
                 ThemeSlider::GlassOpacity => s.set_theme_glass_opacity(next_val, cx),
                 ThemeSlider::HomeHeroHeight => s.set_home_hero_height_pct(next_val, cx),
                 ThemeSlider::DetailsHeroHeight => s.set_details_hero_height_pct(next_val, cx),
+                ThemeSlider::HomeCardSize => s.set_home_card_size_pct(next_val, cx),
             });
         }
     }
@@ -703,7 +726,7 @@ impl SettingsModal {
         metrics: &DisplayMetrics,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let (lo, hi) = (HERO_HEIGHT_PCT_MIN, HERO_HEIGHT_PCT_MAX);
+        let (lo, hi, usual) = slider_kind.size_range();
         let frac = (pct.clamp(lo, hi) - lo) as f32 / (hi - lo) as f32;
         let reset_id = SharedString::from(format!("{id_prefix}-reset"));
         let slider_id = SharedString::from(format!("{id_prefix}-slider"));
@@ -732,7 +755,7 @@ impl SettingsModal {
                                     .text_color(colors::text_primary())
                                     .child(title),
                             )
-                            .when(pct != HERO_HEIGHT_PCT_DEFAULT, |r| {
+                            .when(pct != usual, |r| {
                                 r.child(
                                     div()
                                         .id(reset_id)
@@ -750,6 +773,9 @@ impl SettingsModal {
                                                 }
                                                 ThemeSlider::DetailsHeroHeight => {
                                                     s.set_details_hero_height_pct(HERO_HEIGHT_PCT_DEFAULT, cx)
+                                                }
+                                                ThemeSlider::HomeCardSize => {
+                                                    s.set_home_card_size_pct(HOME_CARD_PCT_DEFAULT, cx)
                                                 }
                                                 _ => {}
                                             });
@@ -3789,7 +3815,7 @@ impl Render for SettingsModal {
                                                         .text_size(px(metrics.t(12.)))
                                                         .font_weight(gpui::FontWeight::BOLD)
                                                         .text_color(colors::text_muted())
-                                                        .child("HERO & BACKDROP HEIGHT"),
+                                                        .child("HERO HEIGHT & CARD SIZE"),
                                                 )
                                                 .child(
                                                     div()
@@ -3819,6 +3845,17 @@ impl Render for SettingsModal {
                                                             home_prefs.details_hero_height_pct,
                                                             ThemeSlider::DetailsHeroHeight,
                                                             self.details_hero_slider_bounds.clone(),
+                                                            &metrics,
+                                                            cx,
+                                                        ))
+                                                        .child(div().h(px(1.)).bg(colors::border_faint()))
+                                                        .child(self.render_hero_height_slider_row(
+                                                            "st-home-cards",
+                                                            "Home card size",
+                                                            "Make the cards in Home's rows smaller to fit more on screen, or larger.",
+                                                            home_prefs.home_card_size_pct,
+                                                            ThemeSlider::HomeCardSize,
+                                                            self.home_card_slider_bounds.clone(),
                                                             &metrics,
                                                             cx,
                                                         )),

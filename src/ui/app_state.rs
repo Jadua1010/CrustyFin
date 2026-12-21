@@ -2046,6 +2046,7 @@ impl CrustyFinState {
         let keep_font = self.home_prefs.font_scale;
         let keep_home_hero = self.home_prefs.home_hero_height_pct;
         let keep_details_hero = self.home_prefs.details_hero_height_pct;
+        let keep_card_size = self.home_prefs.home_card_size_pct;
         let keep_hidden = self.home_prefs.hidden_nav_views.clone();
         let keep_order = self.home_prefs.nav_view_order.clone();
         self.home_prefs = UserHomePreferences::default();
@@ -2053,6 +2054,7 @@ impl CrustyFinState {
         self.home_prefs.font_scale = keep_font;
         self.home_prefs.home_hero_height_pct = keep_home_hero;
         self.home_prefs.details_hero_height_pct = keep_details_hero;
+        self.home_prefs.home_card_size_pct = keep_card_size;
         self.home_prefs.hidden_nav_views = keep_hidden;
         self.home_prefs.nav_view_order = keep_order;
         crate::ui::theme::set_active_font_scale(keep_font.factor());
@@ -2075,6 +2077,13 @@ impl CrustyFinState {
 
     pub fn set_home_hero_height_pct(&mut self, pct: u8, cx: &mut Context<Self>) {
         self.home_prefs.home_hero_height_pct = pct.clamp(HERO_HEIGHT_PCT_MIN, HERO_HEIGHT_PCT_MAX);
+        self.save_home_prefs();
+        cx.notify();
+    }
+
+    pub fn set_home_card_size_pct(&mut self, pct: u8, cx: &mut Context<Self>) {
+        self.home_prefs.home_card_size_pct =
+            crate::backend::models::normalize_home_card_pct(pct);
         self.save_home_prefs();
         cx.notify();
     }

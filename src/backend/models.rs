@@ -2030,6 +2030,23 @@ fn default_hero_height_pct() -> u8 {
     HERO_HEIGHT_PCT_DEFAULT
 }
 
+/// How big Home's row cards are, as a percentage of their usual size.
+pub const HOME_CARD_PCT_MIN: u8 = 50;
+pub const HOME_CARD_PCT_MAX: u8 = 130;
+pub const HOME_CARD_PCT_DEFAULT: u8 = 100;
+
+fn default_home_card_pct() -> u8 {
+    HOME_CARD_PCT_DEFAULT
+}
+
+pub fn normalize_home_card_pct(pct: u8) -> u8 {
+    if pct == 0 {
+        HOME_CARD_PCT_DEFAULT
+    } else {
+        pct.clamp(HOME_CARD_PCT_MIN, HOME_CARD_PCT_MAX)
+    }
+}
+
 fn normalize_hero_height_pct(pct: u8) -> u8 {
     if pct == 0 {
         HERO_HEIGHT_PCT_DEFAULT
@@ -2091,6 +2108,9 @@ pub struct UserHomePreferences {
     /// Next Up above the shows on the Shows tab. The Home section has its own switch.
     #[serde(default = "default_true")]
     pub shows_next_up: bool,
+    /// Size of the cards in Home's rows, in percent; smaller fits more on screen.
+    #[serde(default = "default_home_card_pct")]
+    pub home_card_size_pct: u8,
 }
 
 impl Default for UserHomePreferences {
@@ -2111,6 +2131,7 @@ impl Default for UserHomePreferences {
             hidden_nav_views: Vec::new(),
             nav_view_order: Vec::new(),
             shows_next_up: true,
+            home_card_size_pct: HOME_CARD_PCT_DEFAULT,
         }
     }
 }
@@ -2156,6 +2177,7 @@ impl UserHomePreferences {
             hidden_nav_views,
             nav_view_order,
             shows_next_up: self.shows_next_up,
+            home_card_size_pct: normalize_home_card_pct(self.home_card_size_pct),
         }
     }
 }
@@ -3464,6 +3486,7 @@ mod tests {
         let hidden: UserHomePreferences =
             serde_json::from_str(r#"{"sections":[],"showsNextUp":false}"#).expect("parses");
         assert!(!hidden.normalized().shows_next_up);
+        assert_eq!(legacy.home_card_size_pct, 100, "Home cards keep their size until changed");
 
         let dirty = UserHomePreferences {
             sections: Vec::new(),
@@ -3484,8 +3507,16 @@ mod tests {
                 "v2".into(),
             ],
             shows_next_up: true,
+            home_card_size_pct: 20,
         };
         let norm = dirty.normalized();
+        assert_eq!(norm.home_card_size_pct, HOME_CARD_PCT_MIN);
+        assert_eq!(
+            UserHomePreferences { home_card_size_pct: 250, ..UserHomePreferences::default() }
+                .normalized()
+                .home_card_size_pct,
+            HOME_CARD_PCT_MAX
+        );
         assert_eq!(norm.hidden_nav_views, vec!["view-b", "view-a"]);
         assert_eq!(norm.nav_view_order, vec!["v1", "v2"]);
         assert_eq!(norm.home_hero_height_pct, 45);
