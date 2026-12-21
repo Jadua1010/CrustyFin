@@ -2626,14 +2626,21 @@ impl SettingsModal {
 
 impl SettingsModal {
     /// The Shows tab's Next Up, which the Home layout above doesn't cover.
-    fn render_shows_next_up_row(
+    /// A titled card with an on/off pill, under a small section heading.
+    #[allow(clippy::too_many_arguments)]
+    fn render_switch_row(
         &self,
+        heading: &'static str,
+        tog_key: &'static str,
+        title: &'static str,
+        subtitle: &'static str,
         visible: bool,
+        (on_label, off_label): (&'static str, &'static str),
+        toggle: fn(&mut CrustyFinState, bool, &mut Context<CrustyFinState>),
         metrics: &DisplayMetrics,
         ui_scale: f32,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let tog_key = "st-shows-nextup-tog";
         let tog_t = transitions::is_hover_animated(tog_key);
         div()
             .flex()
@@ -2644,7 +2651,7 @@ impl SettingsModal {
                     .text_size(px(metrics.t(12.)))
                     .font_weight(gpui::FontWeight::BOLD)
                     .text_color(colors::text_muted())
-                    .child("SHOWS TAB"),
+                    .child(heading),
             )
             .child(
                 div()
@@ -2682,13 +2689,13 @@ impl SettingsModal {
                                     } else {
                                         colors::text_muted()
                                     })
-                                    .child("Next Up"),
+                                    .child(title),
                             )
                             .child(
                                 div()
                                     .text_size(px(metrics.t(11.)))
                                     .text_color(colors::text_subtle())
-                                    .child("Episodes to watch next, above the shows"),
+                                    .child(subtitle),
                             ),
                     )
                     .child(
@@ -2718,9 +2725,7 @@ impl SettingsModal {
                                 );
                             })
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.app_state.update(cx, |s, cx| {
-                                    s.set_shows_next_up_visible(!visible, cx);
-                                });
+                                this.app_state.update(cx, |s, cx| toggle(s, !visible, cx));
                                 this.flash_saved(cx);
                             }))
                             .child(hover_pill_layer(
@@ -2748,7 +2753,7 @@ impl SettingsModal {
                                 },
                                 if visible { 0.28 } else { 0.18 },
                             ))
-                            .child(if visible { "Visible" } else { "Hidden" }),
+                            .child(if visible { on_label } else { off_label }),
                     ),
             )
     }
@@ -3679,8 +3684,26 @@ impl Render for SettingsModal {
                                                         })),
                                                 ),
                                         )
-                                        .child(self.render_shows_next_up_row(
+                                        .child(self.render_switch_row(
+                                            "HOME CARDS",
+                                            "st-home-hover-info-tog",
+                                            "Info on hover",
+                                            "Rest the pointer on a Home card to see its synopsis and languages",
+                                            home_prefs.home_hover_info,
+                                            ("On", "Off"),
+                                            CrustyFinState::set_home_hover_info,
+                                            &metrics,
+                                            ui_scale,
+                                            cx,
+                                        ))
+                                        .child(self.render_switch_row(
+                                            "SHOWS TAB",
+                                            "st-shows-nextup-tog",
+                                            "Next Up",
+                                            "Episodes to watch next, above the shows",
                                             home_prefs.shows_next_up,
+                                            ("Visible", "Hidden"),
+                                            CrustyFinState::set_shows_next_up_visible,
                                             &metrics,
                                             ui_scale,
                                             cx,

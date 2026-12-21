@@ -2111,6 +2111,9 @@ pub struct UserHomePreferences {
     /// Size of the cards in Home's rows, in percent; smaller fits more on screen.
     #[serde(default = "default_home_card_pct")]
     pub home_card_size_pct: u8,
+    /// Resting the pointer on a Home card shows its synopsis and languages.
+    #[serde(default)]
+    pub home_hover_info: bool,
 }
 
 impl Default for UserHomePreferences {
@@ -2132,6 +2135,7 @@ impl Default for UserHomePreferences {
             nav_view_order: Vec::new(),
             shows_next_up: true,
             home_card_size_pct: HOME_CARD_PCT_DEFAULT,
+            home_hover_info: false,
         }
     }
 }
@@ -2178,6 +2182,7 @@ impl UserHomePreferences {
             nav_view_order,
             shows_next_up: self.shows_next_up,
             home_card_size_pct: normalize_home_card_pct(self.home_card_size_pct),
+            home_hover_info: self.home_hover_info,
         }
     }
 }
@@ -3487,6 +3492,7 @@ mod tests {
             serde_json::from_str(r#"{"sections":[],"showsNextUp":false}"#).expect("parses");
         assert!(!hidden.normalized().shows_next_up);
         assert_eq!(legacy.home_card_size_pct, 100, "Home cards keep their size until changed");
+        assert!(!legacy.home_hover_info, "info on hover is off until turned on");
 
         let dirty = UserHomePreferences {
             sections: Vec::new(),
@@ -3508,9 +3514,11 @@ mod tests {
             ],
             shows_next_up: true,
             home_card_size_pct: 20,
+            home_hover_info: true,
         };
         let norm = dirty.normalized();
         assert_eq!(norm.home_card_size_pct, HOME_CARD_PCT_MIN);
+        assert!(norm.home_hover_info);
         assert_eq!(
             UserHomePreferences { home_card_size_pct: 250, ..UserHomePreferences::default() }
                 .normalized()

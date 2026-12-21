@@ -4,7 +4,8 @@ use crate::backend::models::MediaItem;
 use crate::ui::app_state::CrustyFinState;
 use crate::ui::theme::{DisplayMetrics, colors};
 use crate::ui::transitions;
-use crate::ui::widgets::media_card::render_poster_card_scaled;
+use crate::ui::widgets::hover_info::HoverInfo;
+use crate::ui::widgets::media_card::render_poster_card_with_info;
 use crate::ui::widgets::scroll_controls::horizontal_scroll_arrows;
 
 pub fn render_recently_added_feed(
@@ -14,6 +15,7 @@ pub fn render_recently_added_feed(
     entity: Entity<CrustyFinState>,
     scroll_handle: &ScrollHandle,
     metrics: &DisplayMetrics,
+    info: Option<&HoverInfo>,
 ) -> impl IntoElement {
     if items.is_empty() {
         return div().into_any_element();
@@ -90,7 +92,7 @@ pub fn render_recently_added_feed(
                     card_w,
                     gap,
                     |i| {
-                        render_poster_card_scaled(
+                        render_poster_card_with_info(
                             &items[i],
                             id_prefix,
                             Some(card_w),
@@ -99,6 +101,7 @@ pub fn render_recently_added_feed(
                             (card_sub_px * card_scale.max(0.85)).round(),
                             ui_scale * card_scale,
                             entity.clone(),
+                            info,
                         )
                         .into_any_element()
                     },

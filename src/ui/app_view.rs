@@ -1446,6 +1446,7 @@ impl Render for CrustyFinApp {
                                                 entity.clone(),
                                                 &self.rec_mov_scroll,
                                                 &metrics,
+                                                crate::ui::widgets::hover_info::HoverInfo::for_home(state, &metrics).as_ref(),
                                             )
                                             .into_any_element()
                                         }
@@ -1457,6 +1458,7 @@ impl Render for CrustyFinApp {
                                                 entity.clone(),
                                                 &self.rec_shw_scroll,
                                                 &metrics,
+                                                crate::ui::widgets::hover_info::HoverInfo::for_home(state, &metrics).as_ref(),
                                             )
                                             .into_any_element()
                                         }
@@ -1468,6 +1470,7 @@ impl Render for CrustyFinApp {
                                                 entity.clone(),
                                                 &self.rec_all_scroll,
                                                 &metrics,
+                                                crate::ui::widgets::hover_info::HoverInfo::for_home(state, &metrics).as_ref(),
                                             )
                                             .into_any_element()
                                         }

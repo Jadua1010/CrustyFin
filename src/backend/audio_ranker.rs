@@ -34,6 +34,16 @@ pub fn normalize_language_code(raw: &str) -> String {
 }
 
 pub fn detect_native_language_codes(item: &MediaItem) -> Vec<String> {
+    let mut codes = known_native_language_codes(item);
+    if codes.is_empty() {
+        codes.push("eng".to_string());
+    }
+    codes
+}
+
+/// The title's original languages as far as its countries and original title tell, or nothing
+/// when they don't.
+pub fn known_native_language_codes(item: &MediaItem) -> Vec<String> {
     let mut codes = Vec::new();
     let locations = item.production_locations.as_deref().unwrap_or(&[]);
     for loc in locations {
@@ -87,14 +97,10 @@ pub fn detect_native_language_codes(item: &MediaItem) -> Vec<String> {
             codes.push("ara".to_string());
         }
     }
-
-    if codes.is_empty() {
-        codes.push("eng".to_string());
-    }
     codes
 }
 
-fn is_dub_indicator(text: &str) -> bool {
+pub fn is_dub_indicator(text: &str) -> bool {
     let lower = text.to_lowercase();
     lower.contains("dub")
         || lower.contains("mvo")

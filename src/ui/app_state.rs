@@ -2081,6 +2081,13 @@ impl CrustyFinState {
         cx.notify();
     }
 
+    pub fn set_home_hover_info(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.home_prefs = self.home_prefs.normalized();
+        self.home_prefs.home_hover_info = on;
+        self.save_home_prefs();
+        cx.notify();
+    }
+
     pub fn set_home_card_size_pct(&mut self, pct: u8, cx: &mut Context<Self>) {
         self.home_prefs.home_card_size_pct =
             crate::backend::models::normalize_home_card_pct(pct);
