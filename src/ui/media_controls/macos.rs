@@ -89,7 +89,7 @@ impl Controls {
                 Retained::into_super(commands.changePlaybackPositionCommand()),
                 |event| {
                     let event = event.downcast_ref::<MPChangePlaybackPositionCommandEvent>()?;
-                    let secs = unsafe { event.positionTime() };
+                    let secs = event.positionTime();
                     secs.is_finite()
                         .then(|| MediaCommand::SeekTo(secs.max(0.0)))
                 },

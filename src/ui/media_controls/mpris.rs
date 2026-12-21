@@ -864,13 +864,13 @@ mod tests {
     }
 
     fn next_command(commands: &mut UnboundedReceiver<MediaCommand>) -> MediaCommand {
-        eventually("a command", || commands.try_next().ok().flatten())
+        eventually("a command", || commands.try_recv().ok())
     }
 
     fn no_command(commands: &mut UnboundedReceiver<MediaCommand>) {
         std::thread::sleep(Duration::from_millis(150));
         assert!(
-            commands.try_next().is_err(),
+            commands.try_recv().is_err(),
             "an unexpected command was sent"
         );
     }
