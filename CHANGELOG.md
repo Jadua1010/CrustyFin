@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.6] - 2026-12-21
+
 ### Added
 - **The Mac's own shortcuts**: `Cmd+[` and `Cmd+]` go back and forward, as in Finder and Safari, and `Ctrl+Cmd+F` toggles fullscreen (`F11` usually shows the desktop on a Mac). In text boxes, `Cmd+Left` and `Cmd+Right` go to the start and end, with `Shift` to select, as a Mac keyboard has no Home or End. The existing keys still work.
 
@@ -234,7 +236,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - Inbuilt `libmpv` player, redesigned series layout, Picture-in-Picture mode, and UI polish.
 
-[Unreleased]: https://github.com/denindavis01/CrustyFin/compare/v0.9.5...HEAD
+[Unreleased]: https://github.com/denindavis01/CrustyFin/compare/v0.9.6...HEAD
+[0.9.6]: https://github.com/denindavis01/CrustyFin/compare/v0.9.5...v0.9.6
 [0.9.5]: https://github.com/denindavis01/CrustyFin/compare/v0.9.4...v0.9.5
 [0.9.4]: https://github.com/denindavis01/CrustyFin/compare/v0.9.3...v0.9.4
 [0.9.3]: https://github.com/denindavis01/CrustyFin/compare/v0.9.2...v0.9.3
