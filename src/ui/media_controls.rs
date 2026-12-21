@@ -1,28 +1,55 @@
-//! Windows' media controls (System Media Transport Controls): the play/pause, next and previous
-//! keys on keyboards, the media panel in the volume flyout and on the lock screen, and apps that
-//! drive them remotely, such as KDE Connect on a phone (issue #13).
+//! The system's media controls: what is playing, with its title, artwork and position, and the
+//! play/pause, next, previous and stop buttons, wherever the system offers them.
+//!
+//! - Windows: System Media Transport Controls, used by the media keys, the media panel in the
+//!   volume flyout and on the lock screen, and remotes such as KDE Connect on a phone (#13).
+//! - macOS: Now Playing in Control Center and on the lock screen, the media keys and AirPods.
+//! - Linux: MPRIS on the session bus, used by GNOME, KDE Plasma, KDE Connect and the media keys.
 //!
 //! The main window registers once. A loop on the UI thread then shows what is playing (a video in
 //! the player or the picture-in-picture window, else the music player) and carries out the
-//! buttons pressed. Windows hears only of what changed.
+//! buttons pressed. The system hears only of what changed.
 
 use std::time::Duration;
 
 use futures::StreamExt;
-use futures::channel::mpsc::unbounded;
-use gpui::{App, AsyncApp, Entity, WeakEntity, Window};
+use futures::channel::mpsc::{UnboundedSender, unbounded};
+use gpui::http_client::AsyncBody;
+use gpui::{AnyWindowHandle, App, AsyncApp, Entity, WeakEntity, Window};
 
-use crate::backend::inbuilt_player::PlayerSnapshot;
+use crate::backend::inbuilt_player::{InbuiltMpvPlayer, PlayerSnapshot};
 use crate::backend::models::MediaItem;
 use crate::ui::components::inbuilt_player_view::InbuiltPipView;
 use crate::ui::app_state::{CrustyFinState, compute_next_music_index};
 
-/// How often the panel is brought up to date while something plays.
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "linux")]
+mod mpris;
+#[cfg(target_os = "windows")]
+mod smtc;
+#[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+mod unsupported;
+
+#[cfg(target_os = "macos")]
+use macos as platform;
+#[cfg(target_os = "linux")]
+use mpris as platform;
+#[cfg(target_os = "windows")]
+use smtc as platform;
+#[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+use unsupported as platform;
+
+/// How often the controls are brought up to date while something plays.
 const PLAYING_TICK: Duration = Duration::from_millis(500);
 /// How often to look for something starting while nothing plays.
 const IDLE_TICK: Duration = Duration::from_millis(1500);
-/// Windows moves the position along by itself while playing; correct it when it is off by more.
+/// The system moves the position along by itself while playing; correct it when it is off by more.
 const DRIFT_SECS: f64 = 2.0;
+/// Artwork is asked for at about this size, enough for the biggest of the systems' panels.
+const ARTWORK_SIZE_PX: u32 = 600;
+/// Artwork bigger than this is left out rather than held in memory.
+const MAX_ARTWORK_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MediaKind {
@@ -32,9 +59,13 @@ pub enum MediaKind {
 
 /// A button pressed in the media controls.
 #[derive(Clone, Copy, Debug, PartialEq)]
+// Only Linux's controls send every one: the others have no volume or window to raise.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub enum MediaCommand {
     Play,
     Pause,
+    /// Headphones and AirPods send one button for both.
+    PlayPause,
     Next,
     /// Back to the start (music goes to the track before when near the start already).
     Previous,
@@ -42,6 +73,10 @@ pub enum MediaCommand {
     /// Ends playback as the player's own close button does: the player or picture-in-picture
     /// closes, or the music stops.
     Stop,
+    /// The volume in percent, from Linux's media controls.
+    SetVolume(f64),
+    /// Brings CrustyFin's window to the front, from Linux's media controls.
+    Raise,
 }
 
 /// The title, artwork and buttons to show; changing any of them redraws the panel.
@@ -65,21 +100,36 @@ struct NowPlaying {
     position_secs: f64,
     duration_secs: f64,
     speed: f64,
+    /// In percent; 0 while muted.
+    volume: f64,
 }
 
-/// Registers the main window for the media controls and keeps them in step with playback until
-/// the app's state goes away. Does nothing where Windows doesn't offer them.
+enum Event {
+    Command(MediaCommand),
+    /// Artwork downloaded for the systems that take the picture rather than its address.
+    Artwork { url: String, bytes: Vec<u8> },
+}
+
+/// Registers with the system's media controls and keeps them in step with playback until the
+/// app's state goes away. Does nothing where the system doesn't offer them.
 pub fn attach(window: &Window, state: WeakEntity<CrustyFinState>, cx: &mut App) {
-    let (commands_tx, mut commands) = unbounded();
-    let mut controls = match smtc::Controls::new(window, commands_tx) {
+    let (commands_tx, commands) = unbounded();
+    let mut controls = match platform::Controls::new(window, commands_tx) {
         Ok(controls) => controls,
         Err(err) => {
             log::warn!("media controls unavailable: {err}");
             return;
         }
     };
+    let main_window = window.window_handle();
+    let (artwork_tx, artwork) = unbounded();
+    let mut events = futures::stream::select(
+        commands.map(Event::Command),
+        artwork.map(|(url, bytes)| Event::Artwork { url, bytes }),
+    );
     cx.spawn(async move |cx: &mut AsyncApp| {
         let mut showing_something = false;
+        let mut artwork_asked_for: Option<String> = None;
         loop {
             let period = if showing_something {
                 PLAYING_TICK
@@ -87,27 +137,97 @@ pub fn attach(window: &Window, state: WeakEntity<CrustyFinState>, cx: &mut App) 
                 IDLE_TICK
             };
             let tick = std::pin::pin!(cx.background_executor().timer(period));
-            let next_command = std::pin::pin!(commands.next());
-            let command = match futures::future::select(next_command, tick).await {
-                futures::future::Either::Left((Some(command), _)) => Some(command),
+            let next_event = std::pin::pin!(events.next());
+            let command = match futures::future::select(next_event, tick).await {
+                futures::future::Either::Left((Some(Event::Command(command)), _)) => Some(command),
+                futures::future::Either::Left((Some(Event::Artwork { url, bytes }), _)) => {
+                    controls.set_artwork(&url, bytes);
+                    None
+                }
                 futures::future::Either::Left((None, _)) => break,
                 futures::future::Either::Right(_) => None,
             };
             let Ok(Some(now)) = cx.update(|cx| {
                 let state = state.upgrade()?;
-                if let Some(command) = command {
-                    run_command(&state, command, cx);
+                match command {
+                    Some(MediaCommand::Raise) => raise(&state, main_window, cx),
+                    Some(command) => run_command(&state, command, cx),
+                    None => {}
                 }
                 Some(now_playing(state.read(cx), cx))
             }) else {
                 break;
             };
             showing_something = now.is_some();
+            if platform::FETCHES_ARTWORK {
+                let wanted = now.as_ref().and_then(|now| now.display.artwork_url.clone());
+                if wanted != artwork_asked_for {
+                    if let Some(url) = wanted.clone() {
+                        fetch_artwork(url, artwork_tx.clone(), cx);
+                    }
+                    artwork_asked_for = wanted;
+                }
+            }
             controls.show(now.as_ref());
         }
         controls.show(None);
     })
     .detach();
+}
+
+/// Downloads the artwork for a system that wants the picture itself, and hands it to the loop.
+fn fetch_artwork(url: String, done: UnboundedSender<(String, Vec<u8>)>, cx: &mut AsyncApp) {
+    let Ok(client) = cx.update(|cx| cx.http_client()) else {
+        return;
+    };
+    let request = sized_artwork_url(&url);
+    cx.background_executor()
+        .spawn(async move {
+            let mut response = match client.get(&request, AsyncBody::empty(), true).await {
+                Ok(response) if response.status().is_success() => response,
+                Ok(response) => {
+                    log::debug!("media controls artwork: HTTP {}", response.status());
+                    return;
+                }
+                Err(err) => {
+                    log::debug!("media controls artwork: {err}");
+                    return;
+                }
+            };
+            let mut bytes = Vec::new();
+            let read = futures::AsyncReadExt::read_to_end(response.body_mut(), &mut bytes).await;
+            if read.is_ok() && !bytes.is_empty() && bytes.len() <= MAX_ARTWORK_BYTES {
+                let _ = done.unbounded_send((url, bytes));
+            }
+        })
+        .detach();
+}
+
+/// The artwork's address asking the server for a picture about `ARTWORK_SIZE_PX` across, unless it
+/// already names a size.
+fn sized_artwork_url(url: &str) -> String {
+    let Ok(mut parsed) = url::Url::parse(url) else {
+        return url.to_string();
+    };
+    let sized = parsed.query_pairs().any(|(key, _)| {
+        ["maxWidth", "maxHeight", "fillWidth", "fillHeight", "width", "height"]
+            .iter()
+            .any(|size| key.eq_ignore_ascii_case(size))
+    });
+    if !sized {
+        let px = ARTWORK_SIZE_PX.to_string();
+        parsed
+            .query_pairs_mut()
+            .append_pair("maxWidth", &px)
+            .append_pair("maxHeight", &px);
+    }
+    parsed.into()
+}
+
+/// Brings the window that is playing to the front: picture-in-picture when it is open.
+fn raise(state: &Entity<CrustyFinState>, main_window: AnyWindowHandle, cx: &mut App) {
+    let target = state.read(cx).active_pip_window.unwrap_or(main_window);
+    let _ = target.update(cx, |_, window, _| window.activate_window());
 }
 
 /// What is playing: a video before music, since starting one stops the other.
@@ -154,6 +274,7 @@ fn now_playing(state: &CrustyFinState, cx: &App) -> Option<NowPlaying> {
         position_secs: snap.position_secs,
         duration_secs: duration_secs(&snap, item),
         speed: snap.speed,
+        volume: heard_volume(&snap),
     })
 }
 
@@ -174,7 +295,13 @@ fn video_now_playing(item: &MediaItem, snap: &PlayerSnapshot, can_next: bool) ->
         position_secs: snap.position_secs,
         duration_secs: duration_secs(snap, item),
         speed: snap.speed,
+        volume: heard_volume(snap),
     }
+}
+
+/// The volume as heard: none while muted.
+fn heard_volume(snap: &PlayerSnapshot) -> f64 {
+    if snap.muted { 0.0 } else { snap.volume.clamp(0.0, 100.0) }
 }
 
 /// An episode shows its own title over "Show · S1 E2"; a film shows its year underneath.
@@ -245,10 +372,12 @@ fn run_command(state: &Entity<CrustyFinState>, command: MediaCommand, cx: &mut A
         match command {
             MediaCommand::Play => session.player.set_paused(false),
             MediaCommand::Pause => session.player.set_paused(true),
+            MediaCommand::PlayPause => toggle_pause(&session.player),
             MediaCommand::Previous => session.player.seek_absolute(0.0),
             MediaCommand::SeekTo(secs) => session.player.seek_absolute(secs),
+            MediaCommand::SetVolume(percent) => set_video_volume(&session.player, percent),
             // The picture-in-picture window has no next episode to go to.
-            MediaCommand::Next => {}
+            MediaCommand::Next | MediaCommand::Raise => {}
             MediaCommand::Stop => {
                 state.update(cx, |state, cx| state.close_active_pip_window(true, cx));
             }
@@ -263,16 +392,33 @@ fn run_command(state: &Entity<CrustyFinState>, command: MediaCommand, cx: &mut A
         match command {
             MediaCommand::Play => music.player.set_paused(false),
             MediaCommand::Pause => music.player.set_paused(true),
+            MediaCommand::PlayPause => toggle_pause(&music.player),
             MediaCommand::Next => state.music_next_track(false, cx),
             MediaCommand::Previous => state.music_prev_track(cx),
             MediaCommand::SeekTo(secs) => state.music_seek_absolute(secs, cx),
+            // Through the music player's own setting, so its slider follows.
+            MediaCommand::SetVolume(percent) => state.music_set_volume(percent, cx),
             MediaCommand::Stop => state.stop_music_player(cx),
+            MediaCommand::Raise => {}
         }
         cx.notify();
     });
 }
 
-/// Whether Windows' idea of the position needs correcting: it moves the position along at the
+pub(crate) fn toggle_pause(player: &InbuiltMpvPlayer) {
+    player.set_paused(!player.snapshot().paused);
+}
+
+/// Sets a video's volume as its slider does: turning it up from muted unmutes.
+pub(crate) fn set_video_volume(player: &InbuiltMpvPlayer, percent: f64) {
+    let percent = percent.clamp(0.0, 100.0);
+    if percent > 0.0 && player.snapshot().muted {
+        player.set_muted(false);
+    }
+    player.set_volume(percent);
+}
+
+/// Whether the system's idea of the position needs correcting: it moves the position along at the
 /// playback speed by itself while playing, so only a seek or a stall puts it out.
 fn timeline_is_off(last: &NowPlaying, now: &NowPlaying, elapsed_secs: f64) -> bool {
     let expected = if last.playing {
@@ -283,214 +429,6 @@ fn timeline_is_off(last: &NowPlaying, now: &NowPlaying, elapsed_secs: f64) -> bo
     (now.position_secs - expected).abs() > DRIFT_SECS
         || (now.duration_secs - last.duration_secs).abs() > 1.0
         || (now.speed - last.speed).abs() > 0.01
-}
-
-mod smtc {
-    use std::time::Instant;
-
-    use futures::channel::mpsc::UnboundedSender;
-    use gpui::Window;
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    use windows::Foundation::{TimeSpan, TypedEventHandler, Uri};
-    use windows::Media::{
-        MediaPlaybackStatus, MediaPlaybackType, PlaybackPositionChangeRequestedEventArgs,
-        SystemMediaTransportControls, SystemMediaTransportControlsButton,
-        SystemMediaTransportControlsButtonPressedEventArgs,
-        SystemMediaTransportControlsTimelineProperties,
-    };
-    use windows::Storage::Streams::RandomAccessStreamReference;
-    use windows::Win32::Foundation::HWND;
-    use windows::Win32::System::WinRT::ISystemMediaTransportControlsInterop;
-    use windows::core::{HSTRING, Ref};
-
-    use super::{Display, MediaCommand, MediaKind, NowPlaying, timeline_is_off};
-
-    pub struct Controls {
-        smtc: SystemMediaTransportControls,
-        button_token: i64,
-        seek_token: i64,
-        /// What Windows was last told, and when its timeline was.
-        shown: Option<(NowPlaying, Instant)>,
-        enabled: bool,
-    }
-
-    impl Controls {
-        pub fn new(
-            window: &Window,
-            commands: UnboundedSender<MediaCommand>,
-        ) -> windows::core::Result<Self> {
-            let hwnd = main_hwnd(window).ok_or_else(|| {
-                windows::core::Error::from_hresult(windows::Win32::Foundation::E_HANDLE)
-            })?;
-            let interop = windows::core::factory::<
-                SystemMediaTransportControls,
-                ISystemMediaTransportControlsInterop,
-            >()?;
-            let smtc: SystemMediaTransportControls = unsafe { interop.GetForWindow(hwnd)? };
-
-            let buttons = commands.clone();
-            let button_token = smtc.ButtonPressed(&TypedEventHandler::new(
-                move |_, args: Ref<SystemMediaTransportControlsButtonPressedEventArgs>| {
-                    let command = match args.ok()?.Button()? {
-                        SystemMediaTransportControlsButton::Play => Some(MediaCommand::Play),
-                        SystemMediaTransportControlsButton::Pause => Some(MediaCommand::Pause),
-                        SystemMediaTransportControlsButton::Next => Some(MediaCommand::Next),
-                        SystemMediaTransportControlsButton::Previous => {
-                            Some(MediaCommand::Previous)
-                        }
-                        SystemMediaTransportControlsButton::Stop => Some(MediaCommand::Stop),
-                        _ => None,
-                    };
-                    if let Some(command) = command {
-                        let _ = buttons.unbounded_send(command);
-                    }
-                    Ok(())
-                },
-            ))?;
-            let seek_token = smtc.PlaybackPositionChangeRequested(&TypedEventHandler::new(
-                move |_, args: Ref<PlaybackPositionChangeRequestedEventArgs>| {
-                    let to = args.ok()?.RequestedPlaybackPosition()?;
-                    let secs = (to.Duration as f64 / 10_000_000.0).max(0.0);
-                    let _ = commands.unbounded_send(MediaCommand::SeekTo(secs));
-                    Ok(())
-                },
-            ))?;
-            smtc.SetIsEnabled(false)?;
-            Ok(Self {
-                smtc,
-                button_token,
-                seek_token,
-                shown: None,
-                enabled: false,
-            })
-        }
-
-        /// Brings the panel up to date with what is playing, or takes it away.
-        pub fn show(&mut self, now: Option<&NowPlaying>) {
-            if let Err(err) = self.try_show(now) {
-                log::warn!("media controls update failed: {err}");
-                // Start over next time rather than trusting what Windows was told.
-                self.shown = None;
-            }
-        }
-
-        fn try_show(&mut self, now: Option<&NowPlaying>) -> windows::core::Result<()> {
-            let Some(now) = now else {
-                if self.enabled {
-                    self.enabled = false;
-                    self.shown = None;
-                    self.smtc.SetPlaybackStatus(MediaPlaybackStatus::Closed)?;
-                    let updater = self.smtc.DisplayUpdater()?;
-                    updater.ClearAll()?;
-                    updater.Update()?;
-                    self.smtc.SetIsEnabled(false)?;
-                }
-                return Ok(());
-            };
-            if !self.enabled {
-                self.smtc.SetIsEnabled(true)?;
-                self.smtc.SetIsPlayEnabled(true)?;
-                self.smtc.SetIsPauseEnabled(true)?;
-                self.smtc.SetIsPreviousEnabled(true)?;
-                self.smtc.SetIsStopEnabled(true)?;
-                self.enabled = true;
-            }
-            let last = self.shown.as_ref();
-            let new_item = last.is_none_or(|(last, _)| last.display != now.display);
-            if new_item {
-                self.show_display(&now.display)?;
-            }
-            if last.is_none_or(|(last, _)| last.can_next != now.can_next) {
-                self.smtc.SetIsNextEnabled(now.can_next)?;
-            }
-            let status_changed = last.is_none_or(|(last, _)| last.playing != now.playing);
-            if status_changed {
-                self.smtc.SetPlaybackStatus(if now.playing {
-                    MediaPlaybackStatus::Playing
-                } else {
-                    MediaPlaybackStatus::Paused
-                })?;
-            }
-            let resend_timeline = new_item
-                || status_changed
-                || last.is_none_or(|(last, sent_at)| {
-                    timeline_is_off(last, now, sent_at.elapsed().as_secs_f64())
-                });
-            if resend_timeline {
-                self.show_timeline(now)?;
-                self.shown = Some((now.clone(), Instant::now()));
-            } else if let Some((shown, _)) = self.shown.as_mut() {
-                // Keep the timeline Windows was last given: the drift check measures from it.
-                shown.can_next = now.can_next;
-            }
-            Ok(())
-        }
-
-        fn show_display(&self, display: &Display) -> windows::core::Result<()> {
-            let updater = self.smtc.DisplayUpdater()?;
-            updater.ClearAll()?;
-            match display.kind {
-                MediaKind::Video => {
-                    updater.SetType(MediaPlaybackType::Video)?;
-                    let video = updater.VideoProperties()?;
-                    video.SetTitle(&HSTRING::from(display.title.as_str()))?;
-                    video.SetSubtitle(&HSTRING::from(display.subtitle.as_str()))?;
-                }
-                MediaKind::Music => {
-                    updater.SetType(MediaPlaybackType::Music)?;
-                    let music = updater.MusicProperties()?;
-                    music.SetTitle(&HSTRING::from(display.title.as_str()))?;
-                    music.SetArtist(&HSTRING::from(display.subtitle.as_str()))?;
-                    music.SetAlbumTitle(&HSTRING::from(display.album.as_str()))?;
-                    music.SetAlbumArtist(&HSTRING::from(display.album_artist.as_str()))?;
-                }
-            }
-            if let Some(url) = display.artwork_url.as_deref() {
-                // Windows fetches the picture itself; a server it can't reach just leaves it out.
-                if let Ok(uri) = Uri::CreateUri(&HSTRING::from(url)) {
-                    let _ = RandomAccessStreamReference::CreateFromUri(&uri)
-                        .and_then(|picture| updater.SetThumbnail(&picture));
-                }
-            }
-            updater.Update()
-        }
-
-        fn show_timeline(&self, now: &NowPlaying) -> windows::core::Result<()> {
-            let span = |secs: f64| TimeSpan {
-                Duration: (secs.max(0.0) * 10_000_000.0) as i64,
-            };
-            let end = now.duration_secs.max(now.position_secs);
-            let timeline = SystemMediaTransportControlsTimelineProperties::new()?;
-            timeline.SetStartTime(span(0.0))?;
-            timeline.SetMinSeekTime(span(0.0))?;
-            timeline.SetEndTime(span(end))?;
-            timeline.SetMaxSeekTime(span(end))?;
-            timeline.SetPosition(span(now.position_secs))?;
-            self.smtc.UpdateTimelineProperties(&timeline)?;
-            if now.speed > 0.0 {
-                self.smtc.SetPlaybackRate(now.speed)?;
-            }
-            Ok(())
-        }
-    }
-
-    impl Drop for Controls {
-        fn drop(&mut self) {
-            let _ = self.smtc.RemoveButtonPressed(self.button_token);
-            let _ = self
-                .smtc
-                .RemovePlaybackPositionChangeRequested(self.seek_token);
-            let _ = self.smtc.SetIsEnabled(false);
-        }
-    }
-
-    fn main_hwnd(window: &Window) -> Option<HWND> {
-        let handle = HasWindowHandle::window_handle(window).ok()?;
-        let RawWindowHandle::Win32(win32) = handle.as_raw() else {
-            return None;
-        };
-        Some(HWND(win32.hwnd.get() as *mut core::ffi::c_void))
-    }
 }
 
 #[cfg(test)]
@@ -564,6 +502,7 @@ mod tests {
             position_secs,
             duration_secs: 1200.0,
             speed: 1.0,
+            volume: 40.0,
         }
     }
 

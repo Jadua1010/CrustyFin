@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Media controls on macOS and Linux**: what plays in the player, picture-in-picture or the music player now shows in the system's media controls, with its title, artwork and position, as it already did on Windows. On macOS, that is Now Playing in Control Center and on the lock screen; the media keys and AirPods control it. On Linux, CrustyFin speaks MPRIS, so GNOME's and KDE Plasma's media controls, the media keys, KDE Connect and `playerctl` work with it. There, the volume can be set from the media controls too, and clicking CrustyFin brings its window to the front. CrustyFin leaves the controls when nothing plays.
+
 ## [0.9.6] - 2026-12-21
 
 ### Added

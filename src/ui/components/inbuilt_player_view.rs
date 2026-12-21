@@ -1167,20 +1167,17 @@ impl InbuiltPlayerView {
     }
 
     /// The video playing here, for the system's media controls.
-    #[cfg(target_os = "windows")]
     pub fn media_session(&self) -> Option<&InbuiltPlaybackSession> {
         self.session.as_ref()
     }
 
     /// Whether there is an episode to go on to, for the media controls' Next button.
-    #[cfg(target_os = "windows")]
     pub fn has_next_episode(&self) -> bool {
         self.next_episode().is_some()
     }
 
     /// Carries out a button from the system's media controls: a keyboard's media keys, the
-    /// Windows media panel, or a phone remote.
-    #[cfg(target_os = "windows")]
+    /// system's media panel, headphones, or a phone remote.
     pub fn media_command(
         &mut self,
         command: crate::ui::media_controls::MediaCommand,
@@ -1194,11 +1191,17 @@ impl InbuiltPlayerView {
         match command {
             MediaCommand::Play => sess.player.set_paused(false),
             MediaCommand::Pause => sess.player.set_paused(true),
+            MediaCommand::PlayPause => crate::ui::media_controls::toggle_pause(&sess.player),
             MediaCommand::Previous => sess.player.seek_absolute(0.0),
             MediaCommand::SeekTo(secs) => sess.player.seek_absolute(secs),
+            MediaCommand::SetVolume(percent) => {
+                crate::ui::media_controls::set_video_volume(&sess.player, percent)
+            }
             MediaCommand::Next => self.play_next_episode(None, cx),
             // As the back button does: report the stop and go back to the library.
             MediaCommand::Stop => self.close_player(None, cx),
+            // The media controls bring the window up themselves.
+            MediaCommand::Raise => {}
         }
         cx.notify();
     }
@@ -4710,9 +4713,8 @@ impl InbuiltPipView {
         }
     }
 
-    /// A media key (Windows' media controls) worked the player: like a key, it doesn't bring up
-    /// the controls.
-    #[cfg(windows)]
+    /// A media key (the system's media controls) worked the player: like a key, it doesn't bring
+    /// up the controls.
     pub fn note_media_key(&mut self) {
         self.quiet_pause = true;
     }

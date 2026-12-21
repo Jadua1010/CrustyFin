@@ -159,9 +159,15 @@ The playback keys work without bringing up the player's controls; moving the poi
 
 In picture-in-picture, the playback keys (`Space`/`K`, `J`/`L`, the arrows, `M`, `V`, `0`–`9`, `,` `.` `<` `>`) work the same, scrolling over it changes the volume, and `F` or `Esc` returns to the full player.
 
-### Media Keys *(Windows)*
+### Media Keys and System Media Controls
 
-CrustyFin appears in Windows' media controls with what is playing in the player, picture-in-picture or the music player. The play/pause, next and previous keys on keyboards and headsets control it, as do the media panel in the volume flyout and on the lock screen, and remotes such as KDE Connect. Next plays the next episode or track; Previous goes back to the start (for music, to the track before when near the start already); Stop closes the player or picture-in-picture, or stops the music.
+CrustyFin shows what is playing in the player, picture-in-picture or the music player, with its title, artwork and position, in the system's media controls:
+
+- **Windows**: the media panel in the volume flyout and on the lock screen.
+- **macOS**: Now Playing in Control Center and on the lock screen, AirPods and other headphones.
+- **Linux**: GNOME's and KDE Plasma's media controls, through MPRIS. `playerctl` works too.
+
+The play/pause, next and previous keys on keyboards and headsets control it, as do remotes such as KDE Connect on a phone. Next plays the next episode or track; Previous goes back to the start (for music, to the track before when near the start already); Stop closes the player or picture-in-picture, or stops the music. Dragging the position seeks. On Linux, the volume can be set from the media controls too, and clicking CrustyFin there brings its window to the front.
 
 ## Development Setup
 
