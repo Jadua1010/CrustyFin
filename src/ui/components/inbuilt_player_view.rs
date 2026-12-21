@@ -5999,16 +5999,40 @@ fn next_speed(current: f64, faster: bool) -> f64 {
     })
 }
 
+/// How far the pointer has to go before it counts as moved: a mouse left alone can still report
+/// a pixel or two of jitter.
+const POINTER_STILL_RADIUS_PX: f32 = 4.0;
+
 /// Whether a pointer move came from the user. A window that changes size or place (going
-/// fullscreen, say) reports a move with the pointer still where it was, and so can Windows when
-/// something else changes under it: those don't bring back the controls. `last` is updated.
+/// fullscreen, say) reports a move with the pointer still where it was, and Windows can send one
+/// when other windows on screen change: those don't bring back the controls, and nor does
+/// jitter within `POINTER_STILL_RADIUS_PX` of where the pointer last counted. `last` keeps that
+/// spot, so a slow drift still adds up to a move.
 fn pointer_really_moved(
     last: &mut Option<(gpui::Bounds<Pixels>, gpui::Point<Pixels>)>,
     window: gpui::Bounds<Pixels>,
     position: gpui::Point<Pixels>,
 ) -> bool {
-    last.replace((window, position))
-        .is_none_or(|(was_window, was_position)| was_window == window && was_position != position)
+    match *last {
+        Some((was_window, was_position)) if was_window == window => {
+            let d = position - was_position;
+            if f32::from(d.x).hypot(f32::from(d.y)) < POINTER_STILL_RADIUS_PX {
+                return false;
+            }
+            *last = Some((window, position));
+            true
+        }
+        // The window changed under the pointer: start again from here.
+        Some(_) => {
+            *last = Some((window, position));
+            false
+        }
+        // Nothing to compare with yet: count it.
+        None => {
+            *last = Some((window, position));
+            true
+        }
+    }
 }
 
 /// How far a scroll over the picture turns the volume (in percent), up for a scroll up. Only
@@ -6981,10 +7005,17 @@ mod tests {
         let mut last = Some((window, point(px(300.0), px(200.0))));
         // Windows repeating a move with the pointer where it was.
         assert!(!pointer_really_moved(&mut last, window, point(px(300.0), px(200.0))));
+        // A resting mouse's jitter, a pixel or two either way, again and again.
+        for (x, y) in [(301.0, 200.0), (299.0, 201.0), (302.0, 198.0), (300.0, 200.0)] {
+            assert!(!pointer_really_moved(&mut last, window, point(px(x), px(y))));
+        }
         // Going fullscreen under a still pointer moves it within the window.
         assert!(!pointer_really_moved(&mut last, fullscreen, point(px(340.0), px(320.0))));
         // The user moving it.
         assert!(pointer_really_moved(&mut last, fullscreen, point(px(345.0), px(320.0))));
+        // A slow drift, two pixels at a time, counts once it adds up.
+        assert!(!pointer_really_moved(&mut last, fullscreen, point(px(347.0), px(320.0))));
+        assert!(pointer_really_moved(&mut last, fullscreen, point(px(349.0), px(320.0))));
         // Nothing to compare with yet: count it.
         let mut last = None;
         assert!(pointer_really_moved(&mut last, window, point(px(1.0), px(1.0))));
