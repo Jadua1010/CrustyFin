@@ -1168,6 +1168,7 @@ impl ProfileSwitcherModal {
                 let _ = st.cache.set_active_session(None);
                 st.active_session = None;
                 st.federation_settings = Default::default();
+                st.apply_copy_choice();
                 st.session_auth_failed = false;
                 st.server_ping_ms = None;
                 st.server_version = None;

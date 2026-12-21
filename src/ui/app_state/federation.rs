@@ -1077,7 +1077,12 @@ impl CrustyFinState {
         let primary_id = order.first().cloned().unwrap_or_default();
         if order.len() == 1 && snaps.len() == 1 {
             let s = snaps[0].clone();
-            self.library_views = s.views;
+            let fed = &self.federation_settings;
+            self.library_views = if fed.enabled && fed.combine_libraries_by_type {
+                federation::merge_views(vec![(s.tag.clone(), s.views)], &primary_id, true)
+            } else {
+                s.views
+            };
             let mut cw = federation::merge_resume(vec![s.continue_watching]);
             cw.truncate(RESUME_LIMIT);
             self.continue_watching = cw;
@@ -1103,6 +1108,7 @@ impl CrustyFinState {
                     .map(|s| (s.tag.clone(), s.views.clone()))
                     .collect(),
                 &primary_id,
+                self.federation_settings.combine_libraries_by_type,
             );
             let mut cw = federation::merge_resume(lists(|s| &s.continue_watching));
             cw.truncate(RESUME_LIMIT);
@@ -1234,6 +1240,14 @@ impl CrustyFinState {
             .primary_key()
             .map(|(s, u)| self.cache.get_federation_settings(&s, &u))
             .unwrap_or_default();
+        self.apply_copy_choice();
+    }
+
+    /// "Best quality only" counts while the Unified Library is on.
+    pub(crate) fn apply_copy_choice(&self) {
+        federation::set_best_copy_only(
+            self.federation_settings.enabled && self.federation_settings.best_copy_only,
+        );
     }
 
     pub fn linked_user(&self, server: &JellyfinServer) -> Option<&str> {
@@ -1262,6 +1276,7 @@ impl CrustyFinState {
             return false;
         }
         self.federation_settings = settings;
+        self.apply_copy_choice();
         if reload {
             self.reload_for_federation_change(cx);
         }
@@ -1399,6 +1414,26 @@ impl CrustyFinState {
             false,
             cx,
         )
+    }
+
+    /// How the Unified Library combines: library tabs by kind or by name, and a title's copies
+    /// as every version or the best only. The library reloads to show it.
+    pub fn set_federation_combining(
+        &mut self,
+        by_type: bool,
+        best_only: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let settings = FederationSettings {
+            combine_libraries_by_type: by_type,
+            best_copy_only: best_only,
+            ..self.federation_settings.clone()
+        };
+        if settings == self.federation_settings {
+            return true;
+        }
+        let reload = self.federation_settings.enabled;
+        self.commit_links(settings, reload, cx)
     }
 
     fn reload_for_federation_change(&mut self, cx: &mut Context<Self>) {

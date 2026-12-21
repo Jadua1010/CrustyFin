@@ -6,9 +6,11 @@
 //! become one card whose versions list every server's files.
 //!
 //! These functions are pure: they take what each server returned and build the combined
-//! lists, so they are tested without a server.
+//! lists, so they are tested without a server. The one setting they read is "Best quality
+//! only", kept here because titles are combined in many places, some off the UI thread.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::models::{
     FederatedItemRef, FederatedViewSource, LibraryView, LiveTvChannel, MediaItem, MediaSourceItem,
@@ -296,6 +298,17 @@ pub enum MergeBase {
     FurthestProgress,
 }
 
+static BEST_COPY_ONLY: AtomicBool = AtomicBool::new(false);
+
+/// Turn "Best quality only" on or off for every title combined from now on.
+pub fn set_best_copy_only(on: bool) {
+    BEST_COPY_ONLY.store(on, Ordering::Relaxed);
+}
+
+fn best_copy_only() -> bool {
+    BEST_COPY_ONLY.load(Ordering::Relaxed)
+}
+
 /// Group items so distinct media items with the same title/metadata land in one group —
 /// across servers as well as separate items on the same server (for example across libraries
 /// or unmerged cuts). Exact duplicate `(server_id, item_id)` entries are skipped.
@@ -350,10 +363,19 @@ fn group_copies(per_server: Vec<Vec<MediaItem>>, season_scope: bool) -> Vec<Vec<
     groups
 }
 
-/// One card for a group of copies of the same title.
-pub fn merge_group(mut group: Vec<MediaItem>, base: MergeBase) -> MediaItem {
+/// One card for a group of copies of the same title. With "Best quality only" on, the card
+/// offers only the best of its versions.
+pub fn merge_group(group: Vec<MediaItem>, base: MergeBase) -> MediaItem {
+    merge_group_with(group, base, best_copy_only())
+}
+
+fn merge_group_with(mut group: Vec<MediaItem>, base: MergeBase, best_only: bool) -> MediaItem {
     if group.len() == 1 {
-        return group.pop().expect("one item");
+        let mut item = group.pop().expect("one item");
+        if best_only && let Some(list) = item.media_sources.as_mut() {
+            keep_best(list, None);
+        }
+        return item;
     }
     let base_idx = match base {
         MergeBase::First => 0,
@@ -412,6 +434,13 @@ pub fn merge_group(mut group: Vec<MediaItem>, base: MergeBase) -> MediaItem {
             s.origin_server_id != merged.origin_server_id
                 || s.origin_item_id.as_ref() != Some(&merged.id)
         });
+    }
+    if best_only {
+        // Continue Watching resumes the copy it was watched on, whatever its quality.
+        let resumed = (base == MergeBase::FurthestProgress
+            && merged.playback_position_seconds.is_some_and(|p| p > 0))
+        .then_some((&merged.origin_server_id, merged.id.as_str()));
+        keep_best(&mut sources, resumed);
     }
     if let Some(best) = group
         .iter()
@@ -518,6 +547,43 @@ fn source_rank(src: &MediaSourceItem) -> i32 {
     } else {
         -1
     }
+}
+
+/// A version's bitrate, from the file or else its picture.
+fn source_bitrate(src: &MediaSourceItem) -> Option<i64> {
+    src.bitrate
+        .or_else(|| {
+            src.media_streams
+                .iter()
+                .find(|t| t.stream_type.eq_ignore_ascii_case("Video"))
+                .and_then(|v| v.bit_rate)
+        })
+        .filter(|b| *b > 0)
+}
+
+/// Drop the versions worse than the best: a smaller picture, or the same picture at a lower
+/// bitrate when every version of that picture size reports one. `keep`, a copy's server and
+/// item id, stays whatever its quality.
+fn keep_best(sources: &mut Vec<MediaSourceItem>, keep: Option<(&Option<String>, &str)>) {
+    let Some(top) = sources.iter().map(source_rank).max() else {
+        return;
+    };
+    let rates: Vec<Option<i64>> = sources
+        .iter()
+        .filter(|s| source_rank(s) == top)
+        .map(source_bitrate)
+        .collect();
+    let top_rate = rates
+        .iter()
+        .all(Option::is_some)
+        .then(|| rates.iter().flatten().max().copied())
+        .flatten();
+    sources.retain(|s| {
+        let kept = keep.is_some_and(|(server, id)| {
+            &s.origin_server_id == server && s.origin_item_id.as_deref() == Some(id)
+        });
+        kept || (source_rank(s) == top && top_rate.is_none_or(|r| source_bitrate(s) == Some(r)))
+    });
 }
 
 /// Compare Jellyfin dates (RFC 3339), parsing them where possible.
@@ -706,13 +772,18 @@ pub fn choose_series_episode(copies: Vec<(bool, Vec<MediaItem>)>) -> Option<Medi
 }
 
 /// Libraries from every server. Same-named libraries of the same kind become one tab listing
-/// each server's library. The signed-in server's libraries keep their ids, so tab order and
-/// hidden tabs saved for it still apply; another server's library gets `"{server}::{id}"`.
+/// each server's library; with `by_type`, every movie library becomes one tab, and every show
+/// library another, whatever their names, on any server. The signed-in server's libraries keep
+/// their ids, so tab order and hidden tabs saved for it still apply; another server's library
+/// gets `"{server}::{id}"`.
 pub fn merge_views(
     per_server: Vec<(OriginTag, Vec<LibraryView>)>,
     primary_server_id: &str,
+    by_type: bool,
 ) -> Vec<LibraryView> {
     let mut out: Vec<LibraryView> = Vec::new();
+    // Whether a tab gathers libraries of different names, so is named by its kind.
+    let mut mixed_names: Vec<bool> = Vec::new();
     for (tag, views) in per_server {
         let is_primary = tag.server_id == primary_server_id;
         for mut view in views {
@@ -722,15 +793,20 @@ pub fn merge_views(
                 view_id: view.id.clone(),
                 collection_type: view.collection_type.clone(),
             };
-            let key = view_key(&view);
-            if let Some(existing) = out.iter_mut().find(|v| {
-                view_key(v) == key
-                    && !v
-                        .federated_sources
-                        .iter()
-                        .any(|s| s.server_id == tag.server_id)
+            let by_kind = by_type && kind_tab_name(&view).is_some();
+            let key = view_key(&view, by_type);
+            if let Some(i) = out.iter().position(|v| {
+                view_key(v, by_type) == key
+                    && (by_kind
+                        || !v
+                            .federated_sources
+                            .iter()
+                            .any(|s| s.server_id == tag.server_id))
             }) {
-                existing.federated_sources.push(source);
+                if normalize_title(&out[i].name) != normalize_title(&view.name) {
+                    mixed_names[i] = true;
+                }
+                out[i].federated_sources.push(source);
                 continue;
             }
             if !is_primary {
@@ -740,6 +816,12 @@ pub fn merge_views(
             view.origin_server_name = Some(tag.server_name.clone());
             view.federated_sources = vec![source];
             out.push(view);
+            mixed_names.push(false);
+        }
+    }
+    for (view, mixed) in out.iter_mut().zip(mixed_names) {
+        if let Some(name) = kind_tab_name(view).filter(|_| mixed) {
+            view.name = name.to_string();
         }
     }
     // Two different libraries with the same name ("Movies" of films and "Movies" of home
@@ -757,14 +839,27 @@ pub fn merge_views(
     out
 }
 
-fn view_key(v: &LibraryView) -> (String, String) {
-    (
-        v.collection_type
-            .as_deref()
-            .unwrap_or("")
-            .to_ascii_lowercase(),
-        normalize_title(&v.name),
-    )
+fn view_key(v: &LibraryView, by_type: bool) -> (String, String) {
+    let kind = v
+        .collection_type
+        .as_deref()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let name = if by_type && kind_tab_name(v).is_some() {
+        String::new()
+    } else {
+        normalize_title(&v.name)
+    };
+    (kind, name)
+}
+
+/// The tab name for a kind of library that can be combined by kind: movies and shows.
+fn kind_tab_name(v: &LibraryView) -> Option<&'static str> {
+    match v.collection_type.as_deref()?.to_ascii_lowercase().as_str() {
+        "movies" => Some("Movies"),
+        "tvshows" => Some("Shows"),
+        _ => None,
+    }
 }
 
 /// Artists from every server, one per name.
@@ -1582,6 +1677,7 @@ mod tests {
                 ),
             ],
             "nas",
+            false,
         );
         assert_eq!(merged.len(), 3);
         assert_eq!(merged[0].id, "m1");
@@ -1599,10 +1695,167 @@ mod tests {
                 (tag("cloud"), vec![view("h2", "Movies", "homevideos")]),
             ],
             "nas",
+            false,
         );
         assert_eq!(clash.len(), 2);
         assert_eq!(clash[0].name, "Movies");
         assert_eq!(clash[1].name, "Movies · cloud name");
+    }
+
+    #[test]
+    fn libraries_combined_by_kind_make_one_movies_tab_and_one_shows_tab() {
+        let view = |id: &str, name: &str, ct: &str| LibraryView {
+            id: id.into(),
+            name: name.into(),
+            collection_type: Some(ct.into()),
+            origin_server_id: None,
+            origin_server_name: None,
+            federated_sources: Vec::new(),
+        };
+        let per_server = || {
+            vec![
+                (
+                    tag("nas"),
+                    vec![
+                        view("m1", "Films", "movies"),
+                        view("k1", "Kids Movies", "movies"),
+                        view("t1", "TV", "tvshows"),
+                        view("mu1", "Music", "music"),
+                    ],
+                ),
+                (
+                    tag("cloud"),
+                    vec![
+                        view("m2", "4K Movies", "movies"),
+                        view("a2", "Anime", "tvshows"),
+                        view("mu2", "Albums", "music"),
+                    ],
+                ),
+            ]
+        };
+        let tabs = merge_views(per_server(), "nas", true);
+        let names: Vec<&str> = tabs.iter().map(|v| v.name.as_str()).collect();
+        assert_eq!(names, ["Movies", "Shows", "Music", "Albums"]);
+        // The signed-in server's first library keeps its id; every library is a source of
+        // the tab, two of them on the same server.
+        assert_eq!(tabs[0].id, "m1");
+        let movie_views: Vec<&str> = tabs[0]
+            .federated_sources
+            .iter()
+            .map(|s| s.view_id.as_str())
+            .collect();
+        assert_eq!(movie_views, ["m1", "k1", "m2"]);
+        assert_eq!(tabs[1].id, "t1");
+        assert_eq!(tabs[1].federated_sources.len(), 2);
+        // Music still goes by name.
+        assert_eq!(tabs[3].id, "cloud::mu2");
+
+        // One library of a kind keeps its own name.
+        let single = merge_views(
+            vec![(tag("nas"), vec![view("m1", "Films", "movies")])],
+            "nas",
+            true,
+        );
+        assert_eq!(single[0].name, "Films");
+        // Same-named libraries are one tab either way, and keep their name.
+        let same = merge_views(
+            vec![
+                (tag("nas"), vec![view("m1", "Films", "movies")]),
+                (tag("cloud"), vec![view("m2", "films", "movies")]),
+            ],
+            "nas",
+            true,
+        );
+        assert_eq!(same.len(), 1);
+        assert_eq!(same[0].name, "Films");
+        // By name, the first call's libraries stay apart.
+        assert_eq!(merge_views(per_server(), "nas", false).len(), 7);
+    }
+
+    fn with_bitrate(mut m: MediaItem, bitrate: i64) -> MediaItem {
+        for src in m.media_sources.iter_mut().flatten() {
+            src.bitrate = Some(bitrate);
+        }
+        m
+    }
+
+    fn version_servers(card: &MediaItem) -> Vec<String> {
+        card.media_sources
+            .iter()
+            .flatten()
+            .map(|s| s.origin_server_id.clone().unwrap_or_default())
+            .collect()
+    }
+
+    #[test]
+    fn best_quality_only_keeps_the_sharpest_copy_but_every_server_link() {
+        let ids = serde_json::json!({"Tmdb": "603"});
+        let hd = movie("nas", "a", "The Matrix", 1999, ids.clone(), 1080);
+        let uhd = movie("cloud", "b", "The Matrix", 1999, ids.clone(), 2160);
+        let sd = movie("box", "c", "The Matrix", 1999, ids.clone(), 480);
+        let group = || vec![hd.clone(), uhd.clone(), sd.clone()];
+
+        let every = merge_group_with(group(), MergeBase::First, false);
+        assert_eq!(version_servers(&every), ["cloud", "nas", "box"]);
+        let best = merge_group_with(group(), MergeBase::First, true);
+        assert_eq!(version_servers(&best), ["cloud"]);
+        // The card is still the first server's, and still knows every copy, so watched and
+        // favorite changes reach them all.
+        assert_eq!(best.id, "a");
+        assert_eq!(best.merged_origins.len(), 3);
+        assert_eq!(best.resolution, every.resolution);
+    }
+
+    #[test]
+    fn best_quality_only_breaks_a_tie_on_bitrate_only_when_every_copy_reports_one() {
+        let ids = serde_json::json!({"Tmdb": "603"});
+        let low = with_bitrate(movie("nas", "a", "The Matrix", 1999, ids.clone(), 2160), 20_000_000);
+        let high =
+            with_bitrate(movie("cloud", "b", "The Matrix", 1999, ids.clone(), 2160), 60_000_000);
+        let best = merge_group_with(vec![low.clone(), high.clone()], MergeBase::First, true);
+        assert_eq!(version_servers(&best), ["cloud"]);
+
+        // Same file on two servers: both stay, so either server can play it.
+        let twin = with_bitrate(movie("box", "c", "The Matrix", 1999, ids.clone(), 2160), 60_000_000);
+        let both = merge_group_with(vec![high.clone(), twin], MergeBase::First, true);
+        assert_eq!(version_servers(&both), ["cloud", "box"]);
+
+        // A copy without a bitrate can't be told worse, so both stay.
+        let unknown = movie("box", "c", "The Matrix", 1999, ids, 2160);
+        let unsure = merge_group_with(vec![low, unknown], MergeBase::First, true);
+        assert_eq!(version_servers(&unsure).len(), 2);
+    }
+
+    #[test]
+    fn best_quality_only_still_resumes_the_copy_continue_watching_was_watched_on() {
+        let ids = serde_json::json!({"Tmdb": "603"});
+        let mut hd = movie("nas", "a", "The Matrix", 1999, ids.clone(), 1080);
+        hd.playback_position_seconds = Some(600);
+        let uhd = movie("cloud", "b", "The Matrix", 1999, ids.clone(), 2160);
+        let sd = movie("box", "c", "The Matrix", 1999, ids, 480);
+        let card = merge_group_with(vec![sd, uhd, hd], MergeBase::FurthestProgress, true);
+        assert_eq!(card.id, "a");
+        assert_eq!(version_servers(&card), ["nas", "cloud"]);
+    }
+
+    #[test]
+    fn best_quality_only_trims_one_items_own_versions_too() {
+        let mut m = normalize_jellyfin_item(
+            &serde_json::json!({
+                "Id": "x", "Name": "Heat", "Type": "Movie",
+                "MediaSources": [
+                    {"Id": "x-hd", "Name": "1080p", "MediaStreams": [{"Index": 0, "Type": "Video", "Codec": "h264", "Height": 1080, "Width": 1920}]},
+                    {"Id": "x-uhd", "Name": "2160p", "MediaStreams": [{"Index": 0, "Type": "Video", "Codec": "hevc", "Height": 2160, "Width": 3840}]}
+                ]
+            }),
+            "http://nas.local:8096",
+        );
+        tag_item(&mut m, &tag("nas"));
+        let every = merge_group_with(vec![m.clone()], MergeBase::First, false);
+        assert_eq!(every.media_sources.as_ref().map(Vec::len), Some(2));
+        let best = merge_group_with(vec![m], MergeBase::First, true);
+        let ids: Vec<&str> = best.media_sources.iter().flatten().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, ["x-uhd"]);
     }
 
     #[test]

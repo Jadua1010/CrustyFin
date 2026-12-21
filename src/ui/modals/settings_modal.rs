@@ -2767,6 +2767,8 @@ impl Render for SettingsModal {
         let home_prefs = st.home_prefs.normalized();
         let fed_sync_watched = st.federation_settings.sync_watched;
         let fed_sync_favorites = st.federation_settings.sync_favorites;
+        let fed_by_type = st.federation_settings.combine_libraries_by_type;
+        let fed_best_only = st.federation_settings.best_copy_only;
         let vp = window.viewport_size();
         let metrics = DisplayMetrics::compute_for(vp.width.into(), vp.height.into(), &home_prefs);
         let ui_scale = metrics.scale;
@@ -3233,7 +3235,29 @@ impl Render for SettingsModal {
                                                 .child("UNIFIED LIBRARY · FAVORITES"))
                                             .child(div().grid().grid_cols(2).gap(px(10.))
                                                 .child(sync_card(SyncChoice::Favorites, true, "Sync Across Servers", "Change favorites on every linked server that has this title", fed_sync_favorites, cx))
-                                                .child(sync_card(SyncChoice::Favorites, false, "Each Server Separately", "Change favorites on the selected version’s server", fed_sync_favorites, cx))),
+                                                .child(sync_card(SyncChoice::Favorites, false, "Each Server Separately", "Change favorites on the selected version’s server", fed_sync_favorites, cx)))
+                                            .child(div()
+                                                .text_size(px(crate::ui::theme::ft(12.)))
+                                                .font_weight(gpui::FontWeight::BOLD)
+                                                .text_color(colors::text_muted())
+                                                .child("UNIFIED LIBRARY · LIBRARY TABS"))
+                                            .child(div().grid().grid_cols(2).gap(px(10.))
+                                                .child(combine_card(CombineChoice::LibrariesByType, false, "Same Name Together", "Libraries of one kind and name share a tab", fed_by_type, cx))
+                                                .child(combine_card(CombineChoice::LibrariesByType, true, "Same Kind Together", "Every movie library in one Movies tab, every show library in one Shows tab", fed_by_type, cx)))
+                                            .child(div()
+                                                .text_size(px(crate::ui::theme::ft(12.)))
+                                                .font_weight(gpui::FontWeight::BOLD)
+                                                .text_color(colors::text_muted())
+                                                .child("UNIFIED LIBRARY · COPIES OF A TITLE"))
+                                            .child(div().grid().grid_cols(2).gap(px(10.))
+                                                .child(combine_card(CombineChoice::BestCopyOnly, false, "Every Version", "Pick 4K, 1080p or another server's copy when you play", fed_best_only, cx))
+                                                .child(combine_card(CombineChoice::BestCopyOnly, true, "Best Quality Only", "Only the sharpest copy is offered, then the highest bitrate", fed_best_only, cx)))
+                                            .child(
+                                                div()
+                                                    .text_size(px(crate::ui::theme::ft(11.)))
+                                                    .text_color(colors::text_muted())
+                                                    .child("A title on several servers or in several libraries is always one card. Copies of the same quality all stay, so another server can play it when one is offline."),
+                                            ),
                                         ),
                                 SettingsTab::HomeLayout => {
                                     let sec_count = home_prefs.sections.len();
@@ -5549,6 +5573,41 @@ fn sync_card(
                 SyncChoice::Favorites => {
                     s.set_federation_sync(s.federation_settings.sync_watched, sync, cx)
                 }
+            });
+            if saved {
+                this.flash_saved(cx);
+            }
+        }),
+    )
+}
+
+#[derive(Clone, Copy, Debug)]
+enum CombineChoice {
+    LibrariesByType,
+    BestCopyOnly,
+}
+
+fn combine_card(
+    choice: CombineChoice,
+    value: bool,
+    title: &'static str,
+    desc: &'static str,
+    current: bool,
+    cx: &mut Context<SettingsModal>,
+) -> impl IntoElement {
+    choice_card(
+        format!("st-fed-combine-{choice:?}-{}", if value { "on" } else { "off" }),
+        title,
+        desc,
+        current == value,
+        cx.listener(move |this, _, _, cx| {
+            let saved = this.app_state.update(cx, |s, cx| {
+                let fed = &s.federation_settings;
+                let (by_type, best_only) = match choice {
+                    CombineChoice::LibrariesByType => (value, fed.best_copy_only),
+                    CombineChoice::BestCopyOnly => (fed.combine_libraries_by_type, value),
+                };
+                s.set_federation_combining(by_type, best_only, cx)
             });
             if saved {
                 this.flash_saved(cx);

@@ -717,6 +717,14 @@ pub struct FederationSettings {
     /// Keep the previous default for people who want one favorites list.
     #[serde(default = "default_true")]
     pub sync_favorites: bool,
+    /// Every movie library is one tab, and every show library one tab, whatever their names
+    /// and servers. Otherwise only libraries of the same kind and name share a tab.
+    #[serde(default)]
+    pub combine_libraries_by_type: bool,
+    /// A title with copies of different quality offers only its best: the highest resolution,
+    /// then the highest bitrate. Otherwise every copy is a version to pick, best first.
+    #[serde(default)]
+    pub best_copy_only: bool,
 }
 
 impl Default for FederationSettings {
@@ -726,6 +734,8 @@ impl Default for FederationSettings {
             members: Vec::new(),
             sync_watched: true,
             sync_favorites: true,
+            combine_libraries_by_type: false,
+            best_copy_only: false,
         }
     }
 }
