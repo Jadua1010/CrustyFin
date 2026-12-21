@@ -322,7 +322,7 @@ pub fn render_top_nav(
                                     .font_family(theme::FONT_MONO)
                                     .text_size(px(metrics.t(10.)))
                                     .text_color(colors::text_muted())
-                                    .child("Ctrl+K"),
+                                    .child(if cfg!(target_os = "macos") { "⌘K" } else { "Ctrl+K" }),
                             )
                         })
                 })

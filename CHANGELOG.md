@@ -7,10 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **The Mac's own shortcuts**: `Cmd+[` and `Cmd+]` go back and forward, as in Finder and Safari, and `Ctrl+Cmd+F` toggles fullscreen (`F11` usually shows the desktop on a Mac). In text boxes, `Cmd+Left` and `Cmd+Right` go to the start and end, with `Shift` to select, as a Mac keyboard has no Home or End. The existing keys still work.
+
 ### Changed
 - **Player keys leave the controls hidden**: `F`, `Space`, `J`/`K`/`L` and the other playback keys, and media keys, now do their job without bringing up the player's controls, including while paused from the keyboard. Before, every key brought them up for a few seconds. Moving the pointer or clicking still brings them up. Going fullscreen no longer brings them up either, as the window reported a pointer move while it changed size. Seeks with `J`, `L`, the arrows or `0`–`9` now show a short message instead, such as "+10 s" or "1:00 / 2:30". This applies in picture-in-picture too.
 
 ### Fixed
+- **The search box shows ⌘K on macOS**, not Ctrl+K.
 - **The player's controls stay hidden while the mouse is still**: they no longer come back every few seconds during playback. Windows can tell a window the mouse moved when other windows on screen change, though it didn't, and the player took each of those as a real move. Now only a move of more than a few pixels brings the controls back, so a mouse's jitter doesn't either. ([#1](https://github.com/denindavis01/CrustyFin/issues/1))
 - **Subtitles turn on and off without rebuffering**: `V` and the subtitles menu's "Off" now hide the subtitles instead of switching the track off. Switching a track on makes the player read the stream again for it, which paused the video to buffer. A video that starts with subtitles off has a track ready but hidden, so the first time you turn them on is instant too. Choosing a different track still has to read the stream again.
 - **Stop in Windows' media controls**: the Stop button, such as KDE Connect's on a phone, now ends playback as the player's own close button does. The player or picture-in-picture closes, or the music stops. Before, it did nothing. ([#13](https://github.com/denindavis01/CrustyFin/issues/13))

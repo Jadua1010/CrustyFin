@@ -127,9 +127,9 @@ Customize appearance mode (**System**, **Light**, **Dark**), switch between six 
 | `Ctrl+K` / `Cmd+K` | Quick Search |
 | `Ctrl+,` / `Cmd+,` | Open Settings |
 | `F5` or `Ctrl+R` / `Cmd+R` | Refresh Active View |
-| `Alt+Left` / `Backspace` / Mouse Back | Navigate Back |
-| `Alt+Right` / Mouse Forward | Navigate Forward |
-| `F11` | Toggle Fullscreen |
+| `Alt+Left` / `Backspace` / Mouse Back, or `Cmd+[` / `Option+Left` *(macOS)* | Navigate Back |
+| `Alt+Right` / Mouse Forward, or `Cmd+]` / `Option+Right` *(macOS)* | Navigate Forward |
+| `F11`, or `Ctrl+Cmd+F` *(macOS)* | Toggle Fullscreen |
 | `Esc` | Close Dialog (Settings, Search, …) / Menu / Details |
 | `Cmd+Q` | Quit CrustyFin *(macOS)* |
 

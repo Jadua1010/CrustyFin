@@ -118,6 +118,15 @@ pub fn register_key_bindings(cx: &mut App) {
         KeyBinding::new("tab", TabNext, Some(KEY_CONTEXT)),
         KeyBinding::new("shift-tab", TabPrev, Some(KEY_CONTEXT)),
     ]);
+    if cfg!(target_os = "macos") {
+        // A Mac keyboard has no Home or End: Cmd with an arrow goes to the start or end.
+        cx.bind_keys([
+            KeyBinding::new("cmd-left", Home, Some(KEY_CONTEXT)),
+            KeyBinding::new("cmd-right", End, Some(KEY_CONTEXT)),
+            KeyBinding::new("cmd-shift-left", SelectHome, Some(KEY_CONTEXT)),
+            KeyBinding::new("cmd-shift-right", SelectEnd, Some(KEY_CONTEXT)),
+        ]);
+    }
 }
 
 #[derive(Debug, Clone)]

@@ -99,6 +99,15 @@ fn main() {
                 gpui::KeyBinding::new("alt-left", GoBack, None),
                 gpui::KeyBinding::new("alt-right", GoForward, None),
             ]);
+            if cfg!(target_os = "macos") {
+                // The Mac's own keys for these, as in Finder and Safari. F11 usually shows the
+                // desktop on a Mac.
+                cx.bind_keys([
+                    gpui::KeyBinding::new("cmd-[", GoBack, None),
+                    gpui::KeyBinding::new("cmd-]", GoForward, None),
+                    gpui::KeyBinding::new("ctrl-cmd-f", ToggleFullscreen, None),
+                ]);
+            }
 
             let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
             let options = WindowOptions {
