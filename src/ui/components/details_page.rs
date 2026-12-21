@@ -2,6 +2,7 @@ use gpui::{
     Animation, AnimationExt, CursorStyle, Entity, IntoElement, MouseButton, ObjectFit,
     SharedString, SharedUri, div, img, linear_color_stop, linear_gradient, prelude::*, px,
 };
+use crate::i18n::{tr, trf};
 use crate::ui::widgets::ellipsis_text::ellipsis;
 use std::time::Duration;
 
@@ -575,7 +576,7 @@ pub fn render_details_page(
                                             1.15,
                                         ))
                                         .child(icon(IconName::PlayFilled, metrics.s(17.5), colors::on_accent()))
-                                        .child(if pos_secs > 15 { "Resume" } else { "Play" }),
+                                        .child(if pos_secs > 15 { tr("Resume") } else { tr("Play") }),
                                 )
                                 // Mark Watched circle
                                 .child(circle_action_btn(
@@ -735,7 +736,7 @@ pub fn render_details_page(
                                                         .child(more_menu_row(
                                                             "more-edit",
                                                             IconName::Image,
-                                                            "Edit images",
+                                                            tr("Edit images"),
                                                             move |cx| {
                                                                 st_more_edit.update(cx, |s, cx| {
                                                                     s.details_more_menu_open = false;
@@ -753,7 +754,7 @@ pub fn render_details_page(
                                                         .child(more_menu_row(
                                                             "more-edit-meta",
                                                             IconName::Edit3,
-                                                            "Edit metadata",
+                                                            tr("Edit metadata"),
                                                             move |cx| {
                                                                 st_more_em.update(cx, |s, cx| {
                                                                     s.details_more_menu_open = false;
@@ -772,7 +773,7 @@ pub fn render_details_page(
                                                         .child(more_menu_row(
                                                             "more-identify",
                                                             IconName::Search,
-                                                            "Identify",
+                                                            tr("Identify"),
                                                             move |cx| {
                                                                 st_more_id.update(cx, |s, cx| {
                                                                     s.details_more_menu_open = false;
@@ -792,7 +793,7 @@ pub fn render_details_page(
                                                             menu.child(more_menu_row(
                                                                 "more-info",
                                                                 IconName::Info,
-                                                                "Media Info",
+                                                                tr("Media Info"),
                                                                 move |cx| {
                                                                     st_more_info.update(cx, |s, cx| {
                                                                         s.details_more_menu_open =
@@ -811,7 +812,7 @@ pub fn render_details_page(
                                                         .child(more_menu_row(
                                                             "more-refresh",
                                                             IconName::RefreshCw,
-                                                            "Refresh metadata",
+                                                            tr("Refresh metadata"),
                                                             move |cx| {
                                                                 st_more_ref.update(cx, |s, cx| {
                                                                     s.details_more_menu_open = false;
@@ -926,7 +927,7 @@ pub fn render_details_page(
                                                 .font_weight(gpui::FontWeight::BOLD)
                                                 .text_color(colors::text_muted())
                                                 .child(icon(IconName::FileVideo, 14., colors::text_muted()))
-                                                .child("VIDEO VERSIONS"),
+                                                .child(tr("VIDEO VERSIONS")),
                                         )
                                         .children(sources.iter().zip(version_labels).enumerate().map(|(idx, (src, label))| {
                                             let active = active_source
@@ -954,7 +955,7 @@ pub fn render_details_page(
                                                 div()
                                                     .text_size(px(crate::ui::theme::ft(12.)))
                                                     .text_color(colors::text_subtle())
-                                                    .child("Default Direct Stream"),
+                                                    .child(tr("Default Direct Stream")),
                                             )
                                         }),
                                 )
@@ -973,7 +974,7 @@ pub fn render_details_page(
                                                 .font_weight(gpui::FontWeight::BOLD)
                                                 .text_color(colors::text_muted())
                                                 .child(icon(IconName::Volume2, 14., colors::text_muted()))
-                                                .child("PREFERRED AUDIO TRACK"),
+                                                .child(tr("PREFERRED AUDIO TRACK")),
                                         )
                                         .child(
                                             div()
@@ -988,9 +989,9 @@ pub fn render_details_page(
                                                     let active = active_audio_idx == Some(idx);
                                                     let st_aud = entity.clone();
                                                     let badge = if rt.is_original {
-                                                        Some(("Native", true))
+                                                        Some((tr("Native"), true))
                                                     } else if rt.is_dub {
-                                                        Some(("Dub", false))
+                                                        Some((tr("Dub"), false))
                                                     } else {
                                                         None
                                                     };
@@ -1019,7 +1020,7 @@ pub fn render_details_page(
                                                 div()
                                                     .text_size(px(crate::ui::theme::ft(12.)))
                                                     .text_color(colors::text_subtle())
-                                                    .child("No audio track list"),
+                                                    .child(tr("No audio track list")),
                                             )
                                         }),
                                 )
@@ -1039,7 +1040,7 @@ pub fn render_details_page(
                                             .font_weight(gpui::FontWeight::BOLD)
                                             .text_color(colors::text_muted())
                                             .child(icon(IconName::Subtitles, 14., colors::text_muted()))
-                                            .child("PREFERRED SUBTITLES"),
+                                            .child(tr("PREFERRED SUBTITLES")),
                                     )
                                     .child(
                                         div()
@@ -1054,7 +1055,7 @@ pub fn render_details_page(
                                                 let st_sub_off = entity.clone();
                                                 track_select_row(
                                                     "sub-off".into(),
-                                                    "Off / No Subtitles".to_string(),
+                                                    tr("Off / No Subtitles").to_string(),
                                                     None,
                                                     active,
                                                     move |cx| {
@@ -1071,7 +1072,7 @@ pub fn render_details_page(
                                                 let active = active_sub_idx == Some(idx);
                                                 let st_sub = entity.clone();
                                                 let badge = if st_tr.is_forced.unwrap_or(false) {
-                                                    Some(("Forced", false))
+                                                    Some((tr("Forced"), false))
                                                 } else {
                                                     None
                                                 };
@@ -1084,7 +1085,7 @@ pub fn render_details_page(
                                                             .language
                                                             .clone()
                                                             .filter(|s| !s.trim().is_empty())
-                                                            .unwrap_or_else(|| "Subtitles".into())
+                                                            .unwrap_or_else(|| tr("Subtitles").into())
                                                     });
                                             track_select_row(
                                                 SharedString::from(format!("sub-{}", idx)),
@@ -1158,9 +1159,9 @@ pub fn render_details_page(
                                                         .text_size(px(metrics.t(13.0)))
                                                         .font_weight(gpui::FontWeight::EXTRA_BOLD)
                                                         .text_color(colors::text_muted())
-                                                        .child(format!(
+                                                        .child(trf(
                                                             "SEASONS ({})",
-                                                            state.details_seasons.len()
+                                                            &[&state.details_seasons.len()],
                                                         )),
                                                 )
                                                 .when(!active_label.is_empty(), |b| {
@@ -1189,7 +1190,7 @@ pub fn render_details_page(
                                                 Some(c) if c > 0 => format!("{} ({c})", s.name),
                                                 _ => s.name.clone(),
                                             })
-                                            .unwrap_or_else(|| "Select Season".to_string());
+                                            .unwrap_or_else(|| tr("Select Season").to_string());
                                         let st_trig = entity.clone();
                                         let dropdown_open = state.details_season_dropdown_open;
                                         left.child(
@@ -1242,9 +1243,9 @@ pub fn render_details_page(
                                                             div()
                                                                 .text_size(px(metrics.t(10.5)))
                                                                 .text_color(colors::text_muted())
-                                                                .child(format!(
+                                                                .child(trf(
                                                                     "· {} seasons",
-                                                                    state.details_seasons.len()
+                                                                    &[&state.details_seasons.len()],
                                                                 )),
                                                         )
                                                         .child(crate::ui::icons::icon(
@@ -1610,11 +1611,9 @@ pub fn render_details_page(
                                                             colors::ink_alpha(0.85)
                                                         })
                                                         .child(if unwatched_total > 0 {
-                                                            format!(
-                                                                "Unwatched ({unwatched_total})"
-                                                            )
+                                                            trf("Unwatched ({})", &[&unwatched_total])
                                                         } else {
-                                                            "Unwatched".to_string()
+                                                            tr("Unwatched").to_string()
                                                         }),
                                                 ),
                                         )
@@ -1680,7 +1679,7 @@ pub fn render_details_page(
                                                     } else {
                                                         colors::ink_alpha(0.85)
                                                     })
-                                                    .child("Posters"),
+                                                    .child(tr("Posters")),
                                             ),
                                     )
                                 }),
@@ -1823,7 +1822,7 @@ pub fn render_details_page(
                                                                         .text_size(px(crate::ui::theme::ft(10.)))
                                                                         .font_weight(gpui::FontWeight::EXTRA_BOLD)
                                                                         .text_color(colors::on_accent())
-                                                                        .child("Selected"),
+                                                                        .child(tr("Selected")),
                                                                 )
                                                             })
                                                             .child(
@@ -2034,7 +2033,7 @@ pub fn render_details_page(
                                             .text_size(px(sec_title_px))
                                             .font_weight(gpui::FontWeight::BOLD)
                                             .text_color(colors::text_primary())
-                                            .child("Episodes"),
+                                            .child(tr("Episodes")),
                                     )
                                     .when_some(active_season_name, |row, sname| {
                                         row.child(
@@ -2043,9 +2042,9 @@ pub fn render_details_page(
                                                 .font_weight(gpui::FontWeight::MEDIUM)
                                                 .text_color(colors::text_muted())
                                                 .child(if filtered_episodes.len() != total_episodes {
-                                                    format!(
-                                                        "{sname} · {} of {total_episodes}",
-                                                        filtered_episodes.len()
+                                                    trf(
+                                                        "{} · {} of {}",
+                                                        &[&sname, &filtered_episodes.len(), &total_episodes],
                                                     )
                                                 } else if total_episodes > 0 {
                                                     format!("{sname} · {total_episodes}")
@@ -2058,10 +2057,10 @@ pub fn render_details_page(
                             .when_some(next_up_ep.cloned(), |row, ep| {
                                 let in_progress = ep.playback_position_seconds.unwrap_or(0) > 0;
                                 let label = match ep.episode_number {
-                                    Some(n) if in_progress => format!("Continue E{:02}", n),
-                                    Some(n) => format!("Next Up: E{:02}", n),
-                                    None if in_progress => "Continue Episode".to_string(),
-                                    None => "Next Episode".to_string(),
+                                    Some(n) if in_progress => trf("Continue E{}", &[&format!("{n:02}")]),
+                                    Some(n) => trf("Next Up: E{}", &[&format!("{n:02}")]),
+                                    None if in_progress => tr("Continue Episode").to_string(),
+                                    None => tr("Next Episode").to_string(),
                                 };
                                 let st_next = entity.clone();
                                 row.child(
@@ -2121,7 +2120,7 @@ pub fn render_details_page(
                                         .font_weight(gpui::FontWeight::BOLD)
                                         .text_color(colors::text_subtle())
                                         .mr(px(metrics.s(2.0)))
-                                        .child("JUMP"),
+                                        .child(tr("JUMP")),
                                 )
                                 .child(
                                     div()
@@ -2169,7 +2168,7 @@ pub fn render_details_page(
                                                 } else {
                                                     colors::ink_alpha(0.8)
                                                 })
-                                                .child("All"),
+                                                .child(tr("All")),
                                         ),
                                 )
                                 .children(chunk_ranges.iter().enumerate().map(
@@ -2258,7 +2257,7 @@ pub fn render_details_page(
                                     div()
                                         .text_size(px(metrics.t(12.5)))
                                         .text_color(colors::text_muted())
-                                        .child("No episodes match your current search or unwatched filter."),
+                                        .child(tr("No episodes match your current search or unwatched filter.")),
                                 )
                                 .child(
                                     div()
@@ -2290,7 +2289,7 @@ pub fn render_details_page(
                                                 cx.notify();
                                             });
                                         })
-                                        .child("Reset filter"),
+                                        .child(tr("Reset filter")),
                                 ),
                         )
                     })
@@ -2313,7 +2312,7 @@ pub fn render_details_page(
                                     .clone()
                                     .filter(|u| !u.is_empty())
                                     .unwrap_or_else(|| ep.backdrop_url.clone());
-                                let ep_badge = format!("EP {}", ep.episode_number.unwrap_or(1));
+                                let ep_badge = trf("EP {}", &[&ep.episode_number.unwrap_or(1)]);
                                 let version_count = ep.media_sources.as_ref().map_or(0, Vec::len);
                                 let ep_versions = ep.clone();
                                 let st_ep_versions = entity.clone();
@@ -2599,7 +2598,7 @@ pub fn render_details_page(
                                                                             11.,
                                                                             lerp_hsla(colors::white(), colors::black(), t),
                                                                         ))
-                                                                        .child(format!("{version_count} VERSIONS")),
+                                                                        .child(trf("{} VERSIONS", &[&version_count])),
                                                                 )
                                                             })
                                                             .child(
@@ -2713,7 +2712,7 @@ pub fn render_details_page(
                                     .text_size(px(sec_title_px))
                                     .font_weight(gpui::FontWeight::BOLD)
                                     .text_color(colors::text_primary())
-                                    .child("Cast"),
+                                    .child(tr("Cast")),
                             )
                             .child(
                                 crate::ui::widgets::scroll_controls::horizontal_scroll_arrows(
@@ -2760,7 +2759,7 @@ pub fn render_details_page(
                                             .member_type
                                             .as_deref()
                                             .filter(|t| t.eq_ignore_ascii_case("GuestStar"))
-                                            .map(|_| "Guest star".to_string())
+                                            .map(|_| tr("Guest star").to_string())
                                     })
                                     .unwrap_or_default();
 
@@ -2863,9 +2862,9 @@ fn credit_lines(
 ) -> Option<gpui::AnyElement> {
     const MAX_NAMES: usize = 8;
     let rows: Vec<(&'static str, &'static str, &[crate::backend::models::CastMember])> = [
-        ("Directed by", "dir", credits.directors.as_slice()),
-        ("Written by", "wri", credits.writers.as_slice()),
-        ("Cinematography", "cin", credits.cinematographers.as_slice()),
+        (tr("Directed by"), "dir", credits.directors.as_slice()),
+        (tr("Written by"), "wri", credits.writers.as_slice()),
+        (tr("Cinematography"), "cin", credits.cinematographers.as_slice()),
     ]
     .into_iter()
     .filter(|(_, _, people)| !people.is_empty())

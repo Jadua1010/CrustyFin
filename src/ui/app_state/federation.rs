@@ -7,6 +7,7 @@
 //! token and health. Requests always go straight to the server that owns the item, so a token
 //! never leaves its own server.
 
+use crate::i18n::{tr, trf};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -90,7 +91,7 @@ impl PoolView {
             })
             .collect();
         if targets.is_empty() {
-            anyhow::bail!("The server this title is on isn't connected");
+            anyhow::bail!(tr("The server this title is on isn't connected"));
         }
         // A series card already identifies the show. Load its seasons while
         // Jellyfin returns the details and episode preview for that same copy.
@@ -125,7 +126,7 @@ impl PoolView {
             }
         }
         if copies.is_empty() {
-            return Err(first_err.unwrap_or_else(|| anyhow::anyhow!("No server answered")));
+            return Err(first_err.unwrap_or_else(|| anyhow::anyhow!(tr("No server answered"))));
         }
         let details = federation::merge_group(copies, MergeBase::First);
 
@@ -214,7 +215,7 @@ impl PoolView {
     ) -> anyhow::Result<(Option<MediaItem>, Vec<MediaItem>)> {
         let name = person.title.trim();
         if self.members.is_empty() {
-            anyhow::bail!("No server is connected");
+            anyhow::bail!(tr("No server is connected"));
         }
         // An empty PersonIds filter matches every title, so a person without an id goes by name.
         let id = person.id.trim();
@@ -551,7 +552,7 @@ pub(super) async fn load_member_snapshot(
         youtube: vec![],
     };
     let Some(expected) = session.server_id.as_deref().filter(|s| !s.is_empty()) else {
-        return fail("Sign in again to verify this server".into(), true);
+        return fail(tr("Sign in again to verify this server").into(), true);
     };
     let ep = match jf
         .resolve_verified_endpoint(local_url.as_deref(), remote_url.as_deref(), Some(expected))
@@ -565,7 +566,7 @@ pub(super) async fn load_member_snapshot(
     let uid = session.user_id;
     let is_admin = match jf.validate_session(&url, &tok).await {
         Ok(Some(user)) if !uid.is_empty() && user.id == uid => user.is_administrator(),
-        Ok(_) => return fail("Sign in again from Profiles".into(), true),
+        Ok(_) => return fail(tr("Sign in again from Profiles").into(), true),
         Err(e) => return fail(user_facing_error(&e), false),
     };
     let (views_r, cw_r, next_r, rec_r, rec_m_r, rec_s_r, mov_r, shw_r) = tokio::join!(
@@ -1026,7 +1027,7 @@ impl CrustyFinState {
             self.federation_snapshots.remove(&id);
             if !was_signed_out {
                 self.show_toast(
-                    format!("{name} requires sign-in. Open Profiles to reconnect."),
+                    trf("{} requires sign-in. Open Profiles to reconnect.", &[&name]),
                     true,
                     cx,
                 );
@@ -1042,7 +1043,7 @@ impl CrustyFinState {
             }
             self.federation_snapshots.insert(id, snap);
         } else if was_online || self.is_loading_content || was_initializing {
-            self.show_toast(format!("{name} is unavailable"), true, cx);
+            self.show_toast(trf("{} is unavailable", &[&name]), true, cx);
         }
         if !online && !was_online && !auth_changed {
             cx.notify();
@@ -1272,7 +1273,7 @@ impl CrustyFinState {
             .set_federation_settings(&s, &u, &settings)
             .is_err()
         {
-            self.show_toast("Could not save Unified Library settings", true, cx);
+            self.show_toast(tr("Could not save Unified Library settings"), true, cx);
             return false;
         }
         self.federation_settings = settings;
@@ -1314,7 +1315,7 @@ impl CrustyFinState {
         settings.members.retain(|m| m.server_id != server.id);
         if let Some(uid) = user {
             if linked_profile(&self.saved_profiles, server, uid).is_none() {
-                self.show_toast("Sign in to this profile again", true, cx);
+                self.show_toast(tr("Sign in to this profile again"), true, cx);
                 return false;
             }
             settings.members.push(FederationMember {
@@ -1366,7 +1367,7 @@ impl CrustyFinState {
                 .upsert_server_endpoints(&candidate, sess.server_id.as_deref(), true)
         else {
             self.show_toast(
-                "Could not save this server. Check its identity and addresses.",
+                tr("Could not save this server. Check its identity and addresses."),
                 true,
                 cx,
             );
@@ -1386,13 +1387,13 @@ impl CrustyFinState {
             )
             .is_err()
         {
-            self.show_toast("Could not save this profile", true, cx);
+            self.show_toast(tr("Could not save this profile"), true, cx);
             return;
         }
         self.persist_from_cache();
         if self.set_member_profile(&saved, Some(&sess.user_id), cx) {
             self.show_toast(
-                format!("Linked {} on {}", sess.username, saved.name),
+                trf("Linked {} on {}", &[&sess.username, &saved.name]),
                 false,
                 cx,
             );
@@ -1457,9 +1458,9 @@ impl CrustyFinState {
             .filter(|m| self.member_health(m).0)
             .count();
         Some(if online == total {
-            format!("Unified · {total} servers")
+            trf("Unified · {} servers", &[&total])
         } else {
-            format!("Unified · {online} of {total} online")
+            trf("Unified · {} of {} online", &[&online, &total])
         })
     }
 }

@@ -2,6 +2,7 @@ use gpui::{
     CursorStyle, Entity, Hsla, IntoElement, MouseButton, ScrollHandle, SharedString, div, prelude::*,
     px,
 };
+use crate::i18n::tr;
 use crate::ui::widgets::ellipsis_text::ellipsis;
 
 use crate::backend::normalizer::build_user_avatar_url;
@@ -63,7 +64,7 @@ pub fn render_top_nav(
         .active_session
         .as_ref()
         .map(|s| s.username.clone())
-        .unwrap_or_else(|| "Profiles".to_string());
+        .unwrap_or_else(|| tr("Profiles").to_string());
 
     let avatar_url = state.active_session.as_ref().and_then(|s| {
         build_user_avatar_url(&s.server_url, &s.user_id, s.primary_image_tag.as_deref())
@@ -157,7 +158,7 @@ pub fn render_top_nav(
                                 0.24,
                             ))
                             .child(icon(IconName::ArrowLeft, metrics.s(14.), colors::text_primary()))
-                            .child("Back"),
+                            .child(tr("Back")),
                     )
                 })
                 .child({
@@ -166,7 +167,7 @@ pub fn render_top_nav(
                     nav_pill(
                         "nav-home",
                         IconName::Home,
-                        "Home",
+                        tr("Home"),
                         active,
                         pill_h,
                         font_sz,
@@ -257,7 +258,7 @@ pub fn render_top_nav(
                                 div()
                                     .max_w(px(metrics.s(150.)))
                                     .truncate()
-                                    .child(ellipsis("Resume Full Player")),
+                                    .child(ellipsis(tr("Resume Full Player"))),
                             ),
                     )
                 })
@@ -309,7 +310,7 @@ pub fn render_top_nav(
                             metrics.s(13.),
                             lerp_hsla(colors::text_muted(), colors::text_primary(), s_hover),
                         ))
-                        .child("Search")
+                        .child(tr("Search"))
                         .when(!compact, |this| {
                             this.child(
                                 div()
@@ -389,7 +390,7 @@ pub fn render_top_nav(
                                     .text_size(px(metrics.t(10.)))
                                     .font_weight(gpui::FontWeight::BOLD)
                                     .text_color(colors::amber_light())
-                                    .child("Offline"),
+                                    .child(tr("Offline")),
                             )
                         })
                 })

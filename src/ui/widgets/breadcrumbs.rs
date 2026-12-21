@@ -1,5 +1,6 @@
 //! Breadcrumb trails: where a page sits, with a link up to each level above it.
 
+use crate::i18n::{tr, trf};
 use std::rc::Rc;
 
 use gpui::{App, CursorStyle, Entity, IntoElement, SharedString, Window, div, prelude::*, px};
@@ -161,7 +162,7 @@ fn episode_levels(episode: &MediaItem) -> Vec<(String, Option<EpisodeLevel>)> {
         levels.push((season_label(season), target));
     }
     if let Some(number) = episode.episode_number {
-        levels.push((format!("Episode {number}"), Some(EpisodeLevel::Here)));
+        levels.push((trf("Episode {}", &[&number]), Some(EpisodeLevel::Here)));
     }
     levels
 }
@@ -189,9 +190,9 @@ pub fn episode_trail(episode: &MediaItem, state: &Entity<CrustyFinState>) -> Vec
 /// "Season 2", or "Specials" for season 0.
 pub fn season_label(season_number: i32) -> String {
     if season_number == 0 {
-        "Specials".to_string()
+        tr("Specials").to_string()
     } else {
-        format!("Season {season_number}")
+        trf("Season {}", &[&season_number])
     }
 }
 

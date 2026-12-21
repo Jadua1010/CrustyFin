@@ -2,6 +2,7 @@ use gpui::{
     CursorStyle, Entity, IntoElement, MouseButton, ScrollHandle, SharedString, div,
     linear_color_stop, linear_gradient, prelude::*, px,
 };
+use crate::i18n::trf;
 use crate::ui::widgets::ellipsis_text::ellipsis;
 
 use crate::backend::models::MediaItem;
@@ -577,7 +578,7 @@ pub fn render_thumbnail_feed(
                                                                     .text_size(px(metrics.t(11.)))
                                                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                                                     .text_color(gpui::rgba(0xFFFFFFD6))
-                                                                    .child(format!("{}m left", rem_mins))
+                                                                    .child(trf("{}m left", &[&rem_mins]))
                                                                     .child(format!("{:.0}%", pct)),
                                                             )
                                                             .child(

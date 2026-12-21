@@ -1,4 +1,5 @@
 use std::cell::Cell;
+use crate::i18n::{tr, trf};
 use crate::ui::widgets::ellipsis_text::ellipsis;
 use std::rc::Rc;
 
@@ -54,7 +55,7 @@ pub fn render_music_player_bar(
         .clone()
         .or_else(|| item.artists.as_ref().map(|a| a.join(", ")))
         .or_else(|| item.album.clone())
-        .unwrap_or_else(|| "Unknown Artist".to_string());
+        .unwrap_or_else(|| tr("Unknown Artist").to_string());
 
     let dur_secs = if snap.duration_secs > 0.1 {
         snap.duration_secs
@@ -749,7 +750,7 @@ pub fn render_music_queue_overlay(
                         .text_size(px(metrics.t(13.0)))
                         .font_weight(gpui::FontWeight::BOLD)
                         .text_color(colors::text_primary())
-                        .child(format!("Queue ({})", mp.queue.len())),
+                        .child(trf("Queue ({})", &[&mp.queue.len()])),
                 )
                 .child(bar_icon_btn(
                     "mp-queue-close",

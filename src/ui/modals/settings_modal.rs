@@ -4,6 +4,7 @@ use gpui::{
     SharedString, Style, Subscription, Window, div, linear_color_stop, linear_gradient,
     prelude::*, px,
 };
+use crate::i18n::{tr, trf};
 use crate::ui::widgets::ellipsis_text::ellipsis;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -152,7 +153,7 @@ impl SettingsModal {
             .clone();
         let custom_player_input = cx.new(|cx| {
             let mut inp = TextInput::new(cx)
-                .with_placeholder("Path to custom player binary (e.g. C:\\Program Files\\VideoLAN\\VLC\\vlc.exe)")
+                .with_placeholder(tr("Path to custom player binary (e.g. C:\\Program Files\\VideoLAN\\VLC\\vlc.exe)"))
                 .monospace(true);
             if !custom_saved.is_empty() {
                 inp = inp.with_initial_value(custom_saved);
@@ -169,8 +170,8 @@ impl SettingsModal {
         let custom_tint_rgb: u32 = 0x131B26;
         let custom_theme_name_input = cx.new(|cx| {
             TextInput::new(cx)
-                .with_placeholder("Theme name (e.g. Midnight Sky)")
-                .with_initial_value("Custom Theme")
+                .with_placeholder(tr("Theme name (e.g. Midnight Sky)"))
+                .with_initial_value(tr("Custom Theme"))
         });
         let custom_theme_accent_input = cx.new(|cx| {
             TextInput::new(cx)
@@ -304,14 +305,14 @@ impl SettingsModal {
         let cleaned = raw.trim_matches('"').trim_matches('\'').to_string();
         if cleaned.is_empty() {
             self.app_state.update(cx, |s, cx| {
-                s.show_toast("Enter an executable path before saving custom player", true, cx);
+                s.show_toast(tr("Enter an executable path before saving custom player"), true, cx);
             });
             return;
         }
         if !std::path::Path::new(&cleaned).is_file() {
             self.app_state.update(cx, |s, cx| {
                 s.show_toast(
-                    format!("Custom player executable not found: {}", cleaned),
+                    trf("Custom player executable not found: {}", &[&cleaned]),
                     true,
                     cx,
                 );
@@ -322,7 +323,7 @@ impl SettingsModal {
             s.mpv_settings.custom_player_path = cleaned;
             s.mpv_settings.external_player_id = "custom".to_string();
             if let Err(err) = s.cache.set_mpv_settings(&s.mpv_settings) {
-                s.show_toast(format!("Failed saving custom player setting: {err:#}"), true, cx);
+                s.show_toast(trf("Failed saving custom player setting: {}", &[&format!("{err:#}")]), true, cx);
                 return;
             }
             cx.notify();
@@ -339,7 +340,7 @@ impl SettingsModal {
         self.libmpv_status = mpv_runner::detect_libmpv_status();
         self.libmpv_msg = Some(if self.libmpv_status.available {
             (
-                "Uses your system's libmpv. Your package manager keeps it up to date.".into(),
+                tr("Uses your system's libmpv. Your package manager keeps it up to date.").into(),
                 false,
             )
         } else {
@@ -370,7 +371,7 @@ impl SettingsModal {
                 match res {
                     Ok(rel) => {
                         let msg = if !this.libmpv_status.available {
-                            format!("Ready to install inbuilt libmpv {}", rel.tag_name)
+                            trf("Ready to install inbuilt libmpv {}", &[&rel.tag_name])
                         } else if this
                             .libmpv_status
                             .version
@@ -378,9 +379,9 @@ impl SettingsModal {
                             .map(|v| crate::backend::app_updater::is_newer_semver(&rel.tag_name, v))
                             .unwrap_or(false)
                         {
-                            format!("Inbuilt engine update available: {}", rel.tag_name)
+                            trf("Inbuilt engine update available: {}", &[&rel.tag_name])
                         } else {
-                            format!("Inbuilt libmpv ready ({})", rel.tag_name)
+                            trf("Inbuilt libmpv ready ({})", &[&rel.tag_name])
                         };
                         this.libmpv_latest = Some(rel);
                         this.libmpv_msg = Some((msg, false));
@@ -400,7 +401,7 @@ impl SettingsModal {
             return;
         }
         self.libmpv_installing = true;
-        self.libmpv_msg = Some(("Downloading & installing inbuilt libmpv engine...".into(), false));
+        self.libmpv_msg = Some((tr("Downloading & installing inbuilt libmpv engine...").into(), false));
         let cached = self.libmpv_latest.clone();
         cx.notify();
 
@@ -422,7 +423,7 @@ impl SettingsModal {
                         this.libmpv_status = status;
                         this.libmpv_latest = Some(rel.clone());
                         this.libmpv_msg = Some((
-                            format!("Inbuilt libmpv {} installed cleanly", rel.tag_name),
+                            trf("Inbuilt libmpv {} installed cleanly", &[&rel.tag_name]),
                             false,
                         ));
                         this.flash_saved(cx);
@@ -460,11 +461,11 @@ impl SettingsModal {
                     Ok(rel) => {
                         let has_upd = mpv_runner::mpv_update_available(&this.mpv_status, &rel);
                         let msg = if this.mpv_status.path.is_none() {
-                            format!("Ready to install MPV {}", rel.tag_name)
+                            trf("Ready to install MPV {}", &[&rel.tag_name])
                         } else if has_upd {
-                            format!("Update available: MPV {}", rel.tag_name)
+                            trf("Update available: MPV {}", &[&rel.tag_name])
                         } else {
-                            format!("MPV is up to date ({})", rel.tag_name)
+                            trf("MPV is up to date ({})", &[&rel.tag_name])
                         };
                         this.mpv_latest = Some(rel);
                         this.mpv_msg = Some((msg, false));
@@ -484,7 +485,7 @@ impl SettingsModal {
             return;
         }
         self.mpv_installing = true;
-        self.mpv_msg = Some(("Downloading & installing official MPV...".into(), false));
+        self.mpv_msg = Some((tr("Downloading & installing official MPV...").into(), false));
         let cached_release = self.mpv_latest.clone();
         cx.notify();
 
@@ -506,7 +507,7 @@ impl SettingsModal {
                         this.mpv_status = status;
                         this.mpv_latest = Some(rel.clone());
                         this.mpv_msg = Some((
-                            format!("Installed MPV {} cleanly", rel.tag_name),
+                            trf("Installed MPV {} cleanly", &[&rel.tag_name]),
                             false,
                         ));
                         this.flash_saved(cx);
@@ -560,14 +561,14 @@ impl SettingsModal {
             self.check_app_update(cx);
             return;
         };
-        const CONFIRM_PROMPT: &str = "Click Install Update again to download, replace app & restart CrustyFin";
-        if self.app_msg.as_ref().map(|(m, _)| m.as_str()) != Some(CONFIRM_PROMPT) {
-            self.app_msg = Some((CONFIRM_PROMPT.into(), false));
+        let confirm_prompt = tr("Click Install Update again to download, replace app & restart CrustyFin");
+        if self.app_msg.as_ref().map(|(m, _)| m.as_str()) != Some(confirm_prompt) {
+            self.app_msg = Some((confirm_prompt.into(), false));
             cx.notify();
             return;
         }
         self.app_installing = true;
-        self.app_msg = Some(("Downloading release update from GitHub...".into(), false));
+        self.app_msg = Some((tr("Downloading release update from GitHub...").into(), false));
         cx.notify();
 
         cx.spawn(async move |this, cx| {
@@ -581,12 +582,12 @@ impl SettingsModal {
                 this.app_installing = false;
                 match res {
                     Ok(AppUpdateApplyResult::Restarting) => {
-                        this.app_msg = Some(("Update installed — restarting CrustyFin...".into(), false));
+                        this.app_msg = Some((tr("Update installed — restarting CrustyFin...").into(), false));
                         should_quit = true;
                     }
                     Ok(AppUpdateApplyResult::Revealed(path)) => {
                         this.app_msg = Some((
-                            format!("Downloaded update to {} (close & launch new build)", path.display()),
+                            trf("Downloaded update to {} (close & launch new build)", &[&path.display()]),
                             false,
                         ));
                     }
@@ -681,7 +682,7 @@ impl SettingsModal {
     fn save_custom_theme_from_creator(&mut self, cx: &mut Context<Self>) {
         let raw_name = self.custom_theme_name_input.read(cx).text().trim().to_string();
         let name = if raw_name.is_empty() {
-            "Custom Theme".to_string()
+            tr("Custom Theme").to_string()
         } else {
             raw_name
         };
@@ -934,7 +935,7 @@ impl SettingsModal {
             cards.push(ThemeCardItem {
                 id: custom.id.clone(),
                 name: custom.name.clone(),
-                tag: Some("Custom"),
+                tag: Some(tr("Custom")),
                 light_a: gpui::rgb(0xFFFFFF).into(),
                 light_b: colors::with_alpha(acc, 0.72),
                 dark_a: acc,
@@ -977,13 +978,13 @@ impl SettingsModal {
                                             .text_size(px(metrics.t(12.)))
                                             .font_weight(gpui::FontWeight::BOLD)
                                             .text_color(colors::text_muted())
-                                            .child("COLOR SCHEME"),
+                                            .child(tr("COLOR SCHEME")),
                                     )
                                     .child(
                                         div()
                                             .text_size(px(metrics.t(11.)))
                                             .text_color(colors::text_subtle())
-                                            .child("Follow your OS appearance automatically or lock Light / Dark mode"),
+                                            .child(tr("Follow your OS appearance automatically or lock Light / Dark mode")),
                                     ),
                             )
                             .when(prefs.color_scheme == ColorSchemeMode::System, |r| {
@@ -999,9 +1000,9 @@ impl SettingsModal {
                                         .text_size(px(metrics.t(10.)))
                                         .text_color(colors::text_secondary())
                                         .child(if sys_light {
-                                            "OS: LIGHT"
+                                            tr("OS: LIGHT")
                                         } else {
-                                            "OS: DARK"
+                                            tr("OS: DARK")
                                         }),
                                 )
                             }),
@@ -1247,13 +1248,13 @@ impl SettingsModal {
                                             .text_size(px(metrics.t(12.)))
                                             .font_weight(gpui::FontWeight::BOLD)
                                             .text_color(colors::text_muted())
-                                            .child("THEMES"),
+                                            .child(tr("THEMES")),
                                     )
                                     .child(
                                         div()
                                             .text_size(px(metrics.t(11.)))
                                             .text_color(colors::text_subtle())
-                                            .child("Click any theme to preview light & dark palettes instantly"),
+                                            .child(tr("Click any theme to preview light & dark palettes instantly")),
                                     ),
                             )
                             .child(
@@ -1288,7 +1289,7 @@ impl SettingsModal {
                                             cx.notify();
                                         } else {
                                             this.open_theme_creator(
-                                                "Custom Theme".to_string(),
+                                                tr("Custom Theme").to_string(),
                                                 this.custom_accent_rgb,
                                                 this.custom_tint_rgb,
                                                 None,
@@ -1319,7 +1320,7 @@ impl SettingsModal {
                                         metrics.s(12.),
                                         colors::text_secondary(),
                                     ))
-                                    .child(if creator_open { "Close creator" } else { "Create theme" }),
+                                    .child(if creator_open { tr("Close creator") } else { tr("Create theme") }),
                             ),
                     )
                     // Collapsible Custom Theme Creator
@@ -1352,7 +1353,7 @@ impl SettingsModal {
                                                         .text_size(px(metrics.t(10.)))
                                                         .font_weight(gpui::FontWeight::BOLD)
                                                         .text_color(colors::text_muted())
-                                                        .child("CUSTOM THEME NAME"),
+                                                        .child(tr("CUSTOM THEME NAME")),
                                                 )
                                                 .child(
                                                     div()
@@ -1419,7 +1420,7 @@ impl SettingsModal {
                                                         .text_size(px(metrics.t(10.)))
                                                         .font_weight(gpui::FontWeight::BOLD)
                                                         .text_color(colors::text_muted())
-                                                        .child("ACCENT COLOR"),
+                                                        .child(tr("ACCENT COLOR")),
                                                 )
                                                 .child(
                                                     div()
@@ -1478,7 +1479,7 @@ impl SettingsModal {
                                                         .text_size(px(metrics.t(10.)))
                                                         .font_weight(gpui::FontWeight::BOLD)
                                                         .text_color(colors::text_muted())
-                                                        .child("SURFACE TINT"),
+                                                        .child(tr("SURFACE TINT")),
                                                 )
                                                 .child(
                                                     div()
@@ -1548,7 +1549,7 @@ impl SettingsModal {
                                                     this.theme_creator_open = false;
                                                     cx.notify();
                                                 }))
-                                                .child("Cancel"),
+                                                .child(tr("Cancel")),
                                         )
                                         .child(
                                             div()
@@ -1565,7 +1566,7 @@ impl SettingsModal {
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     this.save_custom_theme_from_creator(cx);
                                                 }))
-                                                .child("Save & Apply"),
+                                                .child(tr("Save & Apply")),
                                         ),
                                 ),
                         )
@@ -1585,7 +1586,7 @@ impl SettingsModal {
                                         let active = prefs.theme_id == card.id;
                                         let cid_click = card.id.clone();
                                         let cid_del = card.id.clone();
-                                        let clone_name = format!("{} Custom", card.name);
+                                        let clone_name = trf("{} Custom", &[&card.name]);
                                         let clone_acc = card.clone_accent;
                                         let clone_tint = card.clone_tint;
                                         let is_custom = card.is_custom;
@@ -1787,7 +1788,7 @@ impl SettingsModal {
                             .text_size(px(metrics.t(12.)))
                             .font_weight(gpui::FontWeight::BOLD)
                             .text_color(colors::text_muted())
-                            .child("INTERFACE"),
+                            .child(tr("INTERFACE")),
                     )
                     .child(
                         div()
@@ -1824,7 +1825,7 @@ impl SettingsModal {
                                                             .text_size(px(metrics.t(13.)))
                                                             .font_weight(gpui::FontWeight::BOLD)
                                                             .text_color(colors::text_primary())
-                                                            .child("Contrast"),
+                                                            .child(tr("Contrast")),
                                                     )
                                                     .when(prefs.contrast_pct != 100, |r| {
                                                         r.child(
@@ -1849,7 +1850,7 @@ impl SettingsModal {
                                                 div()
                                                     .text_size(px(metrics.t(11.)))
                                                     .text_color(colors::text_subtle())
-                                                    .child("Adjust the contrast of surfaces, text, and borders across the interface."),
+                                                    .child(tr("Adjust the contrast of surfaces, text, and borders across the interface.")),
                                             ),
                                     )
                                     .child(
@@ -1954,7 +1955,7 @@ impl SettingsModal {
                                                             .text_size(px(metrics.t(13.)))
                                                             .font_weight(gpui::FontWeight::BOLD)
                                                             .text_color(colors::text_primary())
-                                                            .child("Glass opacity"),
+                                                            .child(tr("Glass opacity")),
                                                     )
                                                     .when(prefs.glass_opacity_pct != 85, |r| {
                                                         r.child(
@@ -1979,7 +1980,7 @@ impl SettingsModal {
                                                 div()
                                                     .text_size(px(metrics.t(11.)))
                                                     .text_color(colors::text_subtle())
-                                                    .child("Higher values make floating headers, bars, and frosted overlays more solid."),
+                                                    .child(tr("Higher values make floating headers, bars, and frosted overlays more solid.")),
                                             ),
                                     )
                                     .child(
@@ -2087,13 +2088,13 @@ impl SettingsModal {
                                                     .text_size(px(metrics.t(13.)))
                                                     .font_weight(gpui::FontWeight::BOLD)
                                                     .text_color(colors::text_primary())
-                                                    .child("Inherit details page background from title backdrop"),
+                                                    .child(tr("Inherit details page background from title backdrop")),
                                             )
                                             .child(
                                                 div()
                                                     .text_size(px(metrics.t(11.)))
                                                     .text_color(colors::text_subtle())
-                                                    .child("Tint movie, series & album pages using colors sampled from each title's backdrop or album cover."),
+                                                    .child(tr("Tint movie, series & album pages using colors sampled from each title's backdrop or album cover.")),
                                             ),
                                     )
                                     .child(
@@ -2142,7 +2143,7 @@ impl SettingsModal {
                             .text_size(px(metrics.t(12.)))
                             .font_weight(gpui::FontWeight::BOLD)
                             .text_color(colors::text_muted())
-                            .child("TYPOGRAPHY"),
+                            .child(tr("TYPOGRAPHY")),
                     )
                     .child(
                         div()
@@ -2166,13 +2167,13 @@ impl SettingsModal {
                                             .text_size(px(metrics.t(13.)))
                                             .font_weight(gpui::FontWeight::BOLD)
                                             .text_color(colors::text_primary())
-                                            .child("Interface font"),
+                                            .child(tr("Interface font")),
                                     )
                                     .child(
                                         div()
                                             .text_size(px(metrics.t(11.)))
                                             .text_color(colors::text_subtle())
-                                            .child("Used across navigation, cards, and panels (technical metadata remains monospace)."),
+                                            .child(tr("Used across navigation, cards, and panels (technical metadata remains monospace).")),
                                     ),
                             )
                             .child(
@@ -2239,13 +2240,13 @@ impl SettingsModal {
                                     .text_size(px(metrics.t(12.)))
                                     .font_weight(gpui::FontWeight::BOLD)
                                     .text_color(colors::text_muted())
-                                    .child("TOP BAR COLLECTIONS"),
+                                    .child(tr("TOP BAR COLLECTIONS")),
                             )
                             .child(
                                 div()
                                     .text_size(px(metrics.t(11.)))
                                     .text_color(colors::text_subtle())
-                                    .child("Choose which server collections appear as tabs in the top bar (Home stays pinned)"),
+                                    .child(tr("Choose which server collections appear as tabs in the top bar (Home stays pinned)")),
                             ),
                     )
                     .when(has_customization, |r| {
@@ -2307,7 +2308,7 @@ impl SettingsModal {
                                         rst_t,
                                     ),
                                 ))
-                                .child("Show All"),
+                                .child(tr("Show All")),
                         )
                     }),
             )
@@ -2322,7 +2323,7 @@ impl SettingsModal {
                             .border_color(colors::border_faint())
                             .text_size(px(metrics.t(12.)))
                             .text_color(colors::text_muted())
-                            .child("No server collections loaded yet. Connect to a Jellyfin server to manage tabs."),
+                            .child(tr("No server collections loaded yet. Connect to a Jellyfin server to manage tabs.")),
                     );
                 }
 
@@ -2615,7 +2616,7 @@ impl SettingsModal {
                                                     },
                                                     if enabled { 0.28 } else { 0.18 },
                                                 ))
-                                                .child(if enabled { "Visible" } else { "Hidden" }),
+                                                .child(if enabled { tr("Visible") } else { tr("Hidden") }),
                                         ),
                                 )
                         })),
@@ -2628,6 +2629,79 @@ impl SettingsModal {
     /// The Shows tab's Next Up, which the Home layout above doesn't cover.
     /// A titled card with an on/off pill, under a small section heading.
     #[allow(clippy::too_many_arguments)]
+    /// The interface language: each language by its own name, so it can be found in any.
+    fn render_language_row(
+        &self,
+        metrics: &DisplayMetrics,
+        ui_scale: f32,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let current = crate::i18n::language();
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(metrics.s(10.)))
+            .child(
+                div()
+                    .text_size(px(metrics.t(12.)))
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_color(colors::text_muted())
+                    .child(tr("INTERFACE LANGUAGE")),
+            )
+            .child(
+                div()
+                    .px(px(metrics.s(14.)))
+                    .py(px(metrics.s(11.)))
+                    .rounded(radii::control())
+                    .bg(colors::ink_alpha(0.05))
+                    .border_1()
+                    .border_color(colors::border_medium())
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(metrics.s(12.)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(metrics.s(2.)))
+                            .child(
+                                div()
+                                    .text_size(px(metrics.t(13.)))
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_color(colors::text_primary())
+                                    .child(tr("Language")),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(metrics.t(11.)))
+                                    .text_color(colors::text_subtle())
+                                    .child(tr("Menus, buttons and messages. Titles and synopses come from your server.")),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(metrics.s(6.)))
+                            .children(crate::i18n::Language::ALL.into_iter().map(|lang| {
+                                option_pill(
+                                    SharedString::from(format!("st-ui-lang-{}", lang.code())),
+                                    lang.native_name(),
+                                    lang == current,
+                                    ui_scale,
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.app_state
+                                            .update(cx, |s, cx| s.set_ui_language(lang, cx));
+                                        this.flash_saved(cx);
+                                    }),
+                                )
+                            })),
+                    ),
+            )
+    }
+
     fn render_switch_row(
         &self,
         heading: &'static str,
@@ -2776,7 +2850,7 @@ impl Render for SettingsModal {
         let profile_label = active_session
             .as_ref()
             .map(|s| s.username.clone())
-            .unwrap_or_else(|| "Current User".to_string());
+            .unwrap_or_else(|| tr("Current User").to_string());
 
         super::modal_backdrop("settings-backdrop")
             .items_center()
@@ -2837,7 +2911,7 @@ impl Render for SettingsModal {
                                             .text_size(px(metrics.t(13.)))
                                             .font_weight(gpui::FontWeight::BOLD)
                                             .text_color(colors::text_primary())
-                                            .child("SETTINGS & PREFERENCES"),
+                                            .child(tr("SETTINGS & PREFERENCES")),
                                     )
                                     .when(self.saved_flash, |r| {
                                         r.child(
@@ -2851,7 +2925,7 @@ impl Render for SettingsModal {
                                                 .text_size(px(metrics.t(11.)))
                                                 .font_weight(gpui::FontWeight::BOLD)
                                                 .text_color(colors::emerald_light())
-                                                .child("Saved"),
+                                                .child(tr("Saved")),
                                         )
                                     }),
                             )
@@ -2878,7 +2952,7 @@ impl Render for SettingsModal {
                                             .update(cx, |s, cx| s.open_profile_switcher(None, cx));
                                     }))
                                     .child(icon(IconName::Users, metrics.s(13.), colors::text_secondary()))
-                                    .child("Profiles & Servers"),
+                                    .child(tr("Profiles & Servers")),
                             )
                             .child({
                                 let close_t = transitions::is_hover_animated("settings-close");
@@ -2944,15 +3018,15 @@ impl Render for SettingsModal {
                             .flex_wrap()
                             .items_center()
                             .gap(px(metrics.s(8.)))
-                            .child(settings_tab_btn("st-t-home", "Home & Interface", IconName::Home, self.tab == SettingsTab::HomeLayout, ui_scale, cx.listener(|this, _, _, cx| {
+                            .child(settings_tab_btn("st-t-home", tr("Home & Interface"), IconName::Home, self.tab == SettingsTab::HomeLayout, ui_scale, cx.listener(|this, _, _, cx| {
                                 this.tab = SettingsTab::HomeLayout;
                                 cx.notify();
                             })))
-                            .child(settings_tab_btn("st-t-pref", "Audio & Subtitles", IconName::Languages, self.tab == SettingsTab::Preferences, ui_scale, cx.listener(|this, _, _, cx| {
+                            .child(settings_tab_btn("st-t-pref", tr("Audio & Subtitles"), IconName::Languages, self.tab == SettingsTab::Preferences, ui_scale, cx.listener(|this, _, _, cx| {
                                 this.tab = SettingsTab::Preferences;
                                 cx.notify();
                             })))
-                            .child(settings_tab_btn("st-t-eng", "MPV Engine & Hardware", IconName::Cpu, self.tab == SettingsTab::Engine, ui_scale, cx.listener(|this, _, _, cx| {
+                            .child(settings_tab_btn("st-t-eng", tr("MPV Engine & Hardware"), IconName::Cpu, self.tab == SettingsTab::Engine, ui_scale, cx.listener(|this, _, _, cx| {
                                 this.tab = SettingsTab::Engine;
                                 this.refresh_engine_and_app_checks(cx);
                             }))),
@@ -2979,14 +3053,15 @@ impl Render for SettingsModal {
                                                     .text_size(px(crate::ui::theme::ft(12.)))
                                                     .font_weight(gpui::FontWeight::BOLD)
                                                     .text_color(colors::text_muted())
-                                                    .child("PREFERRED AUDIO LANGUAGE"),
+                                                    .child(tr("PREFERRED AUDIO LANGUAGE")),
                                             )
                                             .child(
                                                 div()
                                                     .flex()
                                                     .flex_wrap()
                                                     .gap(px(8.))
-                                                    .children(AUDIO_LANGS.iter().map(|(code, label)| {
+                                                    .children(AUDIO_LANGS.iter().map(|&(code, label)| {
+                                                        let label = tr(label);
                                                         let active = prefs.preferred_audio_language == *code;
                                                         let c_str = (*code).to_string();
                                                         option_pill(
@@ -3016,16 +3091,16 @@ impl Render for SettingsModal {
                                                     .text_size(px(crate::ui::theme::ft(12.)))
                                                     .font_weight(gpui::FontWeight::BOLD)
                                                     .text_color(colors::text_muted())
-                                                    .child("DEFAULT SUBTITLE BEHAVIOR"),
+                                                    .child(tr("DEFAULT SUBTITLE BEHAVIOR")),
                                             )
                                             .child(
                                                 div()
                                                     .grid()
                                                     .grid_cols(3)
                                                     .gap(px(10.))
-                                                    .child(sub_mode_card("off", "Off", "No subtitles by default", &prefs.default_subtitle_mode, cx))
-                                                    .child(sub_mode_card("forced", "Forced Only", "Signs & foreign dialogue", &prefs.default_subtitle_mode, cx))
-                                                    .child(sub_mode_card("always", "Always On", "Full subtitles automatically", &prefs.default_subtitle_mode, cx)),
+                                                    .child(sub_mode_card("off", tr("Off"), tr("No subtitles by default"), &prefs.default_subtitle_mode, cx))
+                                                    .child(sub_mode_card("forced", tr("Forced Only"), tr("Signs & foreign dialogue"), &prefs.default_subtitle_mode, cx))
+                                                    .child(sub_mode_card("always", tr("Always On"), tr("Full subtitles automatically"), &prefs.default_subtitle_mode, cx)),
                                             ),
                                     )
                                     .child(
@@ -3038,14 +3113,15 @@ impl Render for SettingsModal {
                                                     .text_size(px(crate::ui::theme::ft(12.)))
                                                     .font_weight(gpui::FontWeight::BOLD)
                                                     .text_color(colors::text_muted())
-                                                    .child("PREFERRED SUBTITLE LANGUAGE"),
+                                                    .child(tr("PREFERRED SUBTITLE LANGUAGE")),
                                             )
                                             .child(
                                                 div()
                                                     .flex()
                                                     .flex_wrap()
                                                     .gap(px(8.))
-                                                    .children(SUB_LANGS.iter().map(|(code, label)| {
+                                                    .children(SUB_LANGS.iter().map(|&(code, label)| {
+                                                        let label = tr(label);
                                                         let active = prefs.preferred_subtitle_language == *code;
                                                         let c_str = (*code).to_string();
                                                         option_pill(
@@ -3075,21 +3151,21 @@ impl Render for SettingsModal {
                                                     .text_size(px(crate::ui::theme::ft(12.)))
                                                     .font_weight(gpui::FontWeight::BOLD)
                                                     .text_color(colors::text_muted())
-                                                    .child("INTROS"),
+                                                    .child(tr("INTROS")),
                                             )
                                             .child(
                                                 div()
                                                     .grid()
                                                     .grid_cols(2)
                                                     .gap(px(10.))
-                                                    .child(intro_mode_card(false, "Ask to Skip", "Show a Skip Intro button", prefs.auto_skip_intros, cx))
-                                                    .child(intro_mode_card(true, "Skip Automatically", "Jump straight past intros", prefs.auto_skip_intros, cx)),
+                                                    .child(intro_mode_card(false, tr("Ask to Skip"), tr("Show a Skip Intro button"), prefs.auto_skip_intros, cx))
+                                                    .child(intro_mode_card(true, tr("Skip Automatically"), tr("Jump straight past intros"), prefs.auto_skip_intros, cx)),
                                             )
                                             .child(
                                                 div()
                                                     .text_size(px(crate::ui::theme::ft(11.)))
                                                     .text_color(colors::text_muted())
-                                                    .child("Uses the intro timestamps your server provides, for example from the Intro Skipper plugin. Applies to the built-in player. When you skip an intro yourself, CrustyFin asks whether to skip that show's intros automatically."),
+                                                    .child(tr("Uses the intro timestamps your server provides, for example from the Intro Skipper plugin. Applies to the built-in player. When you skip an intro yourself, CrustyFin asks whether to skip that show's intros automatically.")),
                                             )
                                             .when(!prefs.series_intro_choices.is_empty(), |col| {
                                                 let mut shows: Vec<_> = prefs
@@ -3104,7 +3180,7 @@ impl Render for SettingsModal {
                                                         .text_size(px(crate::ui::theme::ft(12.)))
                                                         .font_weight(gpui::FontWeight::BOLD)
                                                         .text_color(colors::text_muted())
-                                                        .child("SHOWS WITH THEIR OWN SETTING"),
+                                                        .child(tr("SHOWS WITH THEIR OWN SETTING")),
                                                 )
                                                 .child(
                                                     div()
@@ -3127,21 +3203,21 @@ impl Render for SettingsModal {
                                                     .text_size(px(crate::ui::theme::ft(12.)))
                                                     .font_weight(gpui::FontWeight::BOLD)
                                                     .text_color(colors::text_muted())
-                                                    .child("NEXT EPISODE"),
+                                                    .child(tr("NEXT EPISODE")),
                                             )
                                             .child(
                                                 div()
                                                     .grid()
                                                     .grid_cols(2)
                                                     .gap(px(10.))
-                                                    .child(next_episode_card(true, "Play Automatically", "Count down during the credits, then play it", prefs.auto_play_next, cx))
-                                                    .child(next_episode_card(false, "Stop After Episode", "Offer the next episode without playing it", prefs.auto_play_next, cx)),
+                                                    .child(next_episode_card(true, tr("Play Automatically"), tr("Count down during the credits, then play it"), prefs.auto_play_next, cx))
+                                                    .child(next_episode_card(false, tr("Stop After Episode"), tr("Offer the next episode without playing it"), prefs.auto_play_next, cx)),
                                             )
                                             .child(
                                                 div()
                                                     .text_size(px(crate::ui::theme::ft(11.)))
                                                     .text_color(colors::text_muted())
-                                                    .child("Applies to the built-in player. Up next appears when the credits start (if your server has their timestamps) or near the end. Press N or the next button to skip ahead any time."),
+                                                    .child(tr("Applies to the built-in player. Up next appears when the credits start (if your server has their timestamps) or near the end. Press N or the next button to skip ahead any time.")),
                                             ),
                                     )
                                     .when(cfg!(target_os = "windows"), |col| {
@@ -3155,21 +3231,21 @@ impl Render for SettingsModal {
                                                         .text_size(px(crate::ui::theme::ft(12.)))
                                                         .font_weight(gpui::FontWeight::BOLD)
                                                         .text_color(colors::text_muted())
-                                                        .child("TITLE BAR WHILE WATCHING"),
+                                                        .child(tr("TITLE BAR WHILE WATCHING")),
                                                 )
                                                 .child(
                                                     div()
                                                         .grid()
                                                         .grid_cols(2)
                                                         .gap(px(10.))
-                                                        .child(title_bar_card(false, "Always Show", "Keep the title bar and its buttons", prefs.hide_title_bar_during_playback, cx))
-                                                        .child(title_bar_card(true, "Hide With Controls", "Hide it whenever the player's controls hide", prefs.hide_title_bar_during_playback, cx)),
+                                                        .child(title_bar_card(false, tr("Always Show"), tr("Keep the title bar and its buttons"), prefs.hide_title_bar_during_playback, cx))
+                                                        .child(title_bar_card(true, tr("Hide With Controls"), tr("Hide it whenever the player's controls hide"), prefs.hide_title_bar_during_playback, cx)),
                                                 )
                                                 .child(
                                                     div()
                                                         .text_size(px(crate::ui::theme::ft(11.)))
                                                         .text_color(colors::text_muted())
-                                                        .child("For watching or streaming in a window. Applies to the built-in player when the window isn't maximized; moving the mouse brings the title bar back."),
+                                                        .child(tr("For watching or streaming in a window. Applies to the built-in player when the window isn't maximized; moving the mouse brings the title bar back.")),
                                                 ),
                                         )
                                     })
@@ -3184,21 +3260,21 @@ impl Render for SettingsModal {
                                                         .text_size(px(crate::ui::theme::ft(12.)))
                                                         .font_weight(gpui::FontWeight::BOLD)
                                                         .text_color(colors::text_muted())
-                                                        .child("PICTURE-IN-PICTURE"),
+                                                        .child(tr("PICTURE-IN-PICTURE")),
                                                 )
                                                 .child(
                                                     div()
                                                         .grid()
                                                         .grid_cols(2)
                                                         .gap(px(10.))
-                                                        .child(pip_on_top_card(true, "Keep on Top", "Stay above other windows", prefs.pip_on_top, cx))
-                                                        .child(pip_on_top_card(false, "Normal Window", "Let other windows cover it", prefs.pip_on_top, cx)),
+                                                        .child(pip_on_top_card(true, tr("Keep on Top"), tr("Stay above other windows"), prefs.pip_on_top, cx))
+                                                        .child(pip_on_top_card(false, tr("Normal Window"), tr("Let other windows cover it"), prefs.pip_on_top, cx)),
                                                 )
                                                 .child(
                                                     div()
                                                         .text_size(px(crate::ui::theme::ft(11.)))
                                                         .text_color(colors::text_muted())
-                                                        .child("The pin button at the top of the picture-in-picture window switches this too."),
+                                                        .child(tr("The pin button at the top of the picture-in-picture window switches this too.")),
                                                 ),
                                         )
                                     })
@@ -3212,51 +3288,51 @@ impl Render for SettingsModal {
                                                     .text_size(px(crate::ui::theme::ft(12.)))
                                                     .font_weight(gpui::FontWeight::BOLD)
                                                     .text_color(colors::text_muted())
-                                                    .child("UNIFIED LIBRARY: WATCHED STATE"),
+                                                    .child(tr("UNIFIED LIBRARY: WATCHED STATE")),
                                             )
                                             .child(
                                                 div()
                                                     .grid()
                                                     .grid_cols(2)
                                                     .gap(px(10.))
-                                                    .child(sync_card(SyncChoice::Watched, true, "Sync Across Servers", "Marking a title watched marks it on every server that has it", fed_sync_watched, cx))
-                                                    .child(sync_card(SyncChoice::Watched, false, "Each Server Separately", "Only the server you watched on is updated", fed_sync_watched, cx)),
+                                                    .child(sync_card(SyncChoice::Watched, true, tr("Sync Across Servers"), tr("Marking a title watched marks it on every server that has it"), fed_sync_watched, cx))
+                                                    .child(sync_card(SyncChoice::Watched, false, tr("Each Server Separately"), tr("Only the server you watched on is updated"), fed_sync_watched, cx)),
                                             )
                                             .child(
                                                 div()
                                                     .text_size(px(crate::ui::theme::ft(11.)))
                                                     .text_color(colors::text_muted())
-                                                    .child("Resume positions always stay with the copy you played. Separate copies on the same server share watched and favorite changes."),
+                                                    .child(tr("Resume positions always stay with the copy you played. Separate copies on the same server share watched and favorite changes.")),
                                             )
                                             .child(div()
                                                 .text_size(px(crate::ui::theme::ft(12.)))
                                                 .font_weight(gpui::FontWeight::BOLD)
                                                 .text_color(colors::text_muted())
-                                                .child("UNIFIED LIBRARY · FAVORITES"))
+                                                .child(tr("UNIFIED LIBRARY · FAVORITES")))
                                             .child(div().grid().grid_cols(2).gap(px(10.))
-                                                .child(sync_card(SyncChoice::Favorites, true, "Sync Across Servers", "Change favorites on every linked server that has this title", fed_sync_favorites, cx))
-                                                .child(sync_card(SyncChoice::Favorites, false, "Each Server Separately", "Change favorites on the selected version’s server", fed_sync_favorites, cx)))
+                                                .child(sync_card(SyncChoice::Favorites, true, tr("Sync Across Servers"), tr("Change favorites on every linked server that has this title"), fed_sync_favorites, cx))
+                                                .child(sync_card(SyncChoice::Favorites, false, tr("Each Server Separately"), tr("Change favorites on the selected version’s server"), fed_sync_favorites, cx)))
                                             .child(div()
                                                 .text_size(px(crate::ui::theme::ft(12.)))
                                                 .font_weight(gpui::FontWeight::BOLD)
                                                 .text_color(colors::text_muted())
-                                                .child("UNIFIED LIBRARY · LIBRARY TABS"))
+                                                .child(tr("UNIFIED LIBRARY · LIBRARY TABS")))
                                             .child(div().grid().grid_cols(2).gap(px(10.))
-                                                .child(combine_card(CombineChoice::LibrariesByType, false, "Same Name Together", "Libraries of one kind and name share a tab", fed_by_type, cx))
-                                                .child(combine_card(CombineChoice::LibrariesByType, true, "Same Kind Together", "Every movie library in one Movies tab, every show library in one Shows tab", fed_by_type, cx)))
+                                                .child(combine_card(CombineChoice::LibrariesByType, false, tr("Same Name Together"), tr("Libraries of one kind and name share a tab"), fed_by_type, cx))
+                                                .child(combine_card(CombineChoice::LibrariesByType, true, tr("Same Kind Together"), tr("Every movie library in one Movies tab, every show library in one Shows tab"), fed_by_type, cx)))
                                             .child(div()
                                                 .text_size(px(crate::ui::theme::ft(12.)))
                                                 .font_weight(gpui::FontWeight::BOLD)
                                                 .text_color(colors::text_muted())
-                                                .child("UNIFIED LIBRARY · COPIES OF A TITLE"))
+                                                .child(tr("UNIFIED LIBRARY · COPIES OF A TITLE")))
                                             .child(div().grid().grid_cols(2).gap(px(10.))
-                                                .child(combine_card(CombineChoice::BestCopyOnly, false, "Every Version", "Pick 4K, 1080p or another server's copy when you play", fed_best_only, cx))
-                                                .child(combine_card(CombineChoice::BestCopyOnly, true, "Best Quality Only", "Only the sharpest copy is offered, then the highest bitrate", fed_best_only, cx)))
+                                                .child(combine_card(CombineChoice::BestCopyOnly, false, tr("Every Version"), tr("Pick 4K, 1080p or another server's copy when you play"), fed_best_only, cx))
+                                                .child(combine_card(CombineChoice::BestCopyOnly, true, tr("Best Quality Only"), tr("Only the sharpest copy is offered, then the highest bitrate"), fed_best_only, cx)))
                                             .child(
                                                 div()
                                                     .text_size(px(crate::ui::theme::ft(11.)))
                                                     .text_color(colors::text_muted())
-                                                    .child("A title on several servers or in several libraries is always one card. Copies of the same quality all stay, so another server can play it when one is offline."),
+                                                    .child(tr("A title on several servers or in several libraries is always one card. Copies of the same quality all stay, so another server can play it when one is offline.")),
                                             ),
                                         ),
                                 SettingsTab::HomeLayout => {
@@ -3264,6 +3340,7 @@ impl Render for SettingsModal {
                                     let cur_scale = home_prefs.ui_scale;
                                     let scale_pct = (ui_scale * 100.0).round() as i32;
                                     body
+                                        .child(self.render_language_row(&metrics, ui_scale, cx))
                                         // 1. Per-User Homepage Sections & Drag-and-Drop Reordering
                                         .child(
                                             div()
@@ -3285,16 +3362,16 @@ impl Render for SettingsModal {
                                                                         .text_size(px(metrics.t(12.)))
                                                                         .font_weight(gpui::FontWeight::BOLD)
                                                                         .text_color(colors::text_muted())
-                                                                        .child(format!(
+                                                                        .child(trf(
                                                                             "HOMEPAGE LAYOUT — {}",
-                                                                            profile_label.to_uppercase()
+                                                                            &[&profile_label.to_uppercase()],
                                                                         )),
                                                                 )
                                                                 .child(
                                                                     div()
                                                                         .text_size(px(metrics.t(11.)))
                                                                         .text_color(colors::text_subtle())
-                                                                        .child("Drag cards to reorder or toggle visibility"),
+                                                                        .child(tr("Drag cards to reorder or toggle visibility")),
                                                                 ),
                                                         )
                                                         .child({
@@ -3357,7 +3434,7 @@ impl Render for SettingsModal {
                                                                         rst_t,
                                                                     ),
                                                                 ))
-                                                                .child("Reset Default")
+                                                                .child(tr("Reset Default"))
                                                         }),
                                                 )
                                                 .child(
@@ -3702,31 +3779,31 @@ impl Render for SettingsModal {
                                                                                     },
                                                                                     if enabled { 0.28 } else { 0.18 },
                                                                                 ))
-                                                                                .child(if enabled { "Visible" } else { "Hidden" })
+                                                                                .child(if enabled { tr("Visible") } else { tr("Hidden") })
                                                                         }),
                                                                 )
                                                         })),
                                                 ),
                                         )
                                         .child(self.render_switch_row(
-                                            "HOME CARDS",
+                                            tr("HOME CARDS"),
                                             "st-home-hover-info-tog",
-                                            "Info on hover",
-                                            "Rest the pointer on a Home card to see its synopsis and languages",
+                                            tr("Info on hover"),
+                                            tr("Rest the pointer on a Home card to see its synopsis and languages"),
                                             home_prefs.home_hover_info,
-                                            ("On", "Off"),
+                                            (tr("On"), tr("Off")),
                                             CrustyFinState::set_home_hover_info,
                                             &metrics,
                                             ui_scale,
                                             cx,
                                         ))
                                         .child(self.render_switch_row(
-                                            "SHOWS TAB",
+                                            tr("SHOWS TAB"),
                                             "st-shows-nextup-tog",
-                                            "Next Up",
-                                            "Episodes to watch next, above the shows",
+                                            tr("Next Up"),
+                                            tr("Episodes to watch next, above the shows"),
                                             home_prefs.shows_next_up,
-                                            ("Visible", "Hidden"),
+                                            (tr("Visible"), tr("Hidden")),
                                             CrustyFinState::set_shows_next_up_visible,
                                             &metrics,
                                             ui_scale,
@@ -3748,7 +3825,7 @@ impl Render for SettingsModal {
                                                                 .text_size(px(metrics.t(12.)))
                                                                 .font_weight(gpui::FontWeight::BOLD)
                                                                 .text_color(colors::text_muted())
-                                                                .child("DISPLAY RESOLUTION SCALING"),
+                                                                .child(tr("DISPLAY RESOLUTION SCALING")),
                                                         )
                                                         .child(
                                                             div()
@@ -3756,7 +3833,7 @@ impl Render for SettingsModal {
                                                                 .text_size(px(metrics.t(11.)))
                                                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                                                 .text_color(colors::emerald_light())
-                                                                .child(format!("Active: {}%", scale_pct)),
+                                                                .child(trf("Active: {}%", &[&scale_pct])),
                                                         ),
                                                 )
                                                 .child(
@@ -3806,7 +3883,7 @@ impl Render for SettingsModal {
                                                                 .text_size(px(metrics.t(12.)))
                                                                 .font_weight(gpui::FontWeight::BOLD)
                                                                 .text_color(colors::text_muted())
-                                                                .child("FONT SIZE SCALING"),
+                                                                .child(tr("FONT SIZE SCALING")),
                                                         )
                                                         .child(
                                                             div()
@@ -3814,14 +3891,14 @@ impl Render for SettingsModal {
                                                                 .text_size(px(metrics.t(11.)))
                                                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                                                 .text_color(colors::emerald_light())
-                                                                .child(format!("Text: {}%", font_pct)),
+                                                                .child(trf("Text: {}%", &[&font_pct])),
                                                         ),
                                                 )
                                                 .child(
                                                     div()
                                                         .text_size(px(metrics.t(11.)))
                                                         .text_color(colors::text_subtle())
-                                                        .child("Scale reading & label sizes independently without enlarging cards, nav bars, or grid columns."),
+                                                        .child(tr("Scale reading & label sizes independently without enlarging cards, nav bars, or grid columns.")),
                                                 )
                                                 .child(
                                                     div()
@@ -3862,7 +3939,7 @@ impl Render for SettingsModal {
                                                         .text_size(px(metrics.t(12.)))
                                                         .font_weight(gpui::FontWeight::BOLD)
                                                         .text_color(colors::text_muted())
-                                                        .child("HERO HEIGHT & CARD SIZE"),
+                                                        .child(tr("HERO HEIGHT & CARD SIZE")),
                                                 )
                                                 .child(
                                                     div()
@@ -3876,8 +3953,8 @@ impl Render for SettingsModal {
                                                         .gap(px(metrics.s(12.)))
                                                         .child(self.render_hero_height_slider_row(
                                                             "st-home-hero",
-                                                            "Home hero height",
-                                                            "Adjust the height of the Spotlight hero banner on Home.",
+                                                            tr("Home hero height"),
+                                                            tr("Adjust the height of the Spotlight hero banner on Home."),
                                                             home_prefs.home_hero_height_pct,
                                                             ThemeSlider::HomeHeroHeight,
                                                             self.home_hero_slider_bounds.clone(),
@@ -3887,8 +3964,8 @@ impl Render for SettingsModal {
                                                         .child(div().h(px(1.)).bg(colors::border_faint()))
                                                         .child(self.render_hero_height_slider_row(
                                                             "st-details-hero",
-                                                            "Details backdrop height",
-                                                            "Independently scale the header backdrop on Movie, Series, and Episode pages.",
+                                                            tr("Details backdrop height"),
+                                                            tr("Independently scale the header backdrop on Movie, Series, and Episode pages."),
                                                             home_prefs.details_hero_height_pct,
                                                             ThemeSlider::DetailsHeroHeight,
                                                             self.details_hero_slider_bounds.clone(),
@@ -3898,8 +3975,8 @@ impl Render for SettingsModal {
                                                         .child(div().h(px(1.)).bg(colors::border_faint()))
                                                         .child(self.render_hero_height_slider_row(
                                                             "st-home-cards",
-                                                            "Home card size",
-                                                            "Make the cards in Home's rows smaller to fit more on screen, or larger.",
+                                                            tr("Home card size"),
+                                                            tr("Make the cards in Home's rows smaller to fit more on screen, or larger."),
                                                             home_prefs.home_card_size_pct,
                                                             ThemeSlider::HomeCardSize,
                                                             self.home_card_slider_bounds.clone(),
@@ -3977,7 +4054,7 @@ impl Render for SettingsModal {
                                                     .text_size(px(metrics.t(12.)))
                                                     .font_weight(gpui::FontWeight::BOLD)
                                                     .text_color(colors::text_muted())
-                                                    .child("PLAYBACK PLAYER MODE"),
+                                                    .child(tr("PLAYBACK PLAYER MODE")),
                                             )
                                             .child(
                                                 div()
@@ -3986,7 +4063,7 @@ impl Render for SettingsModal {
                                                     .gap(px(metrics.s(8.)))
                                                     .child(option_pill(
                                                         "st-mode-inbuilt".into(),
-                                                        "Inbuilt Player (Inside Window)",
+                                                        tr("Inbuilt Player (Inside Window)"),
                                                         is_inbuilt_mode,
                                                         ui_scale,
                                                         cx.listener(|this, _, _, cx| {
@@ -4000,7 +4077,7 @@ impl Render for SettingsModal {
                                                     ))
                                                     .child(option_pill(
                                                         "st-mode-external".into(),
-                                                        "System / External Player",
+                                                        tr("System / External Player"),
                                                         !is_inbuilt_mode,
                                                         ui_scale,
                                                         cx.listener(|this, _, _, cx| {
@@ -4019,9 +4096,9 @@ impl Render for SettingsModal {
                                                     .text_size(px(metrics.t(11.)))
                                                     .text_color(colors::text_muted())
                                                     .child(if is_inbuilt_mode {
-                                                        "Streams video directly inside the CrustyFin window using libmpv with integrated seek, audio, and subtitle controls."
+                                                        tr("Streams video directly inside the CrustyFin window using libmpv with integrated seek, audio, and subtitle controls.")
                                                     } else {
-                                                        "Launches an external player installed on your machine (MPV, VLC, MPC-HC, PotPlayer, IINA, or a custom binary)."
+                                                        tr("Launches an external player installed on your machine (MPV, VLC, MPC-HC, PotPlayer, IINA, or a custom binary).")
                                                     }),
                                             )
                                             .when(!is_inbuilt_mode, |card| {
@@ -4043,9 +4120,9 @@ impl Render for SettingsModal {
                                                                         .text_size(px(metrics.t(11.)))
                                                                         .font_weight(gpui::FontWeight::BOLD)
                                                                         .text_color(colors::text_muted())
-                                                                        .child(format!(
+                                                                        .child(trf(
                                                                             "INSTALLED SYSTEM PLAYERS ({} FOUND)",
-                                                                            system_players.len()
+                                                                            &[&system_players.len()],
                                                                         )),
                                                                 )
                                                                 .child(
@@ -4064,7 +4141,7 @@ impl Render for SettingsModal {
                                                                         .on_click(cx.listener(|this, _, _, cx| {
                                                                             this.rescan_system_players(cx);
                                                                         }))
-                                                                        .child("Rescan"),
+                                                                        .child(tr("Rescan")),
                                                                 ),
                                                         )
                                                         .child(
@@ -4074,7 +4151,7 @@ impl Render for SettingsModal {
                                                                 .gap(px(metrics.s(8.)))
                                                                 .child(option_pill(
                                                                     "st-ext-auto".into(),
-                                                                    "Auto (Prefer MPV)",
+                                                                    tr("Auto (Prefer MPV)"),
                                                                     ext_id.eq_ignore_ascii_case("auto") || ext_id.is_empty(),
                                                                     ui_scale,
                                                                     cx.listener(|this, _, _, cx| {
@@ -4108,7 +4185,7 @@ impl Render for SettingsModal {
                                                                 }))
                                                                 .child(option_pill(
                                                                     "st-ext-custom".into(),
-                                                                    "Custom Executable",
+                                                                    tr("Custom Executable"),
                                                                     custom_selected,
                                                                     ui_scale,
                                                                     cx.listener(|this, _, _, cx| {
@@ -4164,7 +4241,7 @@ impl Render for SettingsModal {
                                                                             .on_click(cx.listener(|this, _, _, cx| {
                                                                                 this.save_custom_player_path(cx);
                                                                             }))
-                                                                            .child("Save Path"),
+                                                                            .child(tr("Save Path")),
                                                                     ),
                                                             )
                                                         }),
@@ -4204,7 +4281,7 @@ impl Render for SettingsModal {
                                                                     .text_size(px(metrics.t(12.)))
                                                                     .font_weight(gpui::FontWeight::BOLD)
                                                                     .text_color(colors::text_muted())
-                                                                    .child("INBUILT ENGINE (LIBMPV)"),
+                                                                    .child(tr("INBUILT ENGINE (LIBMPV)")),
                                                             )
                                                             .child(
                                                                 div()
@@ -4232,7 +4309,7 @@ impl Render for SettingsModal {
                                                                     .child(if libmpv_ready {
                                                                         libmpv_status.source.label()
                                                                     } else {
-                                                                        "Not Installed"
+                                                                        tr("Not Installed")
                                                                     }),
                                                             )
                                                             .when_some(libmpv_status.version.clone(), |r, ver| {
@@ -4254,13 +4331,13 @@ impl Render for SettingsModal {
                                                                 let primary_cta = !libmpv_ready || libmpv_has_update;
                                                                 let lib_t = transitions::is_hover_animated("st-libmpv-install");
                                                                 let btn_label = if libmpv_installing {
-                                                                    "Installing..."
+                                                                    tr("Installing...")
                                                                 } else if !libmpv_ready {
-                                                                    "Install Inbuilt Engine"
+                                                                    tr("Install Inbuilt Engine")
                                                                 } else if libmpv_has_update {
-                                                                    "Update Inbuilt"
+                                                                    tr("Update Inbuilt")
                                                                 } else {
-                                                                    "Reinstall"
+                                                                    tr("Reinstall")
                                                                 };
                                                                 div()
                                                                     .id("st-libmpv-install")
@@ -4358,7 +4435,7 @@ impl Render for SettingsModal {
                                                                         0.20,
                                                                     ))
                                                                     .child(icon(IconName::RefreshCw, metrics.s(11.), colors::text_muted()))
-                                                                    .child(if libmpv_checking { "Checking..." } else { "Check" })
+                                                                    .child(if libmpv_checking { tr("Checking...") } else { tr("Check") })
                                                             }),
                                                     ),
                                             )
@@ -4370,13 +4447,13 @@ impl Render for SettingsModal {
                                                     .truncate()
                                                     .child(ellipsis(ellipsize_middle(
                                                         &match &libmpv_status.path {
-                                                            Some(p) => format!("Library: {}", p),
+                                                            Some(p) => trf("Library: {}", &[p]),
                                                             None if mpv_runner::libmpv_package_hint().is_some() => {
-                                                                "Not installed".to_string()
+                                                                tr("Not installed").to_string()
                                                             }
-                                                            None => format!(
+                                                            None => trf(
                                                                 "Not installed — installs to {}",
-                                                                libmpv_status.managed_dir.display()
+                                                                &[&libmpv_status.managed_dir.display()],
                                                             ),
                                                         },
                                                         engine_card_path_chars(&metrics),
@@ -4389,7 +4466,7 @@ impl Render for SettingsModal {
                                                         .map(|b| format!(" ({:.1} MB)", b as f64 / 1_048_576.0))
                                                         .unwrap_or_default();
                                                     (
-                                                        format!("Official build: {} — {}{}", rel.tag_name, rel.asset_name, sz),
+                                                        trf("Official build: {} — {}{}", &[&rel.tag_name, &rel.asset_name, &sz]),
                                                         false,
                                                     )
                                                 })
@@ -4436,7 +4513,7 @@ impl Render for SettingsModal {
                                                                     .text_size(px(metrics.t(12.)))
                                                                     .font_weight(gpui::FontWeight::BOLD)
                                                                     .text_color(colors::text_muted())
-                                                                    .child("MPV CLI PLAYER (EXTERNAL)"),
+                                                                    .child(tr("MPV CLI PLAYER (EXTERNAL)")),
                                                             )
                                                             .child(
                                                                 div()
@@ -4503,13 +4580,13 @@ impl Render for SettingsModal {
                                                                 let primary_cta = !mpv_is_installed || mpv_has_update;
                                                                 let inst_t = transitions::is_hover_animated("st-mpv-install");
                                                                 let btn_label = if mpv_installing {
-                                                                    "Installing..."
+                                                                    tr("Installing...")
                                                                 } else if !mpv_is_installed {
-                                                                    "Install MPV"
+                                                                    tr("Install MPV")
                                                                 } else if mpv_has_update {
-                                                                    "Update MPV"
+                                                                    tr("Update MPV")
                                                                 } else {
-                                                                    "Reinstall Managed"
+                                                                    tr("Reinstall Managed")
                                                                 };
                                                                 div()
                                                                     .id("st-mpv-install")
@@ -4643,7 +4720,7 @@ impl Render for SettingsModal {
                                                                             chk_t,
                                                                         ),
                                                                     ))
-                                                                    .child(if mpv_checking { "Checking..." } else { "Check" })
+                                                                    .child(if mpv_checking { tr("Checking...") } else { tr("Check") })
                                                             })
                                                             .child({
                                                                 let fld_t = transitions::is_hover_animated("st-mpv-folder");
@@ -4705,10 +4782,10 @@ impl Render for SettingsModal {
                                                     .truncate()
                                                     .child(ellipsis(ellipsize_middle(
                                                         &match &mpv_status.path {
-                                                            Some(p) => format!("Binary: {}", p),
-                                                            None => format!(
+                                                            Some(p) => trf("Binary: {}", &[p]),
+                                                            None => trf(
                                                                 "Not installed — will install to {}",
-                                                                mpv_status.managed_dir.display()
+                                                                &[&mpv_status.managed_dir.display()],
                                                             ),
                                                         },
                                                         engine_card_path_chars(&metrics),
@@ -4721,9 +4798,9 @@ impl Render for SettingsModal {
                                                         .map(|b| format!(" ({:.1} MB)", b as f64 / 1_048_576.0))
                                                         .unwrap_or_default();
                                                     (
-                                                        format!(
+                                                        trf(
                                                             "Latest official build: {} — {}{}",
-                                                            rel.tag_name, rel.asset_name, sz
+                                                            &[&rel.tag_name, &rel.asset_name, &sz],
                                                         ),
                                                         false,
                                                     )
@@ -4777,7 +4854,7 @@ impl Render for SettingsModal {
                                                                     .text_size(px(metrics.t(12.)))
                                                                     .font_weight(gpui::FontWeight::BOLD)
                                                                     .text_color(colors::text_muted())
-                                                                    .child("CRUSTYFIN APP UPDATES"),
+                                                                    .child(tr("CRUSTYFIN APP UPDATES")),
                                                             )
                                                             .child(
                                                                 div()
@@ -4843,9 +4920,9 @@ impl Render for SettingsModal {
                                                                         ))
                                                                         .child(icon(IconName::CloudDownload, metrics.s(12.), colors::on_accent()))
                                                                         .child(if app_installing {
-                                                                            "Updating...".to_string()
+                                                                            tr("Updating...").to_string()
                                                                         } else {
-                                                                            format!("Update to {}", tag)
+                                                                            trf("Update to {}", &[&tag])
                                                                         }),
                                                                 )
                                                             })
@@ -4906,9 +4983,9 @@ impl Render for SettingsModal {
                                                                         ),
                                                                     ))
                                                                     .child(if app_checking {
-                                                                        "Checking..."
+                                                                        tr("Checking...")
                                                                     } else {
-                                                                        "Check GitHub"
+                                                                        tr("Check GitHub")
                                                                     })
                                                             })
                                                             .child({
@@ -4955,7 +5032,7 @@ impl Render for SettingsModal {
                                                                         colors::hover_glow(),
                                                                         0.20,
                                                                     ))
-                                                                    .child("GitHub Releases ↗")
+                                                                    .child(tr("GitHub Releases ↗"))
                                                             }),
                                                     ),
                                             )
@@ -4971,7 +5048,7 @@ impl Render for SettingsModal {
                                                     )
                                                 } else if app_checking {
                                                     (
-                                                        "Checking GitHub Releases (github.com/denindavis01/CrustyFin)...".into(),
+                                                        tr("Checking GitHub Releases (github.com/denindavis01/CrustyFin)...").into(),
                                                         colors::text_muted(),
                                                     )
                                                 } else if let Some(u) = &app_update {
@@ -4988,30 +5065,30 @@ impl Render for SettingsModal {
                                                         };
                                                         if u.update_available {
                                                             (
-                                                                format!(
+                                                                trf(
                                                                     "New release {} available (current v{}){}{}",
-                                                                    tag, u.current_version, date_s, asset_s
+                                                                    &[&tag, &u.current_version, &date_s, &asset_s],
                                                                 ),
                                                                 colors::emerald_light(),
                                                             )
                                                         } else {
                                                             (
-                                                                format!(
+                                                                trf(
                                                                     "Up to date — GitHub latest is {}{}",
-                                                                    tag, date_s
+                                                                    &[&tag, &date_s],
                                                                 ),
                                                                 colors::emerald_light(),
                                                             )
                                                         }
                                                     } else {
                                                         (
-                                                            "No GitHub releases found yet.".into(),
+                                                            tr("No GitHub releases found yet.").into(),
                                                             colors::text_muted(),
                                                         )
                                                     }
                                                 } else {
                                                     (
-                                                        format!("Checks {} on GitHub for new releases.", GITHUB_RELEASES_URL),
+                                                        trf("Checks {} on GitHub for new releases.", &[&GITHUB_RELEASES_URL]),
                                                         colors::text_muted(),
                                                     )
                                                 };
@@ -5031,7 +5108,7 @@ impl Render for SettingsModal {
                                                     .text_size(px(crate::ui::theme::ft(12.)))
                                                     .font_weight(gpui::FontWeight::BOLD)
                                                     .text_color(colors::text_muted())
-                                                    .child("HARDWARE VIDEO DECODING (--hwdec)"),
+                                                    .child(tr("HARDWARE VIDEO DECODING (--hwdec)")),
                                             )
                                             .child(
                                                 div()
@@ -5075,14 +5152,14 @@ impl Render for SettingsModal {
                                                     .text_size(px(crate::ui::theme::ft(12.)))
                                                     .font_weight(gpui::FontWeight::BOLD)
                                                     .text_color(colors::text_muted())
-                                                    .child("DEMUXER RAM CACHE BUFFER"),
+                                                    .child(tr("DEMUXER RAM CACHE BUFFER")),
                                             )
                                             .child(
                                                 div()
                                                     .flex()
                                                     .gap(px(8.))
                                                     .children(
-                                                        [("512", "512 MB"), ("1024", "1024 MB"), ("2048", "2048 MB (Max)")]
+                                                        [("512", tr("512 MB")), ("1024", tr("1024 MB")), ("2048", tr("2048 MB (Max)"))]
                                                             .into_iter()
                                                             .map(|(val, label)| {
                                                                 let active = mpv.cache_size == val;
@@ -5139,13 +5216,13 @@ impl Render for SettingsModal {
                                                             .text_size(px(crate::ui::theme::ft(13.)))
                                                             .font_weight(gpui::FontWeight::BOLD)
                                                             .text_color(colors::text_primary())
-                                                            .child("HDMI / Optical Bitstream Passthrough"),
+                                                            .child(tr("HDMI / Optical Bitstream Passthrough")),
                                                     )
                                                     .child(
                                                         div()
                                                             .text_size(px(crate::ui::theme::ft(12.)))
                                                             .text_color(colors::text_muted())
-                                                            .child("Pass TrueHD, Atmos, DTS-HD MA, EAC3 & AC3 directly to AVR"),
+                                                            .child(tr("Pass TrueHD, Atmos, DTS-HD MA, EAC3 & AC3 directly to AVR")),
                                                     ),
                                             )
                                             .child(
@@ -5165,7 +5242,7 @@ impl Render for SettingsModal {
                                                     } else {
                                                         colors::text_muted()
                                                     })
-                                                    .child(if mpv.audio_passthrough { "ENABLED" } else { "DISABLED" }),
+                                                    .child(if mpv.audio_passthrough { tr("ENABLED") } else { tr("DISABLED") }),
                                             ),
                                     )
                                 }
@@ -5665,14 +5742,14 @@ fn series_intro_row(
         )
         .child(option_pill(
             SharedString::from(format!("st-intro-show-auto-{}", series_id)),
-            "Skip automatically",
+            tr("Skip automatically"),
             choice.auto_skip,
             ui_scale,
             cx.listener(set_choice(series_id.clone(), Some(true))),
         ))
         .child(option_pill(
             SharedString::from(format!("st-intro-show-ask-{}", series_id)),
-            "Ask",
+            tr("Ask"),
             !choice.auto_skip,
             ui_scale,
             cx.listener(set_choice(series_id.clone(), Some(false))),

@@ -2,6 +2,7 @@ use gpui::{
     AnimationExt, AppContext, Context, CursorStyle, Entity, Focusable, IntoElement, KeyDownEvent,
     ObjectFit, SharedString, SharedUri, Subscription, Window, div, img, prelude::*, px,
 };
+use crate::i18n::tr;
 use crate::ui::widgets::ellipsis_text::ellipsis;
 use std::collections::HashSet;
 
@@ -22,7 +23,7 @@ impl QuickSearchModal {
     pub fn new(app_state: Entity<CrustyFinState>, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| {
             TextInput::new(cx)
-                .with_placeholder("Search movies, TV series, episodes, YouTube, music...")
+                .with_placeholder(tr("Search movies, TV series, episodes, YouTube, music..."))
                 .text_size(px(crate::ui::theme::ft(15.)))
         });
         let sub = cx.subscribe(&input, |this, _, ev: &TextInputEvent, cx| match ev {
@@ -200,7 +201,7 @@ impl Render for QuickSearchModal {
                                         .text_center()
                                         .text_size(px(crate::ui::theme::ft(13.)))
                                         .text_color(colors::text_muted())
-                                        .child("No library matches found"),
+                                        .child(tr("No library matches found")),
                                 )
                             })
                             .children(results.into_iter().enumerate().map(|(i, item)| {
@@ -209,13 +210,13 @@ impl Render for QuickSearchModal {
                                 let m_play = item.clone();
                                 let kind = item.media_type.as_deref().unwrap_or("Movie");
                                 let (badge_txt, badge_fg, badge_bg) = if kind.eq_ignore_ascii_case("Series") {
-                                    ("Series", colors::purple_light(), gpui::rgba(0xA855F722).into())
+                                    (tr("Series"), colors::purple_light(), gpui::rgba(0xA855F722).into())
                                 } else if kind.eq_ignore_ascii_case("Video") {
                                     ("YouTube", colors::red_light(), colors::red_tint())
                                 } else if kind.eq_ignore_ascii_case("Audio") || kind.eq_ignore_ascii_case("MusicAlbum") {
-                                    ("Music", colors::indigo_pill(), gpui::rgba(0x5C5BF524).into())
+                                    (tr("Music"), colors::indigo_pill(), gpui::rgba(0x5C5BF524).into())
                                 } else {
-                                    ("Movie", colors::blue_light(), colors::blue_tint())
+                                    (tr("Movie"), colors::blue_light(), colors::blue_tint())
                                 };
 
                                 div()
@@ -361,7 +362,7 @@ impl Render for QuickSearchModal {
                                                         });
                                                     }))
                                                     .child(icon(IconName::PlayFilled, 10., colors::on_accent()))
-                                                    .child("Play"),
+                                                    .child(tr("Play")),
                                             )
                                         },
                                     )
@@ -380,8 +381,8 @@ impl Render for QuickSearchModal {
                             .gap(px(16.))
                             .text_size(px(crate::ui::theme::ft(11.)))
                             .text_color(colors::text_muted())
-                            .child("↑↓ Navigate")
-                            .child("↵ Open Details"),
+                            .child(tr("↑↓ Navigate"))
+                            .child(tr("↵ Open Details")),
                     )
                     .with_animation(
                         "qs-fade-in",

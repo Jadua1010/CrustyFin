@@ -2,6 +2,7 @@ use gpui::{
     CursorStyle, Entity, IntoElement, ObjectFit, SharedString, SharedUri, div, img, prelude::*, px,
 };
 
+use crate::i18n::{tr, trf};
 use crate::backend::models::LiveTvChannel;
 use crate::ui::app_state::CrustyFinState;
 use crate::ui::icons::{IconName, icon, spinner};
@@ -18,7 +19,7 @@ pub fn render_live_tv_catalog(
     entity: Entity<CrustyFinState>,
     metrics: &DisplayMetrics,
 ) -> impl IntoElement {
-    let title = state.active_view_title("Live TV");
+    let title = state.active_view_title(tr("Live TV"));
     let channels = &state.live_tv_channels;
     let loading = state.live_tv_loading && channels.is_empty();
     let now = chrono::Utc::now();
@@ -47,22 +48,22 @@ pub fn render_live_tv_catalog(
                     .border_color(colors::border_subtle())
                     .text_size(px(crate::ui::theme::ft(11.)))
                     .text_color(colors::text_muted())
-                    .child(format!("{} channels", channels.len())),
+                    .child(trf("{} channels", &[&channels.len()])),
             )
         });
 
     let body = if loading {
-        notice(IconName::Loader2, "Loading channels…", None).into_any_element()
+        notice(IconName::Loader2, tr("Loading channels…"), None).into_any_element()
     } else if let Some(err) = state.live_tv_error.as_ref().filter(|_| channels.is_empty()) {
         let st = entity.clone();
-        notice(IconName::AlertCircle, "Couldn't load Live TV", Some(err.clone()))
+        notice(IconName::AlertCircle, tr("Couldn't load Live TV"), Some(err.clone()))
             .child(retry_button(move |cx| st.update(cx, |s, cx| s.load_live_tv(cx))))
             .into_any_element()
     } else if channels.is_empty() {
         notice(
             IconName::Radio,
-            "No channels",
-            Some("Set up a tuner and a guide under Dashboard → Live TV on your server, then refresh.".into()),
+            tr("No channels"),
+            Some(tr("Set up a tuner and a guide under Dashboard → Live TV on your server, then refresh.").into()),
         )
         .into_any_element()
     } else {
@@ -188,7 +189,7 @@ fn channel_card(
                                 .font_weight(gpui::FontWeight::EXTRA_BOLD)
                                 .text_color(colors::white())
                                 .child(div().size(px(6.)).rounded(radii::pill()).bg(gpui::rgb(0xEF4444)))
-                                .child("LIVE"),
+                                .child(tr("LIVE")),
                         )
                         .when_some(progress, |d, frac| {
                             d.child(
@@ -221,7 +222,7 @@ fn channel_card(
                                             14.,
                                             colors::white(),
                                         ))
-                                        .child("Tuning…")
+                                        .child(tr("Tuning…"))
                                 })
                                 .when(!tuning, |d| {
                                     d.opacity(t * 0.96).child(
@@ -277,7 +278,7 @@ fn channel_card(
                             .flatten()
                             .collect::<Vec<_>>()
                             .join(" · "),
-                            None => "No guide information".to_string(),
+                            None => tr("No guide information").to_string(),
                         })),
                 ),
         )
@@ -343,5 +344,5 @@ fn retry_button(on_click: impl Fn(&mut gpui::App) + 'static) -> impl IntoElement
             transitions::set_target("live-retry", if *h { 1.0 } else { 0.0 }, 150, window, cx);
         })
         .on_click(move |_, _, cx| on_click(cx))
-        .child("Try again")
+        .child(tr("Try again"))
 }

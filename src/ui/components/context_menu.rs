@@ -3,6 +3,7 @@ use gpui::{
     Window, div, prelude::*, px,
 };
 
+use crate::i18n::tr;
 use crate::backend::models::federated_source_labels;
 
 use crate::backend::normalizer::{build_stream_url_with_options, redact_url_token};
@@ -189,7 +190,7 @@ pub fn render_context_menu(
                             .text_size(px(crate::ui::theme::ft(10.)))
                             .font_weight(gpui::FontWeight::BOLD)
                             .text_color(colors::text_subtle())
-                            .child("PLAY VERSION"),
+                            .child(tr("PLAY VERSION")),
                     )
                     .children(versions.iter().enumerate().map(|(idx, (sid, label))| {
                         let st = entity.clone();
@@ -219,7 +220,7 @@ pub fn render_context_menu(
                             .py(px(9.))
                             .text_size(px(crate::ui::theme::ft(12.)))
                             .text_color(colors::text_muted())
-                            .child("No actions available"),
+                            .child(tr("No actions available")),
                     )
                 })
                 .when(can_open_series, |col| {
@@ -228,7 +229,7 @@ pub fn render_context_menu(
                     col.child(ctx_row(
                         "ctx-go-to-series",
                         IconName::Tv,
-                        "Go to Series",
+                        tr("Go to Series"),
                         move |cx| {
                             st.update(cx, |s, cx| {
                                 s.context_menu = None;
@@ -243,7 +244,7 @@ pub fn render_context_menu(
                     col.child(ctx_row(
                         "ctx-remove-continue-watching",
                         IconName::X,
-                        "Remove from Continue Watching",
+                        tr("Remove from Continue Watching"),
                         move |cx| {
                             st.update(cx, |s, cx| {
                                 s.context_menu = None;
@@ -258,7 +259,7 @@ pub fn render_context_menu(
                     col.child(ctx_row(
                         "ctx-remove-next-up",
                         IconName::X,
-                        "Remove from Next Up",
+                        tr("Remove from Next Up"),
                         move |cx| {
                             st.update(cx, |s, cx| {
                                 s.context_menu = None;
@@ -270,7 +271,7 @@ pub fn render_context_menu(
                 .when(show_admin, |col| col.child(ctx_row(
                     "ctx-edit-images",
                     IconName::Image,
-                    "Edit images",
+                    tr("Edit images"),
                     {
                         let st = entity.clone();
                         let item_id = admin_id.clone();
@@ -294,7 +295,7 @@ pub fn render_context_menu(
                 .when(show_admin, |col| col.child(ctx_row(
                     "ctx-edit-metadata",
                     IconName::Edit3,
-                    "Edit metadata",
+                    tr("Edit metadata"),
                     {
                         let st = entity.clone();
                         let item_id = admin_id.clone();
@@ -319,7 +320,7 @@ pub fn render_context_menu(
                 .when(show_admin, |col| col.child(ctx_row(
                     "ctx-identify",
                     IconName::Search,
-                    "Identify",
+                    tr("Identify"),
                     {
                         let st = entity.clone();
                         let item_id = admin_id.clone();
@@ -348,7 +349,7 @@ pub fn render_context_menu(
                     col.child(ctx_row(
                         "ctx-media-info",
                         IconName::Info,
-                        "Media Info",
+                        tr("Media Info"),
                         move |cx| {
                             st.update(cx, |s, cx| {
                                 s.context_menu = None;
@@ -361,7 +362,7 @@ pub fn render_context_menu(
                 .when(show_admin, |col| col.child(ctx_row(
                     "ctx-refresh-meta",
                     IconName::RefreshCw,
-                    "Refresh metadata",
+                    tr("Refresh metadata"),
                     {
                         let st = entity.clone();
                         let item_c = item.clone();
@@ -385,7 +386,7 @@ pub fn render_context_menu(
                         .child(ctx_row(
                             "ctx-copy-url",
                             IconName::Copy,
-                            "Copy Stream URL",
+                            tr("Copy Stream URL"),
                             {
                                 let st = entity.clone();
                                 let url_opt = stream_url;
@@ -395,12 +396,12 @@ pub fn render_context_menu(
                                         cx.write_to_clipboard(ClipboardItem::new_string(safe));
                                         st.update(cx, |s, cx| {
                                             s.context_menu = None;
-                                            s.show_toast("Copied stream URL (token omitted) to clipboard", false, cx);
+                                            s.show_toast(tr("Copied stream URL (token omitted) to clipboard"), false, cx);
                                         });
                                     } else {
                                         st.update(cx, |s, cx| {
                                             s.context_menu = None;
-                                            s.show_toast("No active session for stream URL", true, cx);
+                                            s.show_toast(tr("No active session for stream URL"), true, cx);
                                         });
                                     }
                                 }
@@ -592,7 +593,7 @@ pub fn render_text_input_context_menu(
                 .child(ctx_row_window(
                     "txt-ctx-cut",
                     IconName::Trash2,
-                    "Cut",
+                    tr("Cut"),
                     !has_sel || is_pw,
                     move |_, window, cx| {
                         inp_cut.update(cx, |i, cx| {
@@ -608,7 +609,7 @@ pub fn render_text_input_context_menu(
                 .child(ctx_row_window(
                     "txt-ctx-copy",
                     IconName::Copy,
-                    "Copy",
+                    tr("Copy"),
                     !has_sel || is_pw,
                     move |_, _, cx| {
                         inp_copy.update(cx, |i, cx| {
@@ -623,7 +624,7 @@ pub fn render_text_input_context_menu(
                 .child(ctx_row_window(
                     "txt-ctx-paste",
                     IconName::Edit3,
-                    "Paste",
+                    tr("Paste"),
                     !has_clip,
                     move |_, window, cx| {
                         inp_paste.update(cx, |i, cx| {
@@ -640,7 +641,7 @@ pub fn render_text_input_context_menu(
                 .child(ctx_row_window(
                     "txt-ctx-select-all",
                     IconName::CheckCircle2,
-                    "Select All",
+                    tr("Select All"),
                     is_empty,
                     move |_, window, cx| {
                         inp_sel.update(cx, |i, cx| {
@@ -656,7 +657,7 @@ pub fn render_text_input_context_menu(
                 .child(ctx_row_window(
                     "txt-ctx-clear",
                     IconName::X,
-                    "Clear",
+                    tr("Clear"),
                     is_empty,
                     move |_, window, cx| {
                         inp_clr.update(cx, |i, cx| {

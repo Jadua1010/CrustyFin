@@ -2,6 +2,7 @@ use gpui::{
     CursorStyle, Entity, IntoElement, MouseButton, SharedString, div, linear_color_stop,
     linear_gradient, prelude::*, px,
 };
+use crate::i18n::{tr, trf};
 use crate::ui::widgets::ellipsis_text::ellipsis;
 
 use crate::ui::app_state::{
@@ -25,7 +26,7 @@ pub fn render_shows_catalog(
 ) -> impl IntoElement {
     let source_items = state.active_shows_items();
     let is_loading = state.active_shows_loading();
-    let header_title = state.active_view_title("TV Shows");
+    let header_title = state.active_view_title(tr("TV Shows"));
     let filtered = filter_and_sort_catalog(
         source_items,
         state.shows_filter,
@@ -77,7 +78,7 @@ pub fn render_shows_catalog(
                                     .text_size(px(sec_title_px))
                                     .font_weight(gpui::FontWeight::BOLD)
                                     .text_color(colors::text_primary())
-                                    .child("Next Up"),
+                                    .child(tr("Next Up")),
                             )
                             .child(
                                 div()
@@ -434,7 +435,7 @@ pub fn render_shows_catalog(
                                 .line_height(px(metrics.lh(14.)))
                                 .font_weight(gpui::FontWeight::MEDIUM)
                                 .text_color(colors::text_muted())
-                                .child(format!("{} series", filtered.len())),
+                                .child(trf("{} series", &[&filtered.len()])),
                         ),
                 )
                 .child(
@@ -462,7 +463,7 @@ pub fn render_shows_catalog(
                                 .gap(px(2.))
                                 .child(filter_pill(
                                     "shw-f-all",
-                                    "All",
+                                    tr("All"),
                                     state.shows_filter == CatalogFilterMode::All,
                                     move |cx| {
                                         st_all.update(cx, |s, cx| {
@@ -473,7 +474,7 @@ pub fn render_shows_catalog(
                                 ))
                                 .child(filter_pill(
                                     "shw-f-unw",
-                                    "Unwatched",
+                                    tr("Unwatched"),
                                     state.shows_filter == CatalogFilterMode::Unwatched,
                                     move |cx| {
                                         st_unw.update(cx, |s, cx| {
@@ -484,7 +485,7 @@ pub fn render_shows_catalog(
                                 ))
                                 .child(filter_pill(
                                     "shw-f-fav",
-                                    "Favorites",
+                                    tr("Favorites"),
                                     state.shows_filter == CatalogFilterMode::Favorites,
                                     move |cx| {
                                         st_fav.update(cx, |s, cx| {
@@ -506,7 +507,7 @@ pub fn render_shows_catalog(
                     .gap(px(8.))
                     .child(genre_pill(
                         "shw-gen-all",
-                        "All Genres",
+                        tr("All Genres"),
                         state.shows_genre.is_none(),
                         move |cx| {
                             st_gen_all.update(cx, |s, cx| {
@@ -569,7 +570,7 @@ pub fn render_shows_catalog(
                                 .text_size(px(crate::ui::theme::ft(15.)))
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .text_color(colors::text_secondary())
-                                .child("No matching TV shows found"),
+                                .child(tr("No matching TV shows found")),
                         ),
                 )
             } else {
@@ -608,9 +609,9 @@ pub fn render_shows_catalog(
                                 div()
                                     .text_size(px(crate::ui::theme::ft(12.)))
                                     .text_color(colors::text_muted())
-                                    .child(format!(
+                                    .child(trf(
                                         "Showing {} of {} series",
-                                        visible_limit, total_filtered
+                                        &[&visible_limit, &total_filtered],
                                     )),
                             )
                             .child({
@@ -659,7 +660,7 @@ pub fn render_shows_catalog(
                                         colors::hover_glow(),
                                         0.24,
                                     ))
-                                    .child("Load More")
+                                    .child(tr("Load More"))
                             }),
                     )
                 })

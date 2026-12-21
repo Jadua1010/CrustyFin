@@ -5,6 +5,7 @@
 //! goes on whichever side of the card has room, measured from where the card was last drawn, and
 //! is kept inside the window.
 
+use crate::i18n::tr;
 use std::cell::RefCell;
 use std::time::{Duration, Instant};
 
@@ -237,10 +238,10 @@ fn panel(item: &MediaItem, info: &HoverInfo, card: Bounds<Pixels>) -> AnyElement
                         )
                     })
                     .when(!l.audio.is_empty(), |d| {
-                        d.child(line("Audio", languages::name_list(&l.audio, 4)))
+                        d.child(line(tr("Audio"), languages::name_list(&l.audio, 4)))
                     })
                     .when(!l.subtitles.is_empty(), |d| {
-                        d.child(line("Subtitles", languages::name_list(&l.subtitles, 4)))
+                        d.child(line(tr("Subtitles"), languages::name_list(&l.subtitles, 4)))
                     }),
             )
         })

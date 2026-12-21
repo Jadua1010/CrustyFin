@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+use crate::i18n::{tr, trf};
 use crate::backend::models::SourceKey;
 
 use gpui::{AppContext, Context, Entity, Pixels, Point, Subscription, WeakEntity};
@@ -108,12 +109,12 @@ pub enum CatalogSortBy {
 impl CatalogSortBy {
     pub fn label(self) -> &'static str {
         match self {
-            Self::TitleAsc => "Title (A–Z)",
-            Self::TitleDesc => "Title (Z–A)",
-            Self::RatingDesc => "Highest Rated",
-            Self::YearDesc => "Release Year (New)",
-            Self::YearAsc => "Release Year (Old)",
-            Self::DurationDesc => "Longest Duration",
+            Self::TitleAsc => tr("Title (A–Z)"),
+            Self::TitleDesc => tr("Title (Z–A)"),
+            Self::RatingDesc => tr("Highest Rated"),
+            Self::YearDesc => tr("Release Year (New)"),
+            Self::YearAsc => tr("Release Year (Old)"),
+            Self::DurationDesc => tr("Longest Duration"),
         }
     }
 
@@ -144,14 +145,14 @@ pub enum MusicSubView {
 impl MusicSubView {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Albums => "Albums",
-            Self::Suggestions => "Suggestions",
-            Self::AlbumArtists => "Album artists",
-            Self::Artists => "Artists",
-            Self::Playlists => "Playlists",
-            Self::Songs => "Songs",
-            Self::Genres => "Genres",
-            Self::Collections => "Collections",
+            Self::Albums => tr("Albums"),
+            Self::Suggestions => tr("Suggestions"),
+            Self::AlbumArtists => tr("Album artists"),
+            Self::Artists => tr("Artists"),
+            Self::Playlists => tr("Playlists"),
+            Self::Songs => tr("Songs"),
+            Self::Genres => tr("Genres"),
+            Self::Collections => tr("Collections"),
         }
     }
 
@@ -239,7 +240,7 @@ pub enum ToastAction {
 impl ToastAction {
     pub fn label(self) -> &'static str {
         match self {
-            Self::UndoRemoval(_) => "Undo",
+            Self::UndoRemoval(_) => tr("Undo"),
         }
     }
 }
@@ -445,6 +446,9 @@ pub struct CrustyFinState {
     next_removal_id: u64,
 }
 
+/// The app setting holding the interface language's code.
+const UI_LANGUAGE_KEY: &str = "ui_language";
+
 impl CrustyFinState {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let cache_dir = default_cache_dir();
@@ -462,6 +466,14 @@ impl CrustyFinState {
         });
         let client_dev_id = cache.get_or_create_device_id();
         set_client_device_id(&client_dev_id);
+        if let Some(lang) = cache
+            .get_setting(UI_LANGUAGE_KEY)
+            .ok()
+            .flatten()
+            .and_then(|code| crate::i18n::Language::from_code(&code))
+        {
+            crate::i18n::set_language(lang);
+        }
         let jellyfin = Arc::new(JellyfinService::new());
 
         let saved_servers = cache.get_saved_servers().unwrap_or_default();
@@ -630,8 +642,9 @@ impl CrustyFinState {
         state.start_background_tasks(cx);
         if let Some(err) = cache_open_error {
             state.show_toast(
-                format!(
-                    "Couldn't open the CrustyFin database ({err}). Running with a temporary cache, so sign-ins and settings won't be saved this session."
+                trf(
+                    "Couldn't open the CrustyFin database ({}). Running with a temporary cache, so sign-ins and settings won't be saved this session.",
+                    &[&err],
                 ),
                 true,
                 cx,
@@ -845,9 +858,9 @@ impl CrustyFinState {
                         .or_else(|| base.strip_suffix(" (remote)"))
                         .unwrap_or(&base);
                     let route = if srv.is_endpoint_local(&sess.server_url) {
-                        "Local"
+                        tr("Local")
                     } else {
-                        "Remote"
+                        tr("Remote")
                     };
                     return format!("{} · {}", clean_base, route);
                 }
@@ -1037,7 +1050,7 @@ impl CrustyFinState {
             }
         } else {
             self.show_toast(
-                "Could not verify the saved server. Check its addresses.",
+                tr("Could not verify the saved server. Check its addresses."),
                 true,
                 cx,
             );
@@ -1058,7 +1071,7 @@ impl CrustyFinState {
             .is_err()
             || self.cache.set_active_session(Some(&norm_session)).is_err()
         {
-            self.show_toast("Could not save the signed-in profile", true, cx);
+            self.show_toast(tr("Could not save the signed-in profile"), true, cx);
             return;
         }
 
@@ -1100,7 +1113,7 @@ impl CrustyFinState {
         });
         if self.cache.set_active_session(None).is_err() || delete_failed {
             self.show_toast(
-                "Could not remove the saved sign-in from this device",
+                tr("Could not remove the saved sign-in from this device"),
                 true,
                 cx,
             );
@@ -1411,14 +1424,14 @@ impl CrustyFinState {
     pub fn play_live_channel(&mut self, channel: LiveTvChannel, cx: &mut Context<Self>) {
         let pool = self.pool_view();
         let Some((tag, sess)) = pool.get(channel.origin_server_id.as_deref()).cloned() else {
-            self.show_toast("Connect to a server first", true, cx);
+            self.show_toast(tr("Connect to a server first"), true, cx);
             return;
         };
         if self.live_tv_tuning.is_some() {
             return;
         }
         self.live_tv_tuning = Some(channel.ui_key());
-        self.show_toast(format!("Tuning {}…", channel.name), false, cx);
+        self.show_toast(trf("Tuning {}…", &[&channel.name]), false, cx);
         let jf = self.jellyfin.clone();
         let channel_id = channel.id.clone();
         let generation = self.content_generation;
@@ -2081,6 +2094,23 @@ impl CrustyFinState {
         cx.notify();
     }
 
+    /// Show the interface in `lang`, now and from the next start.
+    pub fn set_ui_language(&mut self, lang: crate::i18n::Language, cx: &mut Context<Self>) {
+        crate::i18n::set_language(lang);
+        if let Err(err) = self.cache.set_setting(UI_LANGUAGE_KEY, lang.code()) {
+            log::warn!("could not save the interface language: {err:#}");
+        }
+        // Unified tabs named by their kind ("Movies") take the new language's name.
+        if self.federation_settings.enabled
+            && self.federation_settings.combine_libraries_by_type
+            && !self.federation_snapshots.is_empty()
+        {
+            self.rebuild_merged_content();
+        }
+        cx.refresh_windows();
+        cx.notify();
+    }
+
     pub fn set_home_hover_info(&mut self, on: bool, cx: &mut Context<Self>) {
         self.home_prefs = self.home_prefs.normalized();
         self.home_prefs.home_hover_info = on;
@@ -2320,19 +2350,19 @@ impl CrustyFinState {
         match self.active_view_category() {
             ViewCategory::Music => {
                 self.load_music_catalog(cx);
-                self.show_toast("Refreshing Music library...", false, cx);
+                self.show_toast(tr("Refreshing Music library..."), false, cx);
             }
             ViewCategory::Playlists => {
                 self.load_playlists_catalog(cx);
-                self.show_toast("Refreshing Playlists...", false, cx);
+                self.show_toast(tr("Refreshing Playlists..."), false, cx);
             }
             ViewCategory::LiveTv => {
                 self.load_live_tv(cx);
-                self.show_toast("Refreshing Live TV...", false, cx);
+                self.show_toast(tr("Refreshing Live TV..."), false, cx);
             }
             _ => {
                 self.load_content(cx);
-                self.show_toast("Refreshing library feeds...", false, cx);
+                self.show_toast(tr("Refreshing library feeds..."), false, cx);
             }
         }
     }
@@ -2730,7 +2760,7 @@ impl CrustyFinState {
                     Err(err) => {
                         state.details_episodes.clear();
                         state.show_toast(
-                            format!("Failed loading season episodes: {err:#}"),
+                            trf("Failed loading season episodes: {}", &[&format!("{err:#}")]),
                             true,
                             cx,
                         );
@@ -2868,7 +2898,7 @@ impl CrustyFinState {
     ) {
         let pool = self.pool_view();
         let Some((tag, _)) = pool.get(Some(server)) else {
-            self.show_toast("This version's server is offline", true, cx);
+            self.show_toast(tr("This version's server is offline"), true, cx);
             return;
         };
         let cross = self.federation_active()
@@ -2897,13 +2927,13 @@ impl CrustyFinState {
                     }
                 }
                 if saved < total {
-                    state.show_toast(format!("Updated {saved} of {total} copies. Check server connections and sign-ins."),true,cx);
+                    state.show_toast(trf("Updated {} of {} copies. Check server connections and sign-ins.", &[&saved, &total]),true,cx);
                 } else if !skip_current {
                     let status=match change {
-                        UserChange::Watched(true)=>"Marked as watched",
-                        UserChange::Watched(false)=>"Marked as unwatched",
-                        UserChange::Favorite(true)=>"Added to favorites",
-                        UserChange::Favorite(false)=>"Removed from favorites",
+                        UserChange::Watched(true)=>tr("Marked as watched"),
+                        UserChange::Watched(false)=>tr("Marked as unwatched"),
+                        UserChange::Favorite(true)=>tr("Added to favorites"),
+                        UserChange::Favorite(false)=>tr("Removed from favorites"),
                         UserChange::Progress(_)=>unreachable!(),
                     };
                     state.show_toast(status,false,cx);
@@ -3004,7 +3034,7 @@ impl CrustyFinState {
         cx: &mut Context<Self>,
     ) {
         if self.active_session.is_none() {
-            self.show_toast("Connect to a server first", true, cx);
+            self.show_toast(tr("Connect to a server first"), true, cx);
             return;
         }
         let is_series = item
@@ -3031,7 +3061,7 @@ impl CrustyFinState {
                 })
                 .collect();
             if targets.is_empty() {
-                self.show_toast("The server this show is on isn't connected", true, cx);
+                self.show_toast(tr("The server this show is on isn't connected"), true, cx);
                 return;
             }
             let jf = self.jellyfin.clone();
@@ -3039,7 +3069,7 @@ impl CrustyFinState {
             let mpv_cfg = self.mpv_settings.clone();
 
             self.show_toast(
-                format!("Finding next episode for {}...", item.title),
+                trf("Finding next episode for {}...", &[&item.title]),
                 false,
                 cx,
             );
@@ -3077,7 +3107,7 @@ impl CrustyFinState {
                     ))
                     .await;
                     fed::choose_series_episode(copies)
-                        .ok_or_else(|| anyhow::anyhow!("No playable episodes found for series"))
+                        .ok_or_else(|| anyhow::anyhow!(tr("No playable episodes found for series")))
                 })
                 .await;
 
@@ -3092,7 +3122,7 @@ impl CrustyFinState {
                             );
                         }
                         Err(e) => {
-                            state.show_toast(format!("Playback error: {}", e), true, cx);
+                            state.show_toast(trf("Playback error: {}", &[&e]), true, cx);
                         }
                     }
                 });
@@ -3554,7 +3584,7 @@ impl CrustyFinState {
         cx: &mut Context<Self>,
     ) {
         if queue.is_empty() {
-            self.show_toast("No playable tracks found", true, cx);
+            self.show_toast(tr("No playable tracks found"), true, cx);
             return;
         }
         let idx = start_index.min(queue.len() - 1);
@@ -3613,13 +3643,13 @@ impl CrustyFinState {
         cx: &mut Context<Self>,
     ) {
         if self.active_session.is_none() {
-            self.show_toast("Connect to a server first", true, cx);
+            self.show_toast(tr("Connect to a server first"), true, cx);
             return;
         }
         if mpv_runner::find_libmpv_library().is_none() {
             self.active_modal = Some(ActiveModal::Settings(SettingsTab::Engine));
             self.show_toast(
-                "Inbuilt player engine (libmpv) not installed — install it in Engine settings to play music",
+                tr("Inbuilt player engine (libmpv) not installed — install it in Engine settings to play music"),
                 true,
                 cx,
             );
@@ -3645,7 +3675,7 @@ impl CrustyFinState {
         let Some((req, resolved_source_id, _, _, played)) = self
             .build_inbuilt_playback_request_with_mode(&track, None, None, None, false, true)
         else {
-            self.show_toast("The server this track is on isn't connected", true, cx);
+            self.show_toast(tr("The server this track is on isn't connected"), true, cx);
             return;
         };
         let reporter = self.create_playback_reporter(&played, resolved_source_id, 0.0);
@@ -3671,7 +3701,7 @@ impl CrustyFinState {
                 cx.notify();
             }
             Err(e) => {
-                self.show_toast(format!("Failed playing music track: {}", crate::backend::jellyfin::user_facing_error(&e)), true, cx);
+                self.show_toast(trf("Failed playing music track: {}", &[&crate::backend::jellyfin::user_facing_error(&e)]), true, cx);
             }
         }
     }
@@ -3922,7 +3952,7 @@ impl CrustyFinState {
     ) {
         // The copy to play: on the server holding the picked version, with that server's ids.
         let Some((item, sess)) = self.playback_target(&item, source_override.as_ref()) else {
-            self.show_toast("The server this title is on isn't connected", true, cx);
+            self.show_toast(tr("The server this title is on isn't connected"), true, cx);
             return;
         };
         // A Live TV stream plays from where the server opened it, from "now", and its reports
@@ -3949,7 +3979,7 @@ impl CrustyFinState {
             if mpv_runner::find_libmpv_library().is_none() {
                 self.active_modal = Some(ActiveModal::Settings(SettingsTab::Engine));
                 self.show_toast(
-                    "Inbuilt player engine (libmpv) not installed — install it or switch to System Player in Engine settings",
+                    tr("Inbuilt player engine (libmpv) not installed — install it or switch to System Player in Engine settings"),
                     true,
                     cx,
                 );
@@ -4000,9 +4030,9 @@ impl CrustyFinState {
                 }
                 Err(e) => {
                     self.show_toast(
-                        format!(
+                        trf(
                             "Failed starting inbuilt player: {}",
-                            crate::backend::jellyfin::user_facing_error(&e)
+                            &[&crate::backend::jellyfin::user_facing_error(&e)],
                         ),
                         true,
                         cx,
@@ -4044,7 +4074,7 @@ impl CrustyFinState {
         let server = item.origin_server_id.clone().unwrap_or_default();
 
         self.show_toast(
-            format!("Launching external player for \"{}\"", title),
+            trf("Launching external player for “{}”", &[&title]),
             false,
             cx,
         );
@@ -4196,7 +4226,7 @@ impl CrustyFinState {
         let tok = sess.token;
         let title = item.title.clone();
         self.show_toast(
-            format!("Refreshing metadata for \"{}\"...", title),
+            trf("Refreshing metadata for “{}”...", &[&title]),
             false,
             cx,
         );
@@ -4214,11 +4244,11 @@ impl CrustyFinState {
                 }
                 match res {
                     Ok(_) => state.show_toast(
-                        format!("Metadata refresh queued for \"{}\"", title),
+                        trf("Metadata refresh queued for “{}”", &[&title]),
                         false,
                         cx,
                     ),
-                    Err(e) => state.show_toast(format!("Refresh failed: {}", e), true, cx),
+                    Err(e) => state.show_toast(trf("Refresh failed: {}", &[&e]), true, cx),
                 }
             });
             if is_ok {
@@ -4255,8 +4285,8 @@ impl CrustyFinState {
                     return;
                 }
                 match res {
-                    Ok(_) => state.show_toast("Library scan started on server", false, cx),
-                    Err(e) => state.show_toast(format!("Scan failed: {}", e), true, cx),
+                    Ok(_) => state.show_toast(tr("Library scan started on server"), false, cx),
+                    Err(e) => state.show_toast(trf("Scan failed: {}", &[&e]), true, cx),
                 }
             });
         })

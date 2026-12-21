@@ -9,6 +9,7 @@
 //! lists, so they are tested without a server. The one setting they read is "Best quality
 //! only", kept here because titles are combined in many places, some off the UI thread.
 
+use crate::i18n::tr;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -856,8 +857,8 @@ fn view_key(v: &LibraryView, by_type: bool) -> (String, String) {
 /// The tab name for a kind of library that can be combined by kind: movies and shows.
 fn kind_tab_name(v: &LibraryView) -> Option<&'static str> {
     match v.collection_type.as_deref()?.to_ascii_lowercase().as_str() {
-        "movies" => Some("Movies"),
-        "tvshows" => Some("Shows"),
+        "movies" => Some(tr("Movies")),
+        "tvshows" => Some(tr("Shows")),
         _ => None,
     }
 }

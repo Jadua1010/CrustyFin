@@ -1,4 +1,5 @@
 use std::time::Duration;
+use crate::i18n::{tr, trf};
 use crate::ui::widgets::ellipsis_text::ellipsis;
 
 use gpui::{
@@ -102,16 +103,16 @@ impl EditMetadataModal {
         cx: &mut Context<Self>,
     ) -> Self {
         let resolved_type = item_type.unwrap_or_else(|| "Movie".to_string());
-        let name_input = cx.new(|cx| TextInput::new(cx).with_placeholder("Title"));
-        let original_title_input = cx.new(|cx| TextInput::new(cx).with_placeholder("Original title"));
-        let sort_name_input = cx.new(|cx| TextInput::new(cx).with_placeholder("Sort title"));
+        let name_input = cx.new(|cx| TextInput::new(cx).with_placeholder(tr("Title")));
+        let original_title_input = cx.new(|cx| TextInput::new(cx).with_placeholder(tr("Original title")));
+        let sort_name_input = cx.new(|cx| TextInput::new(cx).with_placeholder(tr("Sort title")));
         let overview_input =
-            cx.new(|cx| TextInput::new(cx).with_placeholder("Plot summary / overview..."));
-        let tagline_input = cx.new(|cx| TextInput::new(cx).with_placeholder("Tagline"));
-        let year_input = cx.new(|cx| TextInput::new(cx).with_placeholder("YYYY"));
+            cx.new(|cx| TextInput::new(cx).with_placeholder(tr("Plot summary / overview...")));
+        let tagline_input = cx.new(|cx| TextInput::new(cx).with_placeholder(tr("Tagline")));
+        let year_input = cx.new(|cx| TextInput::new(cx).with_placeholder(tr("YYYY")));
         let premiere_date_input = cx.new(|cx| {
             TextInput::new(cx)
-                .with_placeholder("YYYY-MM-DD")
+                .with_placeholder(tr("YYYY-MM-DD"))
                 .monospace(true)
         });
         let index_number_input = cx.new(|cx| {
@@ -121,7 +122,7 @@ impl EditMetadataModal {
         });
         let parent_index_number_input = cx.new(|cx| {
             TextInput::new(cx)
-                .with_placeholder("Season #")
+                .with_placeholder(tr("Season #"))
                 .monospace(true)
         });
         let official_rating_input =
@@ -137,7 +138,7 @@ impl EditMetadataModal {
                 .monospace(true)
         });
         let genres_input =
-            cx.new(|cx| TextInput::new(cx).with_placeholder("Drama, Sci-Fi, Thriller"));
+            cx.new(|cx| TextInput::new(cx).with_placeholder(tr("Drama, Sci-Fi, Thriller")));
         let tags_input = cx.new(|cx| TextInput::new(cx).with_placeholder("tag1, tag2"));
         let studios_input =
             cx.new(|cx| TextInput::new(cx).with_placeholder("Studio A, Studio B"));
@@ -148,23 +149,23 @@ impl EditMetadataModal {
         });
         let tmdb_input = cx.new(|cx| {
             TextInput::new(cx)
-                .with_placeholder("TMDb ID")
+                .with_placeholder(tr("TMDb ID"))
                 .monospace(true)
         });
         let tvdb_input = cx.new(|cx| {
             TextInput::new(cx)
-                .with_placeholder("TVDb ID")
+                .with_placeholder(tr("TVDb ID"))
                 .monospace(true)
         });
 
         let identify_name_input = cx.new(|cx| {
             TextInput::new(cx)
-                .with_placeholder("Search title...")
+                .with_placeholder(tr("Search title..."))
                 .with_initial_value(item_name.clone())
         });
         let identify_year_input = cx.new(|cx| {
             TextInput::new(cx)
-                .with_placeholder("Year")
+                .with_placeholder(tr("Year"))
                 .monospace(true)
         });
         let identify_imdb_input = cx.new(|cx| {
@@ -174,12 +175,12 @@ impl EditMetadataModal {
         });
         let identify_tmdb_input = cx.new(|cx| {
             TextInput::new(cx)
-                .with_placeholder("TMDb ID")
+                .with_placeholder(tr("TMDb ID"))
                 .monospace(true)
         });
         let identify_tvdb_input = cx.new(|cx| {
             TextInput::new(cx)
-                .with_placeholder("TVDb ID")
+                .with_placeholder(tr("TVDb ID"))
                 .monospace(true)
         });
 
@@ -269,7 +270,7 @@ impl EditMetadataModal {
     fn load_editable_metadata(&mut self, auto_search_identify: bool, cx: &mut Context<Self>) {
         let Some(sess) = self.app_state.read(cx).admin_session(self.origin.as_deref()) else {
             self.loading = false;
-            self.error_message = Some("No active Jellyfin session".to_string());
+            self.error_message = Some(tr("No active Jellyfin session").to_string());
             return;
         };
         let jf = self.app_state.read(cx).jellyfin.clone();
@@ -292,7 +293,7 @@ impl EditMetadataModal {
                         }
                     }
                     Err(e) => {
-                        this.error_message = Some(format!("Failed to load metadata: {}", e));
+                        this.error_message = Some(trf("Failed to load metadata: {}", &[&e]));
                     }
                 }
                 cx.notify();
@@ -422,7 +423,7 @@ impl EditMetadataModal {
             return;
         }
         let Some(sess) = self.app_state.read(cx).admin_session(self.origin.as_deref()) else {
-            self.error_message = Some("No active Jellyfin session".to_string());
+            self.error_message = Some(tr("No active Jellyfin session").to_string());
             cx.notify();
             return;
         };
@@ -446,7 +447,7 @@ impl EditMetadataModal {
                 match res {
                     Ok(_) => {
                         this.app_state.update(cx, |s, cx| {
-                            s.show_toast("Metadata saved to Jellyfin", false, cx);
+                            s.show_toast(tr("Metadata saved to Jellyfin"), false, cx);
                             s.active_modal = None;
                             s.reload_active_item_after_edit(cx);
                         });
@@ -469,7 +470,7 @@ impl EditMetadataModal {
             self.confirm_refresh = true;
             self.app_state.update(cx, |s, cx| {
                 s.show_toast(
-                    "Click Refresh again to overwrite Jellyfin metadata from providers",
+                    tr("Click Refresh again to overwrite Jellyfin metadata from providers"),
                     false,
                     cx,
                 );
@@ -500,7 +501,7 @@ impl EditMetadataModal {
                 match res {
                     Ok(_) => {
                         this.app_state.update(cx, |s, cx| {
-                            s.show_toast("Metadata refresh queued on Jellyfin", false, cx);
+                            s.show_toast(tr("Metadata refresh queued on Jellyfin"), false, cx);
                             s.reload_active_item_after_edit(cx);
                         });
                         this.load_editable_metadata(false, cx);
@@ -531,7 +532,7 @@ impl EditMetadataModal {
             match year_str.parse::<i32>() {
                 Ok(y) => Some(y),
                 Err(_) => {
-                    self.search_error = Some("Search year must be a valid 4-digit year".to_string());
+                    self.search_error = Some(tr("Search year must be a valid 4-digit year").to_string());
                     cx.notify();
                     return;
                 }
@@ -542,7 +543,7 @@ impl EditMetadataModal {
         let tvdb_id = self.identify_tvdb_input.read(cx).text().trim().to_string();
 
         if name.is_empty() && imdb_id.is_empty() && tmdb_id.is_empty() && tvdb_id.is_empty() {
-            self.search_error = Some("Enter a title or at least one Provider ID to search".to_string());
+            self.search_error = Some(tr("Enter a title or at least one Provider ID to search").to_string());
             cx.notify();
             return;
         }
@@ -599,9 +600,9 @@ impl EditMetadataModal {
             self.app_state.update(cx, |s, cx| {
                 s.show_toast(
                     if self.identify_is_parent_series {
-                        "Click Apply again to update the parent Series match"
+                        tr("Click Apply again to update the parent Series match")
                     } else {
-                        "Click Apply again to overwrite this item's metadata match"
+                        tr("Click Apply again to overwrite this item's metadata match")
                     },
                     false,
                     cx,
@@ -666,7 +667,7 @@ impl EditMetadataModal {
                     Ok(_) => {
                         this.app_state.update(cx, |s, cx| {
                             s.show_toast(
-                                format!("Identified via {} — updating library", provider_label),
+                                trf("Identified via {} — updating library", &[&provider_label]),
                                 false,
                                 cx,
                             );
@@ -689,7 +690,7 @@ impl EditMetadataModal {
 impl Render for EditMetadataModal {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let header_type = if self.item_type.is_empty() {
-            "Item".to_string()
+            tr("Item").to_string()
         } else {
             self.item_type.clone()
         };
@@ -793,7 +794,7 @@ impl Render for EditMetadataModal {
                                             .gap(px(2.))
                                             .child(tab_pill(
                                                 "em-tab-meta",
-                                                "Edit Metadata",
+                                                tr("Edit Metadata"),
                                                 IconName::Edit3,
                                                 self.tab == EditMetadataTab::Metadata,
                                                 cx.listener(|this, _, _, cx| {
@@ -805,7 +806,7 @@ impl Render for EditMetadataModal {
                                             ))
                                             .child(tab_pill(
                                                 "em-tab-identify",
-                                                "Identify",
+                                                tr("Identify"),
                                                 IconName::Search,
                                                 self.tab == EditMetadataTab::Identify,
                                                 cx.listener(|this, _, _, cx| {
@@ -855,7 +856,7 @@ impl Render for EditMetadataModal {
                                                 });
                                             }))
                                             .child(icon(IconName::Image, 13., colors::emerald_light()))
-                                            .child("Images"),
+                                            .child(tr("Images")),
                                     )
                                     // Close button
                                     .child(
@@ -916,7 +917,7 @@ impl EditMetadataModal {
                 .justify_center()
                 .child(status_loading_pill(
                     "em-loading-pill",
-                    "Loading Jellyfin item metadata...".into(),
+                    tr("Loading Jellyfin item metadata...").into(),
                     1.0,
                 ))
                 .into_any_element();
@@ -934,14 +935,14 @@ impl EditMetadataModal {
                 col.child(error_banner(&err))
             })
             // Primary Titles
-            .child(section_label("GENERAL INFORMATION"))
-            .child(labeled_field("Title / Name", &self.name_input))
+            .child(section_label(tr("GENERAL INFORMATION")))
+            .child(labeled_field(tr("Title / Name"), &self.name_input))
             .child(
                 div()
                     .flex()
                     .gap(px(12.))
-                    .child(div().flex_1().child(labeled_field("Original Title", &self.original_title_input)))
-                    .child(div().flex_1().child(labeled_field("Sort Title", &self.sort_name_input))),
+                    .child(div().flex_1().child(labeled_field(tr("Original Title"), &self.original_title_input)))
+                    .child(div().flex_1().child(labeled_field(tr("Sort Title"), &self.sort_name_input))),
             )
             // Season / Episode numbers when applicable
             .when(is_season || is_episode, |col| {
@@ -953,26 +954,26 @@ impl EditMetadataModal {
                             row.child(
                                 div()
                                     .flex_1()
-                                    .child(labeled_field("Season Number", &self.parent_index_number_input)),
+                                    .child(labeled_field(tr("Season Number"), &self.parent_index_number_input)),
                             )
                         })
                         .child(div().flex_1().child(labeled_field(
                             if is_season {
-                                "Season Number"
+                                tr("Season Number")
                             } else {
-                                "Episode Number"
+                                tr("Episode Number")
                             },
                             &self.index_number_input,
                         ))),
                 )
             })
-            .child(labeled_field("Tagline", &self.tagline_input))
+            .child(labeled_field(tr("Tagline"), &self.tagline_input))
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .gap(px(6.))
-                    .child(labeled_field("Overview / Synopsis", &self.overview_input))
+                    .child(labeled_field(tr("Overview / Synopsis"), &self.overview_input))
                     .when(!self.overview_input.read(cx).text().trim().is_empty(), |col| {
                         col.child(
                             div()
@@ -990,36 +991,36 @@ impl EditMetadataModal {
                     }),
             )
             // Release & Ratings
-            .child(section_label("RELEASE & RATINGS"))
+            .child(section_label(tr("RELEASE & RATINGS")))
             .child(
                 div()
                     .flex()
                     .gap(px(12.))
-                    .child(div().w(px(120.)).child(labeled_field("Year", &self.year_input)))
-                    .child(div().flex_1().child(labeled_field("Release Date (YYYY-MM-DD)", &self.premiere_date_input)))
-                    .child(div().flex_1().child(labeled_field("Parental Rating", &self.official_rating_input)))
-                    .child(div().w(px(120.)).child(labeled_field("Community", &self.community_rating_input)))
-                    .child(div().w(px(110.)).child(labeled_field("Critic %", &self.critic_rating_input))),
+                    .child(div().w(px(120.)).child(labeled_field(tr("Year"), &self.year_input)))
+                    .child(div().flex_1().child(labeled_field(tr("Release Date (YYYY-MM-DD)"), &self.premiere_date_input)))
+                    .child(div().flex_1().child(labeled_field(tr("Parental Rating"), &self.official_rating_input)))
+                    .child(div().w(px(120.)).child(labeled_field(tr("Community"), &self.community_rating_input)))
+                    .child(div().w(px(110.)).child(labeled_field(tr("Critic %"), &self.critic_rating_input))),
             )
             // Classification
-            .child(section_label("CLASSIFICATION & STUDIOS"))
-            .child(labeled_field("Genres (comma separated)", &self.genres_input))
+            .child(section_label(tr("CLASSIFICATION & STUDIOS")))
+            .child(labeled_field(tr("Genres (comma separated)"), &self.genres_input))
             .child(
                 div()
                     .flex()
                     .gap(px(12.))
-                    .child(div().flex_1().child(labeled_field("Tags (comma separated)", &self.tags_input)))
-                    .child(div().flex_1().child(labeled_field("Studios (comma separated)", &self.studios_input))),
+                    .child(div().flex_1().child(labeled_field(tr("Tags (comma separated)"), &self.tags_input)))
+                    .child(div().flex_1().child(labeled_field(tr("Studios (comma separated)"), &self.studios_input))),
             )
             // External Provider IDs
-            .child(section_label("EXTERNAL PROVIDER IDS"))
+            .child(section_label(tr("EXTERNAL PROVIDER IDS")))
             .child(
                 div()
                     .flex()
                     .gap(px(12.))
-                    .child(div().flex_1().child(labeled_field("IMDb ID", &self.imdb_input)))
-                    .child(div().flex_1().child(labeled_field("TMDb ID", &self.tmdb_input)))
-                    .child(div().flex_1().child(labeled_field("TVDb ID", &self.tvdb_input))),
+                    .child(div().flex_1().child(labeled_field(tr("IMDb ID"), &self.imdb_input)))
+                    .child(div().flex_1().child(labeled_field(tr("TMDb ID"), &self.tmdb_input)))
+                    .child(div().flex_1().child(labeled_field(tr("TVDb ID"), &self.tvdb_input))),
             )
             // Lock metadata toggle
             .child(
@@ -1071,13 +1072,13 @@ impl EditMetadataModal {
                                             .text_size(px(crate::ui::theme::ft(13.)))
                                             .font_weight(gpui::FontWeight::BOLD)
                                             .text_color(colors::text_primary())
-                                            .child("Lock metadata against future automatic refreshes"),
+                                            .child(tr("Lock metadata against future automatic refreshes")),
                                     )
                                     .child(
                                         div()
                                             .text_size(px(crate::ui::theme::ft(11.)))
                                             .text_color(colors::text_muted())
-                                            .child("Prevents Jellyfin scheduled scans from overwriting manual edits"),
+                                            .child(tr("Prevents Jellyfin scheduled scans from overwriting manual edits")),
                                     ),
                             ),
                     )
@@ -1098,7 +1099,7 @@ impl EditMetadataModal {
                             } else {
                                 colors::text_muted()
                             })
-                            .child(if lock { "LOCKED" } else { "UNLOCKED" }),
+                            .child(if lock { tr("LOCKED") } else { tr("UNLOCKED") }),
                     ),
             )
             .into_any_element()
@@ -1140,9 +1141,9 @@ impl EditMetadataModal {
                     }))
                     .child(icon(IconName::RefreshCw, 13., colors::text_secondary()))
                     .child(if self.refreshing {
-                        "Refreshing..."
+                        tr("Refreshing...")
                     } else {
-                        "Refresh From Providers"
+                        tr("Refresh From Providers")
                     }),
             )
             .child(
@@ -1180,9 +1181,9 @@ impl EditMetadataModal {
                         },
                     ))
                     .child(if self.saving {
-                        "Saving..."
+                        tr("Saving...")
                     } else {
-                        "Save Metadata"
+                        tr("Save Metadata")
                     }),
             )
     }
@@ -1194,10 +1195,10 @@ impl EditMetadataModal {
                 .metadata
                 .as_ref()
                 .and_then(|m| m.series_name.clone())
-                .unwrap_or_else(|| "Parent Series".to_string());
-            Some(format!(
-                "Jellyfin identifies Seasons & Episodes through their parent Show (matches apply to \"{}\"). Note: Identify updates show IDs & metadata, not local Season folder names — rename a Season in Edit Metadata or rename its folder on the server.",
-                sname
+                .unwrap_or_else(|| tr("Parent Series").to_string());
+            Some(trf(
+                "Jellyfin identifies Seasons & Episodes through their parent Show (matches apply to “{}”). Note: Identify updates show IDs & metadata, not local Season folder names — rename a Season in Edit Metadata or rename its folder on the server.",
+                &[&sname],
             ))
         } else {
             None
@@ -1241,8 +1242,8 @@ impl EditMetadataModal {
                             .flex()
                             .items_end()
                             .gap(px(10.))
-                            .child(div().flex_1().child(labeled_field("Title / Search Query", &self.identify_name_input)))
-                            .child(div().w(px(110.)).child(labeled_field("Year", &self.identify_year_input)))
+                            .child(div().flex_1().child(labeled_field(tr("Title / Search Query"), &self.identify_name_input)))
+                            .child(div().w(px(110.)).child(labeled_field(tr("Year"), &self.identify_year_input)))
                             .child(
                                 div()
                                     .id("em-id-search-btn")
@@ -1261,7 +1262,7 @@ impl EditMetadataModal {
                                         this.run_identify_search(cx);
                                     }))
                                     .child(icon(IconName::Search, 13., colors::on_accent()))
-                                    .child(if self.searching { "Searching..." } else { "Search" }),
+                                    .child(if self.searching { tr("Searching...") } else { tr("Search") }),
                             ),
                     )
                     .child(
@@ -1269,9 +1270,9 @@ impl EditMetadataModal {
                             .flex()
                             .items_end()
                             .gap(px(10.))
-                            .child(div().flex_1().child(labeled_field("IMDb ID", &self.identify_imdb_input)))
-                            .child(div().flex_1().child(labeled_field("TMDb ID", &self.identify_tmdb_input)))
-                            .child(div().flex_1().child(labeled_field("TVDb ID", &self.identify_tvdb_input)))
+                            .child(div().flex_1().child(labeled_field(tr("IMDb ID"), &self.identify_imdb_input)))
+                            .child(div().flex_1().child(labeled_field(tr("TMDb ID"), &self.identify_tmdb_input)))
+                            .child(div().flex_1().child(labeled_field(tr("TVDb ID"), &self.identify_tvdb_input)))
                             .child(
                                 div()
                                     .id("em-replace-imgs-toggle")
@@ -1313,7 +1314,7 @@ impl EditMetadataModal {
                                             colors::text_muted()
                                         },
                                     ))
-                                    .child("Replace existing images"),
+                                    .child(tr("Replace existing images")),
                             ),
                     ),
             )
@@ -1330,7 +1331,7 @@ impl EditMetadataModal {
                     .justify_center()
                     .text_size(px(crate::ui::theme::ft(13.)))
                     .text_color(colors::text_muted())
-                    .child("Searching Jellyfin remote metadata providers...")
+                    .child(tr("Searching Jellyfin remote metadata providers..."))
                     .into_any_element()
             } else if !self.has_searched {
                 div()
@@ -1340,7 +1341,7 @@ impl EditMetadataModal {
                     .justify_center()
                     .text_size(px(crate::ui::theme::ft(13.)))
                     .text_color(colors::text_muted())
-                    .child("Enter a title or Provider ID and click Search to browse matches.")
+                    .child(tr("Enter a title or Provider ID and click Search to browse matches."))
                     .into_any_element()
             } else if self.search_results.is_empty() {
                 div()
@@ -1350,16 +1351,16 @@ impl EditMetadataModal {
                     .justify_center()
                     .text_size(px(crate::ui::theme::ft(13.)))
                     .text_color(colors::text_muted())
-                    .child("No matches found. Try simplifying the title or clearing the year.")
+                    .child(tr("No matches found. Try simplifying the title or clearing the year."))
                     .into_any_element()
             } else {
                 div()
                     .flex()
                     .flex_col()
                     .gap(px(10.))
-                    .child(section_label(&format!(
+                    .child(section_label(&trf(
                         "MATCHES FOUND ({})",
-                        self.search_results.len()
+                        &[&self.search_results.len()],
                     )))
                     .children(self.search_results.iter().enumerate().map(|(idx, r)| {
                         let is_applying = self.applying_idx == Some(idx);
@@ -1527,11 +1528,11 @@ impl EditMetadataModal {
                                         },
                                     ))
                                     .child(if is_applying {
-                                        "Applying..."
+                                        tr("Applying...")
                                     } else if self.confirm_apply_idx == Some(idx) {
-                                        "Confirm?"
+                                        tr("Confirm?")
                                     } else {
-                                        "Apply"
+                                        tr("Apply")
                                     }),
                             )
                     }))

@@ -1,5 +1,6 @@
 use gpui::{CursorStyle, Entity, IntoElement, MouseButton, SharedString, div, prelude::*, px};
 
+use crate::i18n::{tr, trf};
 use crate::ui::app_state::{
     CatalogFilterMode, CatalogSortBy, CrustyFinState, collect_sorted_genres,
     filter_and_sort_catalog,
@@ -16,7 +17,7 @@ pub fn render_movies_catalog(
 ) -> impl IntoElement {
     let source_items = state.active_movies_items();
     let is_loading = state.active_movies_loading();
-    let header_title = state.active_view_title("Movies");
+    let header_title = state.active_view_title(tr("Movies"));
     let filtered = filter_and_sort_catalog(
         source_items,
         state.movies_filter,
@@ -76,7 +77,7 @@ pub fn render_movies_catalog(
                                 .line_height(px(metrics.lh(14.)))
                                 .font_weight(gpui::FontWeight::MEDIUM)
                                 .text_color(colors::text_muted())
-                                .child(format!("{} titles", filtered.len())),
+                                .child(trf("{} titles", &[&filtered.len()])),
                         ),
                 )
                 .child(
@@ -106,7 +107,7 @@ pub fn render_movies_catalog(
                                 .gap(px(2.))
                                 .child(filter_pill(
                                     "mov-f-all",
-                                    "All",
+                                    tr("All"),
                                     state.movies_filter == CatalogFilterMode::All,
                                     move |cx| {
                                         st_all.update(cx, |s, cx| {
@@ -117,7 +118,7 @@ pub fn render_movies_catalog(
                                 ))
                                 .child(filter_pill(
                                     "mov-f-unw",
-                                    "Unwatched",
+                                    tr("Unwatched"),
                                     state.movies_filter == CatalogFilterMode::Unwatched,
                                     move |cx| {
                                         st_unw.update(cx, |s, cx| {
@@ -128,7 +129,7 @@ pub fn render_movies_catalog(
                                 ))
                                 .child(filter_pill(
                                     "mov-f-fav",
-                                    "Favorites",
+                                    tr("Favorites"),
                                     state.movies_filter == CatalogFilterMode::Favorites,
                                     move |cx| {
                                         st_fav.update(cx, |s, cx| {
@@ -150,7 +151,7 @@ pub fn render_movies_catalog(
                     .gap(px(8.))
                     .child(genre_pill(
                         "mov-gen-all",
-                        "All Genres",
+                        tr("All Genres"),
                         state.movies_genre.is_none(),
                         move |cx| {
                             st_gen_all.update(cx, |s, cx| {
@@ -213,7 +214,7 @@ pub fn render_movies_catalog(
                                 .text_size(px(crate::ui::theme::ft(15.)))
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .text_color(colors::text_secondary())
-                                .child("No matching movies found"),
+                                .child(tr("No matching movies found")),
                         ),
                 )
             } else {
@@ -253,9 +254,9 @@ pub fn render_movies_catalog(
                                 div()
                                     .text_size(px(crate::ui::theme::ft(12.)))
                                     .text_color(colors::text_muted())
-                                    .child(format!(
+                                    .child(trf(
                                         "Showing {} of {} movies",
-                                        visible_limit, total_filtered
+                                        &[&visible_limit, &total_filtered],
                                     )),
                             )
                             .child(
@@ -307,7 +308,7 @@ pub fn render_movies_catalog(
                                             0.24,
                                         )
                                     })
-                                    .child("Load More"),
+                                    .child(tr("Load More")),
                             )
                             .child({
                                 let all_t = transitions::is_hover_animated("movies-show-all-btn");
@@ -359,7 +360,7 @@ pub fn render_movies_catalog(
                                         colors::hover_glow(),
                                         0.20,
                                     ))
-                                    .child("Show All")
+                                    .child(tr("Show All"))
                             }),
                     )
                 })
@@ -639,7 +640,7 @@ pub fn render_custom_collection_catalog(
 ) -> impl IntoElement {
     let source_items = state.active_custom_items();
     let is_loading = state.active_custom_loading();
-    let header_title = state.active_view_title("Collection");
+    let header_title = state.active_view_title(tr("Collection"));
     let active_view = state.active_library_view().cloned();
     let filtered = filter_and_sort_catalog(
         source_items,
@@ -700,7 +701,7 @@ pub fn render_custom_collection_catalog(
                                 .line_height(px(metrics.lh(14.)))
                                 .font_weight(gpui::FontWeight::MEDIUM)
                                 .text_color(colors::text_muted())
-                                .child(format!("{} items", filtered.len())),
+                                .child(trf("{} items", &[&filtered.len()])),
                         ),
                 )
                 .child(
@@ -728,7 +729,7 @@ pub fn render_custom_collection_catalog(
                                 .gap(px(2.))
                                 .child(filter_pill(
                                     "cust-f-all",
-                                    "All",
+                                    tr("All"),
                                     state.custom_filter == CatalogFilterMode::All,
                                     move |cx| {
                                         st_all.update(cx, |s, cx| {
@@ -739,7 +740,7 @@ pub fn render_custom_collection_catalog(
                                 ))
                                 .child(filter_pill(
                                     "cust-f-unw",
-                                    "Unwatched",
+                                    tr("Unwatched"),
                                     state.custom_filter == CatalogFilterMode::Unwatched,
                                     move |cx| {
                                         st_unw.update(cx, |s, cx| {
@@ -750,7 +751,7 @@ pub fn render_custom_collection_catalog(
                                 ))
                                 .child(filter_pill(
                                     "cust-f-fav",
-                                    "Favorites",
+                                    tr("Favorites"),
                                     state.custom_filter == CatalogFilterMode::Favorites,
                                     move |cx| {
                                         st_fav.update(cx, |s, cx| {
@@ -822,7 +823,7 @@ pub fn render_custom_collection_catalog(
                     .gap(px(8.))
                     .child(genre_pill(
                         "cust-gen-all",
-                        "All Genres",
+                        tr("All Genres"),
                         state.custom_genre.is_none(),
                         move |cx| {
                             st_gen_all.update(cx, |s, cx| {
@@ -884,7 +885,7 @@ pub fn render_custom_collection_catalog(
                                 .text_size(px(crate::ui::theme::ft(15.)))
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .text_color(colors::text_secondary())
-                                .child("No matching items found"),
+                                .child(tr("No matching items found")),
                         ),
                 )
             } else {
@@ -923,9 +924,9 @@ pub fn render_custom_collection_catalog(
                                 div()
                                     .text_size(px(crate::ui::theme::ft(12.)))
                                     .text_color(colors::text_muted())
-                                    .child(format!(
+                                    .child(trf(
                                         "Showing {} of {} items",
-                                        visible_limit, total_filtered
+                                        &[&visible_limit, &total_filtered],
                                     )),
                             )
                             .child(
@@ -947,7 +948,7 @@ pub fn render_custom_collection_catalog(
                                             cx.notify();
                                         });
                                     })
-                                    .child("Load More"),
+                                    .child(tr("Load More")),
                             ),
                     )
                 })

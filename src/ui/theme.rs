@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+use crate::i18n::{tr, trf};
 use chrono::{DateTime, Local};
 use gpui::{BoxShadow, Div, Hsla, Pixels, RenderImage, Styled, div, point, px, rgb, rgba};
 use std::collections::HashMap;
@@ -1338,9 +1339,9 @@ pub fn format_runtime_hm(duration_minutes: i64) -> String {
     let hours = duration_minutes / 60;
     let mins = duration_minutes % 60;
     if hours > 0 {
-        format!("{}h {}m", hours, mins)
+        trf("{}h {}m", &[&hours, &mins])
     } else {
-        format!("{}m", mins)
+        trf("{}m", &[&mins])
     }
 }
 
@@ -1363,7 +1364,7 @@ pub fn format_end_time(remaining_seconds: i64) -> String {
         return String::new();
     }
     let end = Local::now() + chrono::Duration::seconds(remaining_seconds);
-    end.format("Ends at %-I:%M %P").to_string()
+    end.format(tr("Ends at %-I:%M %P")).to_string()
 }
 
 pub fn format_ticks_hms(ticks: i64) -> String {
@@ -1373,21 +1374,21 @@ pub fn format_ticks_hms(ticks: i64) -> String {
 
 pub fn format_bytes(bytes: Option<i64>) -> String {
     let Some(b) = bytes else {
-        return "Unknown".to_string();
+        return tr("Unknown").to_string();
     };
     if b <= 0 {
         return "0 B".to_string();
     }
     let gb = b as f64 / (1024.0 * 1024.0 * 1024.0);
     if gb >= 1.0 {
-        return format!("{:.2} GB", gb);
+        return trf("{} GB", &[&format!("{gb:.2}")]);
     }
     let mb = b as f64 / (1024.0 * 1024.0);
     if mb >= 1.0 {
-        return format!("{:.1} MB", mb);
+        return trf("{} MB", &[&format!("{mb:.1}")]);
     }
     let kb = b as f64 / 1024.0;
-    format!("{:.0} KB", kb)
+    trf("{} KB", &[&format!("{kb:.0}")])
 }
 
 pub fn format_kbps(bitrate: Option<i64>) -> String {
@@ -1399,9 +1400,9 @@ pub fn format_kbps(bitrate: Option<i64>) -> String {
     }
     let mbps = bps as f64 / 1_000_000.0;
     if mbps >= 1.0 {
-        format!("{:.1} Mbps", mbps)
+        trf("{} Mbps", &[&format!("{mbps:.1}")])
     } else {
-        format!("{} kbps", bps / 1000)
+        trf("{} kbps", &[&(bps / 1000)])
     }
 }
 
@@ -1412,13 +1413,13 @@ pub fn format_relative_iso(iso: &str) -> String {
     let local: DateTime<Local> = dt.with_timezone(&Local);
     let diff = Local::now().signed_duration_since(local);
     if diff.num_seconds() < 60 {
-        "Just now".to_string()
+        tr("Just now").to_string()
     } else if diff.num_minutes() < 60 {
-        format!("{}m ago", diff.num_minutes())
+        trf("{}m ago", &[&diff.num_minutes()])
     } else if diff.num_hours() < 24 {
-        format!("{}h ago", diff.num_hours())
+        trf("{}h ago", &[&diff.num_hours()])
     } else if diff.num_days() < 30 {
-        format!("{}d ago", diff.num_days())
+        trf("{}d ago", &[&diff.num_days()])
     } else {
         local.format("%b %d, %Y").to_string()
     }

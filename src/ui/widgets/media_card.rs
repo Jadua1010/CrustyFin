@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+use crate::i18n::trf;
 use gpui::{
     CursorStyle, Entity, IntoElement, MouseButton, SharedString, div, linear_color_stop,
     linear_gradient, prelude::*, px,
@@ -31,7 +32,7 @@ pub fn server_badge(item: &MediaItem) -> Option<String> {
         return None;
     }
     match item.server_count() {
-        n if n > 1 => Some(format!("{n} servers")),
+        n if n > 1 => Some(trf("{} servers", &[&n])),
         _ => item.origin_server_name.clone().filter(|s| !s.is_empty()),
     }
 }

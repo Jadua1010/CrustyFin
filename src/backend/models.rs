@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+use crate::i18n::tr;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -622,6 +623,13 @@ impl LiveTvProgram {
 
     /// "9:00 – 10:30 pm" in local time, when both times are known.
     pub fn time_range_label(&self) -> Option<String> {
+        // French reads times on a 24-hour clock: "21:00 – 22:30".
+        if crate::i18n::language() == crate::i18n::Language::French {
+            let hm = |t: chrono::DateTime<chrono::Utc>| {
+                t.with_timezone(&chrono::Local).format("%H:%M").to_string()
+            };
+            return Some(format!("{} – {}", hm(self.start?), hm(self.end?)));
+        }
         let fmt = |t: chrono::DateTime<chrono::Utc>| {
             let local = t.with_timezone(&chrono::Local);
             (local.format("%-I:%M").to_string(), local.format("%P").to_string())
@@ -1941,23 +1949,23 @@ impl HomeSectionKind {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::HeroSpotlight => "Hero Spotlight Banner",
-            Self::ContinueWatching => "Continue Watching",
-            Self::RecentlyAddedMovies => "Recently Added Movies",
-            Self::RecentlyAddedShows => "Recently Added Shows",
-            Self::RecentlyAddedAll => "Recently Added (Combined)",
-            Self::NextUpEpisodes => "Next Up Episodes",
+            Self::HeroSpotlight => tr("Hero Spotlight Banner"),
+            Self::ContinueWatching => tr("Continue Watching"),
+            Self::RecentlyAddedMovies => tr("Recently Added Movies"),
+            Self::RecentlyAddedShows => tr("Recently Added Shows"),
+            Self::RecentlyAddedAll => tr("Recently Added (Combined)"),
+            Self::NextUpEpisodes => tr("Next Up Episodes"),
         }
     }
 
     pub fn description(self) -> &'static str {
         match self {
-            Self::HeroSpotlight => "Full-bleed featured showcase carousel at the top of Home",
-            Self::ContinueWatching => "Resume in-progress movies and episodes with progress bars",
-            Self::RecentlyAddedMovies => "Latest movies added to your Jellyfin library",
-            Self::RecentlyAddedShows => "Latest TV series added or updated in your library",
-            Self::RecentlyAddedAll => "Combined feed mixing recently added movies and shows",
-            Self::NextUpEpisodes => "Upcoming unwatched TV episodes in active series",
+            Self::HeroSpotlight => tr("Full-bleed featured showcase carousel at the top of Home"),
+            Self::ContinueWatching => tr("Resume in-progress movies and episodes with progress bars"),
+            Self::RecentlyAddedMovies => tr("Latest movies added to your Jellyfin library"),
+            Self::RecentlyAddedShows => tr("Latest TV series added or updated in your library"),
+            Self::RecentlyAddedAll => tr("Combined feed mixing recently added movies and shows"),
+            Self::NextUpEpisodes => tr("Upcoming unwatched TV episodes in active series"),
         }
     }
 
@@ -2003,7 +2011,7 @@ impl UiScaleMode {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Auto => "Auto (Display)",
+            Self::Auto => tr("Auto (Display)"),
             Self::Compact => "85%",
             Self::Standard => "100%",
             Self::Large => "120%",
@@ -2082,10 +2090,10 @@ impl FontScaleMode {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Default => "Default (100%)",
-            Self::Medium => "Medium (112%)",
-            Self::Large => "Large (125%)",
-            Self::ExtraLarge => "Extra Large (140%)",
+            Self::Default => tr("Default (100%)"),
+            Self::Medium => tr("Medium (112%)"),
+            Self::Large => tr("Large (125%)"),
+            Self::ExtraLarge => tr("Extra Large (140%)"),
         }
     }
 
@@ -2214,9 +2222,9 @@ impl SubtitleSizePreset {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Small => "Small",
-            Self::Medium => "Default",
-            Self::Large => "Large",
+            Self::Small => tr("Small"),
+            Self::Medium => tr("Default"),
+            Self::Large => tr("Large"),
             Self::XLarge => "XL",
         }
     }
@@ -2248,10 +2256,10 @@ impl SubtitleBgStyle {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Outline => "Outline",
-            Self::Shadow => "Shadow",
-            Self::SoftBox => "Soft Box",
-            Self::DarkBox => "Dark Box",
+            Self::Outline => tr("Outline"),
+            Self::Shadow => tr("Shadow"),
+            Self::SoftBox => tr("Soft Box"),
+            Self::DarkBox => tr("Dark Box"),
         }
     }
 
@@ -2284,11 +2292,11 @@ impl SubtitleColorPreset {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::White => "White",
-            Self::Cream => "Warm",
-            Self::Yellow => "Yellow",
-            Self::Cyan => "Cyan",
-            Self::Green => "Mint",
+            Self::White => tr("White"),
+            Self::Cream => tr("Warm"),
+            Self::Yellow => tr("Yellow"),
+            Self::Cyan => tr("Cyan"),
+            Self::Green => tr("Mint"),
         }
     }
 
@@ -2340,9 +2348,9 @@ impl ColorSchemeMode {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::System => "System",
-            Self::Light => "Light",
-            Self::Dark => "Dark",
+            Self::System => tr("System"),
+            Self::Light => tr("Light"),
+            Self::Dark => tr("Dark"),
         }
     }
 }
@@ -2363,8 +2371,8 @@ impl InterfaceFontMode {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Outfit => "Outfit (Default)",
-            Self::SystemSans => "System Sans",
+            Self::Outfit => tr("Outfit (Default)"),
+            Self::SystemSans => tr("System Sans"),
             Self::JetBrainsMono => "JetBrains Mono",
         }
     }

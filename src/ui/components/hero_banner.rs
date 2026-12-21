@@ -1,4 +1,5 @@
 use std::cell::Cell;
+use crate::i18n::{tr, trf};
 use std::time::Instant;
 
 use gpui::{
@@ -304,7 +305,7 @@ pub fn render_hero_foreground_sized(
                     .border_color(colors::border_subtle())
                     .text_size(px(crate::ui::theme::ft(12.5)))
                     .text_color(colors::text_muted())
-                    .child("No spotlight titles available"),
+                    .child(tr("No spotlight titles available")),
             )
             .into_any_element();
     }
@@ -342,7 +343,7 @@ pub fn render_hero_foreground_sized(
     let is_resuming = pos_secs > 15;
     let time_label = if is_resuming && tot_secs > pos_secs {
         let rem_mins = ((tot_secs - pos_secs) / 60).max(1);
-        format!("{} left", format_runtime_hm(rem_mins))
+        trf("{} left", &[&format_runtime_hm(rem_mins)])
     } else {
         format_runtime_hm(item.duration_minutes)
     };
@@ -351,7 +352,7 @@ pub fn render_hero_foreground_sized(
         .genres
         .first()
         .cloned()
-        .unwrap_or_else(|| if is_series || is_episode { "Series" } else { "Movie" }.to_string());
+        .unwrap_or_else(|| if is_series || is_episode { tr("Series") } else { tr("Movie") }.to_string());
 
     let compact_t = ((hero_h - 320.0) / (460.0 - 320.0)).clamp(0.0, 1.0);
     let overview_snippet = if hero_h < 335.0 {
@@ -637,7 +638,7 @@ pub fn render_hero_foreground_sized(
                                             metrics.s(13.5),
                                             colors::on_accent(),
                                         ))
-                                        .child(if is_resuming { "Resume" } else { "Play" })
+                                        .child(if is_resuming { tr("Resume") } else { tr("Play") })
                                 })
                                 // Mark Watched circle glass button (fixed btn_h x btn_h)
                                 .child({
@@ -835,7 +836,7 @@ pub fn render_hero_foreground_sized(
                                                 details_t,
                                             ),
                                         ))
-                                        .child("Details")
+                                        .child(tr("Details"))
                                 }),
                         ),
                 )

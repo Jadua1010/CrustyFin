@@ -1,4 +1,5 @@
 use anyhow::{Context, Result, bail};
+use crate::i18n::tr;
 use reqwest::header::{ACCEPT, HeaderMap, HeaderValue, USER_AGENT};
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 use std::io::Read;
@@ -24,10 +25,10 @@ pub enum MpvInstallSource {
 impl MpvInstallSource {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Managed => "Managed",
-            Self::Bundled => "Bundled",
-            Self::System => "System",
-            Self::NotFound => "Not Installed",
+            Self::Managed => tr("Managed"),
+            Self::Bundled => tr("Bundled"),
+            Self::System => tr("System"),
+            Self::NotFound => tr("Not Installed"),
         }
     }
 }

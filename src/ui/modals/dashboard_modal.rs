@@ -1,4 +1,5 @@
 use chrono::Local;
+use crate::i18n::{tr, trf};
 use crate::ui::widgets::ellipsis_text::ellipsis;
 use gpui::{AnimationExt, Context, CursorStyle, Entity, IntoElement, SharedString, Window, div, prelude::*, px};
 use std::time::Duration;
@@ -56,7 +57,7 @@ impl ServerDashboardModal {
             logs: Vec::new(),
             system_info: None,
             virtual_folders: Vec::new(),
-            last_refreshed: Local::now().format("%-I:%M:%S %p").to_string(),
+            last_refreshed: Local::now().format(tr("%-I:%M:%S %p")).to_string(),
             error_msg: None,
             pending_confirm: None,
         };
@@ -85,7 +86,7 @@ impl ServerDashboardModal {
         }
         let Some(sess) = self.app_state.read(cx).admin_session(None) else {
             self.loading = false;
-            self.error_msg = Some("No active Jellyfin session".to_string());
+            self.error_msg = Some(tr("No active Jellyfin session").to_string());
             cx.notify();
             return;
         };
@@ -135,7 +136,7 @@ impl ServerDashboardModal {
                     Err(e) if first_err.is_none() => first_err = Some(crate::backend::jellyfin::user_facing_error(&e)),
                     Err(_) => {}
                 }
-                this.last_refreshed = Local::now().format("%-I:%M:%S %p").to_string();
+                this.last_refreshed = Local::now().format(tr("%-I:%M:%S %p")).to_string();
                 this.error_msg = first_err;
                 cx.notify();
             });
@@ -170,7 +171,7 @@ impl ServerDashboardModal {
                         this.sessions
                             .retain(|s| s.device_id.as_deref() != Some(device_id.as_str()));
                         app_state.update(cx, |st, cx| {
-                            st.show_toast("Session removed", false, cx);
+                            st.show_toast(tr("Session removed"), false, cx);
                         });
                         this.refresh_all(cx);
                     }
@@ -212,7 +213,7 @@ impl ServerDashboardModal {
             .await;
             if let Err(e) = res {
                 let _ = app_state.update(cx, |st, cx| {
-                    st.show_toast(format!("Task control failed: {}", crate::backend::jellyfin::user_facing_error(&e)), true, cx);
+                    st.show_toast(trf("Task control failed: {}", &[&crate::backend::jellyfin::user_facing_error(&e)]), true, cx);
                 });
             }
             let _ = this.update(cx, |this, cx| this.refresh_all(cx));
@@ -320,7 +321,7 @@ impl Render for ServerDashboardModal {
                                                             .text_size(px(crate::ui::theme::ft(10.)))
                                                             .font_weight(gpui::FontWeight::BOLD)
                                                             .text_color(colors::emerald_light())
-                                                            .child("Online"),
+                                                            .child(tr("Online")),
                                                     )
                                                     .child(
                                                         div()
@@ -336,7 +337,7 @@ impl Render for ServerDashboardModal {
                                                     .font_family(theme::FONT_MONO)
                                                     .text_size(px(crate::ui::theme::ft(11.)))
                                                     .text_color(colors::text_subtle())
-                                                    .child(format!("Refreshed at {}", self.last_refreshed)),
+                                                    .child(trf("Refreshed at {}", &[&self.last_refreshed])),
                                             ),
                                     ),
                             )
@@ -365,7 +366,7 @@ impl Render for ServerDashboardModal {
                                                 this.app_state.update(cx, |s, cx| s.trigger_library_scan(cx));
                                             }))
                                             .child(icon(IconName::RefreshCw, 13., colors::on_accent()))
-                                            .child("Scan Library"),
+                                            .child(tr("Scan Library")),
                                     )
                                     .child(
                                         div()
@@ -418,22 +419,22 @@ impl Render for ServerDashboardModal {
                             .flex_wrap()
                             .items_center()
                             .gap(px(8.))
-                            .child(dash_tab("dt-sess", "Active Sessions", IconName::Activity, self.tab == DashboardTab::Sessions, cx.listener(|this, _, _, cx| {
+                            .child(dash_tab("dt-sess", tr("Active Sessions"), IconName::Activity, self.tab == DashboardTab::Sessions, cx.listener(|this, _, _, cx| {
                                 this.tab = DashboardTab::Sessions;
                                 this.pending_confirm = None;
                                 cx.notify();
                             })))
-                            .child(dash_tab("dt-task", "Scheduled Tasks", IconName::Clock, self.tab == DashboardTab::Tasks, cx.listener(|this, _, _, cx| {
+                            .child(dash_tab("dt-task", tr("Scheduled Tasks"), IconName::Clock, self.tab == DashboardTab::Tasks, cx.listener(|this, _, _, cx| {
                                 this.tab = DashboardTab::Tasks;
                                 this.pending_confirm = None;
                                 cx.notify();
                             })))
-                            .child(dash_tab("dt-act", "Activity Log", IconName::Users, self.tab == DashboardTab::Activity, cx.listener(|this, _, _, cx| {
+                            .child(dash_tab("dt-act", tr("Activity Log"), IconName::Users, self.tab == DashboardTab::Activity, cx.listener(|this, _, _, cx| {
                                 this.tab = DashboardTab::Activity;
                                 this.pending_confirm = None;
                                 cx.notify();
                             })))
-                            .child(dash_tab("dt-sys", "System & Storage", IconName::HardDrive, self.tab == DashboardTab::System, cx.listener(|this, _, _, cx| {
+                            .child(dash_tab("dt-sys", tr("System & Storage"), IconName::HardDrive, self.tab == DashboardTab::System, cx.listener(|this, _, _, cx| {
                                 this.tab = DashboardTab::System;
                                 this.pending_confirm = None;
                                 cx.notify();
@@ -491,7 +492,7 @@ impl ServerDashboardModal {
                     .justify_center()
                     .child(status_loading_pill(
                         "dash-loading-pill",
-                        "Fetching active sessions...".into(),
+                        tr("Fetching active sessions...").into(),
                         1.0,
                     ))
                     .into_any_element();
@@ -501,7 +502,7 @@ impl ServerDashboardModal {
                 .text_center()
                 .text_size(px(crate::ui::theme::ft(13.)))
                 .text_color(colors::text_muted())
-                .child("No active client sessions connected right now.")
+                .child(tr("No active client sessions connected right now."))
                 .into_any_element();
         }
 
@@ -512,9 +513,9 @@ impl ServerDashboardModal {
             .grid_cols(2)
             .gap(px(14.))
             .children(self.sessions.iter().enumerate().map(|(idx, sess)| {
-                let device = sess.device_name.as_deref().unwrap_or("Unknown Device");
-                let client = sess.client.as_deref().unwrap_or("Client");
-                let user = sess.user_name.as_deref().unwrap_or("Guest");
+                let device = sess.device_name.as_deref().unwrap_or(tr("Unknown Device"));
+                let client = sess.client.as_deref().unwrap_or(tr("Client"));
+                let user = sess.user_name.as_deref().unwrap_or(tr("Guest"));
                 let ip = sess.remote_end_point.as_deref().unwrap_or("—");
                 let is_transcoding = sess.transcoding_info.is_some();
                 let is_self = sess.device_id.as_deref() == Some(current_device_id.as_str());
@@ -528,11 +529,11 @@ impl ServerDashboardModal {
                             .num_seconds()
                             .max(0);
                         if secs < 60 {
-                            "Active now".to_string()
+                            tr("Active now").to_string()
                         } else if secs < 3600 {
-                            format!("{}m ago", secs / 60)
+                            trf("{}m ago", &[&(secs / 60)])
                         } else {
-                            format!("{}h ago", secs / 3600)
+                            trf("{}h ago", &[&(secs / 3600)])
                         }
                     });
 
@@ -608,7 +609,7 @@ impl ServerDashboardModal {
                                                 .text_size(px(crate::ui::theme::ft(9.)))
                                                 .font_weight(gpui::FontWeight::BOLD)
                                                 .text_color(colors::emerald_light())
-                                                .child("THIS DEVICE"),
+                                                .child(tr("THIS DEVICE")),
                                         )
                                     })
                                     .when(sess.now_playing_item.is_some(), |r| {
@@ -635,7 +636,7 @@ impl ServerDashboardModal {
                                                 } else {
                                                     colors::emerald_light()
                                                 })
-                                                .child(if is_transcoding { "Transcode" } else { "Direct Play" }),
+                                                .child(if is_transcoding { tr("Transcode") } else { tr("Direct Play") }),
                                         )
                                     })
                                     .when(!is_self, |r| {
@@ -660,7 +661,7 @@ impl ServerDashboardModal {
                                                     .on_click(cx.listener(move |this, _, _, cx| {
                                                         this.revoke_session(dev_id.clone(), cx);
                                                     }))
-                                                    .child(if confirming { "Confirm?" } else { "End" }),
+                                                    .child(if confirming { tr("Confirm?") } else { tr("End") }),
                                             )
                                         })
                                     }),
@@ -747,7 +748,7 @@ impl ServerDashboardModal {
                     .as_ref()
                     .and_then(|r| r.end_time_utc.as_deref())
                     .map(format_relative_iso)
-                    .unwrap_or_else(|| "Never".into());
+                    .unwrap_or_else(|| tr("Never").into());
 
                 div()
                     .p(px(14.))
@@ -796,9 +797,9 @@ impl ServerDashboardModal {
                                                 colors::text_muted()
                                             })
                                             .child(if running {
-                                                format!("Running {:.0}%", pct)
+                                                trf("Running {}%", &[&format!("{pct:.0}")])
                                             } else {
-                                                format!("Idle • Last {}", last_run)
+                                                trf("Idle • Last {}", &[&last_run])
                                             }),
                                     ),
                             )
@@ -860,11 +861,11 @@ impl ServerDashboardModal {
                                 },
                             ))
                             .child(if confirming_task {
-                                "Confirm?"
+                                tr("Confirm?")
                             } else if running {
-                                "Stop"
+                                tr("Stop")
                             } else {
-                                "Run"
+                                tr("Run")
                             })
                     })
             }))
@@ -937,15 +938,15 @@ impl ServerDashboardModal {
                     .grid_cols(3)
                     .gap(px(12.))
                     .child(stat_card(
-                        "SERVER NAME",
+                        tr("SERVER NAME"),
                         info.map(|i| i.server_name.as_str()).unwrap_or("—"),
                     ))
                     .child(stat_card(
-                        "VERSION",
+                        tr("VERSION"),
                         info.map(|i| i.version.as_str()).unwrap_or("—"),
                     ))
                     .child(stat_card(
-                        "LOCAL ADDRESS",
+                        tr("LOCAL ADDRESS"),
                         info.and_then(|i| i.local_address.as_deref()).unwrap_or("—"),
                     )),
             )
@@ -959,7 +960,7 @@ impl ServerDashboardModal {
                             .text_size(px(crate::ui::theme::ft(12.)))
                             .font_weight(gpui::FontWeight::BOLD)
                             .text_color(colors::text_muted())
-                            .child("LIBRARY VIRTUAL FOLDERS"),
+                            .child(tr("LIBRARY VIRTUAL FOLDERS")),
                     )
                     .child(
                         div()

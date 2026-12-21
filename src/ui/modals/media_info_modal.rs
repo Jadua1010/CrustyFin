@@ -1,4 +1,5 @@
 use gpui::{AnimationExt, ClipboardItem, Context, CursorStyle, Entity, IntoElement, Window, div, prelude::*, px};
+use crate::i18n::{tr, trf};
 use crate::ui::widgets::ellipsis_text::ellipsis;
 
 use crate::backend::models::MediaItem;
@@ -69,7 +70,7 @@ impl MediaInfoModal {
                         this.error_msg = None;
                     }
                     Err(e) => {
-                        this.error_msg = Some(format!("Failed loading media info: {}", crate::backend::jellyfin::user_facing_error(&e)));
+                        this.error_msg = Some(trf("Failed loading media info: {}", &[&crate::backend::jellyfin::user_facing_error(&e)]));
                     }
                 }
                 cx.notify();
@@ -127,8 +128,8 @@ impl Render for MediaInfoModal {
                                             .child(
                                                 ellipsis(self.details
                                                     .as_ref()
-                                                    .map(|d| format!("Media Info — {}", d.title))
-                                                    .unwrap_or_else(|| "Media Info".into())),
+                                                    .map(|d| trf("Media Info — {}", &[&d.title]))
+                                                    .unwrap_or_else(|| tr("Media Info").into())),
                                             ),
                                     ),
                             )
@@ -170,7 +171,7 @@ impl Render for MediaInfoModal {
                                             .text_size(px(crate::ui::theme::ft(13.)))
                                             .text_color(colors::text_muted())
                                             .child(spinner("mi-loading-spinner", 16., colors::blue_light()))
-                                            .child("Reading media containers & streams..."),
+                                            .child(tr("Reading media containers & streams...")),
                                     );
                                 }
                                 let Some(item) = self.details.as_ref() else {
@@ -187,7 +188,7 @@ impl Render for MediaInfoModal {
                                             .child(
                                                 self.error_msg
                                                     .clone()
-                                                    .unwrap_or_else(|| "No stream telemetry available.".into()),
+                                                    .unwrap_or_else(|| tr("No stream telemetry available.").into()),
                                             ),
                                     );
                                 };
@@ -223,7 +224,7 @@ impl Render for MediaInfoModal {
                                 let real_path = src.and_then(|s| s.path.clone()).filter(|p| !p.trim().is_empty());
                                 let path_str = real_path
                                     .clone()
-                                    .unwrap_or_else(|| "Remote Stream (server path unavailable)".into());
+                                    .unwrap_or_else(|| tr("Remote Stream (server path unavailable)").into());
                                 let path_copy = real_path;
 
                                 body.flex()
@@ -245,7 +246,7 @@ impl Render for MediaInfoModal {
                                                     .text_size(px(crate::ui::theme::ft(12.)))
                                                     .font_weight(gpui::FontWeight::BOLD)
                                                     .text_color(colors::text_muted())
-                                                    .child("FILE SPECIFICATIONS"),
+                                                    .child(tr("FILE SPECIFICATIONS")),
                                             )
                                             .child(
                                                 div()
@@ -253,17 +254,17 @@ impl Render for MediaInfoModal {
                                                     .grid_cols(3)
                                                     .gap(px(12.))
                                                     .child(mi_cell(
-                                                        "CONTAINER",
+                                                        tr("CONTAINER"),
                                                         src.and_then(|s| s.container.as_deref())
                                                             .unwrap_or("—")
                                                             .to_uppercase(),
                                                     ))
                                                     .child(mi_cell(
-                                                        "FILE SIZE",
+                                                        tr("FILE SIZE"),
                                                         format_bytes(src.and_then(|s| s.size)),
                                                     ))
                                                     .child(mi_cell(
-                                                        "OVERALL BITRATE",
+                                                        tr("OVERALL BITRATE"),
                                                         format_kbps(src.and_then(|s| s.bitrate)),
                                                     )),
                                             )
@@ -306,7 +307,7 @@ impl Render for MediaInfoModal {
                                                                         p_copy.clone(),
                                                                     ));
                                                                     this.app_state.update(cx, |s, cx| {
-                                                                        s.show_toast("Copied server file path", false, cx);
+                                                                        s.show_toast(tr("Copied server file path"), false, cx);
                                                                     });
                                                                 }))
                                                                 .child(icon(IconName::Copy, 12., colors::text_muted())),
@@ -326,7 +327,7 @@ impl Render for MediaInfoModal {
                                                         .text_size(px(crate::ui::theme::ft(12.)))
                                                         .font_weight(gpui::FontWeight::BOLD)
                                                         .text_color(colors::text_muted())
-                                                        .child("VIDEO STREAMS"),
+                                                        .child(tr("VIDEO STREAMS")),
                                                 )
                                                 .children(videos.into_iter().map(|v| {
                                                     let dims = match (v.width, v.height) {
@@ -385,7 +386,7 @@ impl Render for MediaInfoModal {
                                                         .text_size(px(crate::ui::theme::ft(12.)))
                                                         .font_weight(gpui::FontWeight::BOLD)
                                                         .text_color(colors::text_muted())
-                                                        .child(format!("AUDIO TRACKS ({})", audios.len())),
+                                                        .child(trf("AUDIO TRACKS ({})", &[&audios.len()])),
                                                 )
                                                 .child(
                                                     div()
@@ -442,7 +443,7 @@ impl Render for MediaInfoModal {
                                                         .text_size(px(crate::ui::theme::ft(12.)))
                                                         .font_weight(gpui::FontWeight::BOLD)
                                                         .text_color(colors::text_muted())
-                                                        .child(format!("SUBTITLES ({})", subs.len())),
+                                                        .child(trf("SUBTITLES ({})", &[&subs.len()])),
                                                 )
                                                 .child(
                                                     div()
@@ -469,7 +470,7 @@ impl Render for MediaInfoModal {
                                                                             ellipsis(s.display_title
                                                                                 .clone()
                                                                                 .or(s.language.clone())
-                                                                                .unwrap_or_else(|| "Subtitle".into())),
+                                                                                .unwrap_or_else(|| tr("Subtitle").into())),
                                                                         ),
                                                                 )
                                                                 .child(
@@ -480,7 +481,7 @@ impl Render for MediaInfoModal {
                                                                         .child(format!(
                                                                             "{}{}",
                                                                             s.codec.to_uppercase(),
-                                                                            if s.is_forced.unwrap_or(false) { " • FORCED" } else { "" }
+                                                                            if s.is_forced.unwrap_or(false) { tr(" • FORCED") } else { "" }
                                                                         )),
                                                                 )
                                                         })),

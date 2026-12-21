@@ -2,6 +2,7 @@ use gpui::{
     CursorStyle, Entity, IntoElement, MouseButton, SharedString, div, linear_color_stop,
     linear_gradient, prelude::*, px,
 };
+use crate::i18n::{tr, trf};
 use crate::ui::widgets::ellipsis_text::ellipsis;
 
 use crate::ui::app_state::{ContextMenuState, CrustyFinState};
@@ -62,14 +63,14 @@ pub fn render_youtube_catalog(
                                 .text_size(px(title_px))
                                 .font_weight(gpui::FontWeight::BLACK)
                                 .text_color(colors::text_primary())
-                                .child("YouTube Archive"),
+                                .child(tr("YouTube Archive")),
                         )
                         .child(
                             div()
                                 .text_size(px(crate::ui::theme::ft(13.)))
                                 .font_weight(gpui::FontWeight::MEDIUM)
                                 .text_color(colors::text_muted())
-                                .child(format!("{} videos", filtered.len())),
+                                .child(trf("{} videos", &[&filtered.len()])),
                         ),
                 )
                 .child(
@@ -113,7 +114,7 @@ pub fn render_youtube_catalog(
                                 .text_size(px(crate::ui::theme::ft(15.)))
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .text_color(colors::text_secondary())
-                                .child("No YouTube videos found"),
+                                .child(tr("No YouTube videos found")),
                         ),
                 )
             } else {
@@ -490,7 +491,7 @@ pub fn render_youtube_catalog(
                                             div()
                                                 .text_size(px(card_sub_px))
                                                 .text_color(colors::text_muted())
-                                                .child("YouTube Video"),
+                                                .child(tr("YouTube Video")),
                                         ),
                                 )
                         })),

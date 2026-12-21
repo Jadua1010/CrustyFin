@@ -1,6 +1,7 @@
 //! A person's page, opened from a title's credits: their photo, birth date and bio, then every
 //! movie and show they worked on across the connected servers.
 
+use crate::i18n::{tr, trf};
 use gpui::{AnyElement, Entity, IntoElement, SharedString, div, prelude::*, px};
 
 use crate::backend::models::MediaItem;
@@ -27,7 +28,7 @@ pub fn long_date(raw: Option<&str>) -> Option<String> {
     if y <= 1 || !(1..=12).contains(&m) || !(1..=31).contains(&d) {
         return None;
     }
-    Some(format!("{d} {} {y}", MONTHS[m - 1]))
+    Some(format!("{d} {} {y}", tr(MONTHS[m - 1])))
 }
 
 fn initials(name: &str) -> String {
@@ -49,9 +50,9 @@ fn header(person: &MediaItem, metrics: &DisplayMetrics, ambient: &AmbientPagePal
         .map(|p| p.trim().to_string())
         .filter(|p| !p.is_empty());
     let born_line = match (born, place) {
-        (Some(d), Some(p)) => Some(format!("Born {d} in {p}")),
-        (Some(d), None) => Some(format!("Born {d}")),
-        (None, Some(p)) => Some(format!("Born in {p}")),
+        (Some(d), Some(p)) => Some(trf("Born {} in {}", &[&d, &p])),
+        (Some(d), None) => Some(trf("Born {}", &[&d])),
+        (None, Some(p)) => Some(trf("Born in {}", &[&p])),
         (None, None) => None,
     };
     let name_initials = initials(&person.title);
@@ -176,12 +177,12 @@ pub fn render_person_page(
     } else if titles.is_empty() && state.details_fetch_failed() {
         notice(
             IconName::Info,
-            "Couldn't reach the server to list their movies and shows".into(),
+            tr("Couldn't reach the server to list their movies and shows").into(),
         )
     } else if titles.is_empty() {
         notice(
             IconName::Film,
-            format!("No other movies or shows with {} on your servers", person.title),
+            trf("No other movies or shows with {} on your servers", &[&person.title]),
         )
     } else {
         crate::ui::widgets::virtual_grid::virtual_grid("person-grid", count, cols, 18., |i| {
@@ -226,7 +227,7 @@ pub fn render_person_page(
                                 .text_size(px(metrics.section_title_px))
                                 .font_weight(gpui::FontWeight::BOLD)
                                 .text_color(colors::text_primary())
-                                .child("Movies & Shows"),
+                                .child(tr("Movies & Shows")),
                         )
                         .when(count > 0, |row| {
                             row.child(
@@ -234,9 +235,9 @@ pub fn render_person_page(
                                     .text_size(px(metrics.t(13.)))
                                     .text_color(colors::text_muted())
                                     .child(if count == 1 {
-                                        "1 title".to_string()
+                                        tr("1 title").to_string()
                                     } else {
-                                        format!("{count} titles")
+                                        trf("{} titles", &[&count])
                                     }),
                             )
                         }),

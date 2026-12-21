@@ -6,6 +6,7 @@
 
 use crate::backend::audio_ranker::{is_dub_indicator, known_native_language_codes, normalize_language_code};
 use crate::backend::models::{MediaItem, MediaStreamTrack};
+use crate::i18n::{Language, language, tr, trf};
 
 /// What a card's info says about its languages.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -30,14 +31,36 @@ pub enum LanguageTag {
 
 impl LanguageTag {
     pub fn label(&self) -> String {
-        match self {
-            Self::Multi => "Multi-language".to_string(),
-            Self::Original { subtitles: None } => "Original language".to_string(),
-            Self::Original { subtitles: Some(lang) } => {
-                format!("Original language, {} subtitles", language_name(lang))
+        // French viewers know these as VF (French version) and VOSTFR (original, French
+        // subtitles).
+        if language() == Language::French {
+            match self {
+                Self::Original { subtitles: Some(lang) } if canonical_code(lang) == "fre" => {
+                    return "VOSTFR".to_string();
+                }
+                Self::Dub(lang) if canonical_code(lang) == "fre" => return "VF".to_string(),
+                _ => {}
             }
-            Self::Dub(lang) => format!("{} dub", language_name(lang)),
         }
+        match self {
+            Self::Multi => tr("Multi-language").to_string(),
+            Self::Original { subtitles: None } => tr("Original language").to_string(),
+            Self::Original { subtitles: Some(lang) } => {
+                trf("Original language, {} subtitles", &[&name_in_sentence(lang)])
+            }
+            Self::Dub(lang) => trf("{} dub", &[&name_in_sentence(lang)]),
+        }
+    }
+}
+
+/// A language's name inside a phrase: French writes "sous-titres anglais", not "Anglais".
+fn name_in_sentence(code: &str) -> String {
+    let name = language_name(code);
+    // A code shown as-is ("XYZ") stays in capitals.
+    if language() == Language::French && name != name.to_uppercase() {
+        name.to_lowercase()
+    } else {
+        name
     }
 }
 
@@ -78,39 +101,39 @@ pub fn canonical_code(raw: &str) -> String {
 pub fn language_name(code: &str) -> String {
     let code = canonical_code(code);
     let name = match code.as_str() {
-        "eng" => "English",
-        "fre" => "French",
-        "spa" => "Spanish",
-        "ger" => "German",
-        "ita" => "Italian",
-        "jpn" => "Japanese",
-        "kor" => "Korean",
-        "chi" => "Chinese",
-        "rus" => "Russian",
-        "por" => "Portuguese",
-        "dut" => "Dutch",
-        "swe" => "Swedish",
-        "nor" => "Norwegian",
-        "dan" => "Danish",
-        "fin" => "Finnish",
-        "pol" => "Polish",
-        "tur" => "Turkish",
-        "ara" => "Arabic",
-        "heb" => "Hebrew",
-        "hin" => "Hindi",
-        "mal" => "Malayalam",
-        "tam" => "Tamil",
-        "tel" => "Telugu",
-        "per" => "Persian",
-        "tha" => "Thai",
-        "vie" => "Vietnamese",
-        "ind" => "Indonesian",
-        "ukr" => "Ukrainian",
-        "cze" => "Czech",
-        "hun" => "Hungarian",
-        "gre" => "Greek",
-        "rum" => "Romanian",
-        "may" => "Malay",
+        "eng" => tr("English"),
+        "fre" => tr("French"),
+        "spa" => tr("Spanish"),
+        "ger" => tr("German"),
+        "ita" => tr("Italian"),
+        "jpn" => tr("Japanese"),
+        "kor" => tr("Korean"),
+        "chi" => tr("Chinese"),
+        "rus" => tr("Russian"),
+        "por" => tr("Portuguese"),
+        "dut" => tr("Dutch"),
+        "swe" => tr("Swedish"),
+        "nor" => tr("Norwegian"),
+        "dan" => tr("Danish"),
+        "fin" => tr("Finnish"),
+        "pol" => tr("Polish"),
+        "tur" => tr("Turkish"),
+        "ara" => tr("Arabic"),
+        "heb" => tr("Hebrew"),
+        "hin" => tr("Hindi"),
+        "mal" => tr("Malayalam"),
+        "tam" => tr("Tamil"),
+        "tel" => tr("Telugu"),
+        "per" => tr("Persian"),
+        "tha" => tr("Thai"),
+        "vie" => tr("Vietnamese"),
+        "ind" => tr("Indonesian"),
+        "ukr" => tr("Ukrainian"),
+        "cze" => tr("Czech"),
+        "hun" => tr("Hungarian"),
+        "gre" => tr("Greek"),
+        "rum" => tr("Romanian"),
+        "may" => tr("Malay"),
         _ => return code.to_uppercase(),
     };
     name.to_string()
@@ -280,6 +303,21 @@ mod tests {
             "http://server",
         );
         assert_eq!(summarize(&show, "eng"), None);
+    }
+
+    #[test]
+    fn french_uses_vf_and_vostfr_and_lower_case_names() {
+        crate::i18n::set_test_language(crate::i18n::Language::French);
+        let original = |subs: Option<&str>| LanguageTag::Original { subtitles: subs.map(String::from) };
+        assert_eq!(original(Some("fra")).label(), "VOSTFR");
+        assert_eq!(LanguageTag::Dub("fre".into()).label(), "VF");
+        assert_eq!(original(Some("eng")).label(), "VO, sous-titres anglais");
+        assert_eq!(original(None).label(), "VO");
+        assert_eq!(LanguageTag::Dub("ger".into()).label(), "Doublé en allemand");
+        assert_eq!(LanguageTag::Dub("xyz".into()).label(), "Doublé en XYZ");
+        assert_eq!(LanguageTag::Multi.label(), "Multi");
+        let codes: Vec<String> = ["fre", "eng"].map(String::from).to_vec();
+        assert_eq!(name_list(&codes, 3), "Français, Anglais");
     }
 
     #[test]
