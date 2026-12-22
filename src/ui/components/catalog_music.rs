@@ -238,8 +238,6 @@ pub fn render_music_catalog(
                                 ),
                             ),
                         )
-                            ),
-                        ))
                         .child(
                             crate::ui::components::loading_skeleton::render_poster_grid_skeleton(
                                 "mus-skel", metrics, 2,
@@ -1396,8 +1394,18 @@ fn render_music_drilldown_view(
                             ),
                         )
                         .into_any_element()
-                    },
-                ),
+                } else {
+                    render_songs_table(
+                        &state.music_drill_items,
+                        show_album_col,
+                        show_artist_col,
+                        table_card_bg,
+                        active_track_id.as_deref(),
+                        entity.clone(),
+                    )
+                    .into_any_element()
+                },
+            ),
         )
 }
 

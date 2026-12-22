@@ -980,9 +980,6 @@ impl StartupWizardModal {
                                             .text_size(px(crate::ui::theme::ft(13.)))
                                             .font_weight(gpui::FontWeight::EXTRA_BOLD)
                                             .text_color(colors::on_accent())
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.submit_manual_login(cx);
-                                            }))
                                             .child(icon(IconName::LogIn, 14., colors::on_accent()))
                                             .child(if self.is_logging_in { tr("Signing in...") } else { tr("Sign In") }),
                                     ),

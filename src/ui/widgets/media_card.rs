@@ -191,9 +191,8 @@ div()
                                 });
                                 cx.notify();
                             });
-                            cx.notify();
-                        });
-                    })
+                        })
+                )
                     .child(
                         div()
                             .relative()
@@ -523,8 +522,7 @@ div()
                                         card_hover_t * 0.65,
                                     )),
                             ),
-                    ),
-            )
+                    )
         })
         // Below card: Title + Year • Resolution
         .child(

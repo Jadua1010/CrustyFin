@@ -4,7 +4,6 @@ use gpui::{
     SharedString, SharedUri, div, img, linear_color_stop, linear_gradient, prelude::*, px,
 };
 use crate::i18n::{tr, trf};
-use crate::ui::widgets::ellipsis_text::ellipsis;
 use std::time::Duration;
 
 use crate::backend::audio_ranker;

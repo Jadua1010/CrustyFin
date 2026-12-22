@@ -250,26 +250,11 @@ fn channel_card(
                                             colors::white(),
                                             1.1,
                                         ))
-                                        .child(tr("Tuning…"))
-                                })
-                                .when(!tuning, |d| {
-                                    d.opacity(t * 0.96).child(
-                                        div()
-                                            .relative()
-                                            .size(px(42. * ui_scale))
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .child(hover_pill_layer(
-                                                t,
-                                                lerp_f32(0.0, 3.0 * ui_scale, t),
-                                                radii::pill(),
-                                                colors::white(),
-                                                colors::white(),
-                                                colors::white(),
-                                                1.1,
-                                            ))
-                                            .child(icon(IconName::PlayFilled, 16. * ui_scale, colors::black())),
+                                        .child(icon(
+                                            IconName::PlayFilled,
+                                            16. * ui_scale,
+                                            colors::black(),
+                                        )),
                                     )
                                 }),
                         ),

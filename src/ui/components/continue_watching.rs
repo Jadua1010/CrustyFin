@@ -4,7 +4,6 @@ use gpui::{
     linear_color_stop, linear_gradient, prelude::*, px,
 };
 use crate::i18n::trf;
-use crate::ui::widgets::ellipsis_text::ellipsis;
 
 use crate::backend::models::MediaItem;
 use crate::ui::app_state::{ContextMenuState, CrustyFinState, HomeRow};

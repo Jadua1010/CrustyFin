@@ -5,7 +5,6 @@ use gpui::{
     ObjectFit, SharedString, SharedUri, Subscription, Window, div, img, prelude::*, px,
 };
 use crate::i18n::tr;
-use crate::ui::widgets::ellipsis_text::ellipsis;
 use std::collections::HashSet;
 use std::sync::{
     Arc,

@@ -355,8 +355,7 @@ pub fn render_context_menu(
                                 cx.notify();
                             });
                         }
-                    }))
-                })
+                    })))
                 .when(show_media_info, |col| {
                     let st = entity.clone();
                     let item_id = admin_id.clone();

@@ -6,7 +6,6 @@ use gpui::{
     px,
 };
 use crate::i18n::{tr, trf};
-use crate::ui::widgets::ellipsis_text::ellipsis;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -816,7 +815,7 @@ ThemeSlider::HomeHeroHeight => {
                                                     s.set_home_hero_height_pct(HERO_HEIGHT_PCT_DEFAULT, cx)
                                                 }
                                                 ThemeSlider::DetailsHeroHeight => {
-                                                    s.set_details_hero_height_pct(DETAILS_HERO_HEIGHT_PCT_DEFAULT, cx)
+                                                    s.set_details_hero_height_pct(HERO_HEIGHT_PCT_DEFAULT, cx)
                                                 }
                                                 ThemeSlider::HomeCardSize => {
                                                     s.set_home_card_size_pct(HOME_CARD_PCT_DEFAULT, cx)
@@ -3379,7 +3378,8 @@ impl Render for SettingsModal {
                                                     .text_color(colors::text_muted())
                                                     .child(tr("A title on several servers or in several libraries is always one card. Copies of the same quality all stay, so another server can play it when one is offline.")),
                                             ),
-                                        ),
+                                        )
+                                )(),
                                 SettingsTab::HomeLayout => {
                                     let sec_count = home_prefs.sections.len();
                                     let cur_scale = home_prefs.ui_scale;
@@ -4034,7 +4034,7 @@ impl Render for SettingsModal {
                                         .child(self.render_top_bar_collections_section(ui_scale, &metrics, cx))
                                         // 4. Appearance & Color Scheming
                                         .child(self.render_appearance_section(ui_scale, &metrics, cx))
-                                })(),
+                                },
                                 SettingsTab::Engine => (|| {
                                     let mpv_status = self.mpv_status.clone();
                                     let mpv_latest = self.mpv_latest.clone();
@@ -5093,7 +5093,7 @@ tr("Streams video directly inside the CrustyFin window using libmpv with integra
                                                     )
                                                 } else if app_checking {
                                                     (
-                                                        tr("Checking GitHub Releases (github.com/denindavis01/CrustyFin)...").into(),
+                                                        tr("Checking GitHub Releases (github.com/Jadua1010/CrustyFin)...").into(),
                                                         colors::text_muted(),
                                                     )
                                                 } else if let Some(u) = &app_update {

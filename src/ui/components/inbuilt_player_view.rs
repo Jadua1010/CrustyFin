@@ -3621,6 +3621,14 @@ impl InbuiltPlayerView {
                                 } else {
                                     format!("{}x", spd)
                                 };
+                                div()
+                                    .id(SharedString::from(format!("ip-speed-{}", spd)))
+                                    .cursor(CursorStyle::PointingHand)
+                                    .px(px(8.))
+                                    .py(px(6.))
+                                    .rounded(px(8.))
+                                    .bg(if active {
+                                        colors::white()
                                 } else {
                                     colors::pill_surface()
                                 })

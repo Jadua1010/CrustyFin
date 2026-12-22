@@ -2007,8 +2007,6 @@ fn render_playlists_view(
                                 ),
                             ),
                         )
-                            ),
-                        ))
                         .child(
                             crate::ui::components::loading_skeleton::render_poster_grid_skeleton(
                                 "pl-skel", metrics, 2,

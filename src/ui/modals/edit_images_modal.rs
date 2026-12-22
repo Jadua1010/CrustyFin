@@ -4,7 +4,6 @@ use gpui::{
     SharedUri, Window, div, img, prelude::*, px,
 };
 use crate::i18n::{tr, trf};
-use crate::ui::widgets::ellipsis_text::ellipsis;
 use std::collections::HashSet;
 
 use crate::backend::{

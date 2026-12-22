@@ -4,7 +4,6 @@ use gpui::{
     linear_gradient, prelude::*, px,
 };
 use crate::i18n::{tr, trf};
-use crate::ui::widgets::ellipsis_text::ellipsis;
 
 use crate::ui::app_state::{ContextMenuState, CrustyFinState};
 use crate::ui::icons::{IconName, icon};
