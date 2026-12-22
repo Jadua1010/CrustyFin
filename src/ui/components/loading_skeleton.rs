@@ -6,6 +6,7 @@ use gpui::{
 };
 
 use crate::ui::app_state::CrustyFinState;
+use crate::ui::icons::app_logo;
 use crate::ui::theme::{DisplayMetrics, colors, radii};
 
 fn shimmer_block(
@@ -324,6 +325,25 @@ pub fn render_home_loading_screen(state: &CrustyFinState, metrics: &DisplayMetri
         .flex()
         .flex_col()
         .gap(px(metrics.s(24.0)))
+        .when(state.is_initializing, |screen| {
+            screen.child(
+                div()
+                    .w_full()
+                    .h(px(metrics.s(88.0)))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        app_logo(metrics.s(56.0)).with_animation(
+                            "startup-logo-pulse",
+                            Animation::new(Duration::from_millis(1200))
+                                .repeat()
+                                .with_easing(gpui::pulsating_between(0.68, 1.0)),
+                            |logo, delta| logo.opacity(delta),
+                        ),
+                    ),
+            )
+        })
         .child(render_hero_loading_skeleton(state, metrics, hero_h))
         // Continue Watching (16:9) Shelf Skeleton
         .child(

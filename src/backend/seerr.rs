@@ -42,6 +42,22 @@ pub struct SeerrMedia {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SeerrGenre {
+    #[serde(deserialize_with = "deserialize_id")]
+    pub id: i64,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SeerrDiscoverPage {
+    pub page: u32,
+    pub total_pages: u32,
+    pub results: Vec<SeerrMedia>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SeerrMediaInfo {
     #[serde(default)]
     pub status: Option<u8>,
@@ -72,6 +88,13 @@ impl SeerrRecommendationSeed {
 #[derive(Debug, Clone)]
 pub struct SeerrAccount {
     pub name: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SeerrQuickConnect {
+    pub code: String,
+    pub secret: String,
 }
 
 impl SeerrService {
@@ -110,6 +133,56 @@ impl SeerrService {
             .send()
             .await
             .context("Could not reach Jadua Media requests")?;
+        self.finish_login(response, username).await
+    }
+
+    pub async fn quick_connect_initiate(&self) -> Result<SeerrQuickConnect> {
+        let response = self
+            .client
+            .post(format!(
+                "{SEERR_URL}/api/v1/auth/jellyfin/quickconnect/initiate"
+            ))
+            .send()
+            .await
+            .map_err(reqwest::Error::without_url)
+            .context("Could not start Seerr Quick Connect")?;
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            bail!(
+                "This Seerr server does not support Quick Connect. Upgrade Seerr to version 3.4.0 or later."
+            );
+        }
+        let quick_connect: SeerrQuickConnect =
+            serde_json::from_value(read_json(response).await?)
+                .context("Seerr returned an invalid Quick Connect response")?;
+        anyhow::ensure!(
+            !quick_connect.code.trim().is_empty() && !quick_connect.secret.trim().is_empty(),
+            "Seerr returned an incomplete Quick Connect response"
+        );
+        Ok(quick_connect)
+    }
+
+    pub async fn quick_connect_authenticate(&self, secret: &str) -> Result<SeerrAccount> {
+        let response = self
+            .client
+            .post(format!(
+                "{SEERR_URL}/api/v1/auth/jellyfin/quickconnect/authenticate"
+            ))
+            .json(&json!({ "secret": secret }))
+            .send()
+            .await
+            .map_err(reqwest::Error::without_url)
+            .context("Could not complete Seerr Quick Connect")?;
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            bail!("The Seerr Quick Connect code expired or is no longer valid. Start again.");
+        }
+        self.finish_login(response, "Jellyfin user").await
+    }
+
+    async fn finish_login(
+        &self,
+        response: reqwest::Response,
+        fallback_username: &str,
+    ) -> Result<SeerrAccount> {
         let cookies = response
             .headers()
             .get_all(SET_COOKIE)
@@ -128,7 +201,7 @@ impl SeerrService {
             .or_else(|| value.pointer("/displayName"))
             .or_else(|| value.pointer("/username"))
             .and_then(Value::as_str)
-            .unwrap_or(username)
+            .unwrap_or(fallback_username)
             .to_string();
         let account = SeerrAccount { name };
         if let Ok(mut signed_in_as) = self.account.lock() {
@@ -173,14 +246,45 @@ impl SeerrService {
         Ok(())
     }
 
-    pub async fn discover(&self, media_type: &str) -> Result<Vec<SeerrMedia>> {
+    pub async fn discover_genres(&self, media_type: &str) -> Result<Vec<SeerrGenre>> {
+        let endpoint = match media_type {
+            "movie" => "discover/genreslider/movie",
+            "tv" => "discover/genreslider/tv",
+            _ => bail!("Unsupported Seerr category"),
+        };
+        let value = self.get_value(endpoint, &[]).await?;
+        value
+            .as_array()
+            .ok_or_else(|| anyhow!("Seerr returned an unexpected {endpoint} response"))?
+            .iter()
+            .cloned()
+            .map(serde_json::from_value)
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .with_context(|| format!("Could not read Seerr {endpoint} results"))
+    }
+
+    pub async fn discover(
+        &self,
+        media_type: &str,
+        page: u32,
+        genre: Option<i64>,
+        sort_by: &str,
+    ) -> Result<SeerrDiscoverPage> {
         let endpoint = match media_type {
             "movie" => "discover/movies",
             "tv" => "discover/tv",
             _ => bail!("Unsupported Seerr category"),
         };
-        let mut results = self.get_results(endpoint, &[]).await?;
-        for media in &mut results {
+        let page = page.to_string();
+        let genre_id = genre.map(|id| id.to_string());
+        let mut query = vec![("page", page.as_str()), ("sortBy", sort_by)];
+        if let Some(genre_id) = genre_id.as_deref() {
+            query.push(("genre", genre_id));
+        }
+        let mut results: SeerrDiscoverPage =
+            serde_json::from_value(self.get_value(endpoint, &query).await?)
+                .with_context(|| format!("Could not read Seerr {endpoint} results"))?;
+        for media in &mut results.results {
             media
                 .media_type
                 .get_or_insert_with(|| media_type.to_string());
@@ -437,8 +541,8 @@ impl SeerrMedia {
 #[cfg(test)]
 mod tests {
     use super::{
-        SeerrMedia, SeerrRecommendationSeed, SeerrService, jellyfin_login_payload,
-        merge_request_details, parse_requests,
+        SeerrMedia, SeerrQuickConnect, SeerrRecommendationSeed, SeerrService,
+        jellyfin_login_payload, merge_request_details, parse_requests,
     };
 
     #[test]
@@ -460,6 +564,17 @@ mod tests {
 
         assert_eq!(service.signed_in_as().as_deref(), Some("viewer"));
         assert_eq!(service.session_cookie().as_deref(), Some(cookie));
+    }
+
+    #[test]
+    fn reads_seerr_quick_connect_responses() {
+        let quick_connect: SeerrQuickConnect = serde_json::from_value(serde_json::json!({
+            "code": "123456",
+            "secret": "0123456789abcdef"
+        }))
+        .expect("Seerr Quick Connect response should deserialize");
+        assert_eq!(quick_connect.code, "123456");
+        assert_eq!(quick_connect.secret, "0123456789abcdef");
     }
 
     #[test]
@@ -488,6 +603,32 @@ mod tests {
         assert_eq!(media.display_title(), "Example Series");
         assert_eq!(media.year(), Some("2025"));
         assert_eq!(media.media_type.as_deref(), Some("tv"));
+    }
+
+    #[test]
+    fn reads_genre_slider_items() {
+        let genres: Vec<super::SeerrGenre> = serde_json::from_value(serde_json::json!([
+            { "id": 28, "name": "Action", "backdrops": ["/backdrop.jpg"] }
+        ]))
+        .expect("Seerr genre slider response should deserialize");
+
+        assert_eq!(genres.len(), 1);
+        assert_eq!(genres[0].id, 28);
+        assert_eq!(genres[0].name, "Action");
+    }
+
+    #[test]
+    fn reads_discover_page_metadata_and_results() {
+        let page: super::SeerrDiscoverPage = serde_json::from_value(serde_json::json!({
+            "page": 2,
+            "totalPages": 8,
+            "results": [{ "id": 42, "title": "More Films" }]
+        }))
+        .expect("Seerr discover response should deserialize");
+
+        assert_eq!(page.page, 2);
+        assert_eq!(page.total_pages, 8);
+        assert_eq!(page.results[0].id, 42);
     }
 
     #[test]

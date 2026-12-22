@@ -782,7 +782,7 @@ pub static STRINGS: &[(&str, &str)] = &[
     ("Update to {}", "Mettre à jour vers {}"),
     ("Check GitHub", "Vérifier sur GitHub"),
     ("GitHub Releases ↗", "Versions sur GitHub ↗"),
-    ("Checking GitHub Releases (github.com/Jadua1010/CrustyFin)...", "Vérification des versions sur GitHub (github.com/Jadua1010/CrustyFin)..."),
+    ("Checking GitHub Releases (github.com/Jadua1010/JaduaMediaClient)...", "Vérification des versions sur GitHub (github.com/Jadua1010/JaduaMediaClient)..."),
     ("New release {} available (current v{}){}{}", "Nouvelle version {} disponible (actuelle v{}){}{}"),
     ("Up to date — GitHub latest is {}{}", "À jour — dernière version sur GitHub : {}{}"),
     ("No GitHub releases found yet.", "Aucune version sur GitHub pour l'instant."),

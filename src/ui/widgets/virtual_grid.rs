@@ -22,6 +22,8 @@ use gpui::{
 /// Rows built beyond each edge of the screen. Rendering reads this frame's scroll offset, so one
 /// row covers what a single frame of scrolling can reveal.
 const BUFFER_ROWS: usize = 1;
+/// Limit the first frame to a few screens while the grid's row height is measured.
+const INITIAL_ITEMS: usize = 80;
 /// Cards built beyond each side of a horizontal strip's visible part.
 const BUFFER_ITEMS: usize = 2;
 
@@ -73,7 +75,7 @@ fn rows_to_build(
     viewport_h: f32,
 ) -> Range<usize> {
     let Some(m) = measured.filter(|m| m.cols == cols && m.stride > 1.0) else {
-        return 0..rows;
+        return 0..rows.min(INITIAL_ITEMS.div_ceil(cols.max(1) as usize));
     };
     if rows == 0 {
         return 0..0;
@@ -99,6 +101,9 @@ pub fn virtual_grid(
     let rows = count.div_ceil(cols as usize);
     let (scroll_y, viewport_h, _) = FRAME.get();
     let measured = MEASURED.with_borrow(|m| m.get(id).copied());
+    let needs_measurement = measured
+        .filter(|m| m.cols == cols && m.stride > 1.0)
+        .is_none();
     let built = rows_to_build(measured, cols, rows, scroll_y, viewport_h);
     let stride = measured.map(|m| m.stride).unwrap_or(0.0);
     let (top_pad, bottom_pad) = if built == (0..rows) {
@@ -138,7 +143,7 @@ pub fn virtual_grid(
                             let content_top = f32::from(bounds.origin.y) - laid_out - top_pad;
                             // GPUI clamped the scroll offset after the rows were chosen (the grid
                             // got shorter while scrolled to its end): choose them again.
-                            if (laid_out - scroll_y).abs() > 0.5 {
+                            if needs_measurement || (laid_out - scroll_y).abs() > 0.5 {
                                 window.request_animation_frame();
                             }
                             MEASURED.with_borrow_mut(|m| {
@@ -384,15 +389,15 @@ mod tests {
     }
 
     #[test]
-    fn builds_everything_until_measured() {
-        assert_eq!(rows_to_build(None, 6, 40, 0.0, 900.0), 0..40);
+    fn limits_initial_rows_until_measured() {
+        assert_eq!(rows_to_build(None, 6, 40, 0.0, 900.0), 0..14);
         // A new column count changes the row height: measure again.
         let other_cols = Some(Measured {
             content_top: 200.0,
             stride: 400.0,
             cols: 5,
         });
-        assert_eq!(rows_to_build(other_cols, 6, 40, 0.0, 900.0), 0..40);
+        assert_eq!(rows_to_build(other_cols, 6, 40, 0.0, 900.0), 0..14);
     }
 
     #[test]

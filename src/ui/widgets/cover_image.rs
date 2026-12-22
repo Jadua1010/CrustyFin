@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
 
@@ -12,7 +13,48 @@ use smallvec::SmallVec;
 static CROP_CACHE: LazyLock<Mutex<HashMap<(usize, u32), Arc<RenderImage>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-struct SharedCoverCache(Entity<RetainAllImageCache>);
+const MAX_CACHED_COVER_IMAGES: usize = 256;
+const MAX_CACHED_CROPPED_IMAGES: usize = 256;
+
+struct SharedCoverCache {
+    cache: Entity<RetainAllImageCache>,
+    lru: RefCell<CoverImageLru>,
+}
+
+#[derive(Default)]
+struct CoverImageLru {
+    clock: u64,
+    entries: HashMap<String, u64>,
+}
+
+impl CoverImageLru {
+    fn touch(&mut self, uri: &str) -> Option<String> {
+        self.clock = self.clock.wrapping_add(1);
+        if let Some(last_used) = self.entries.get_mut(uri) {
+            *last_used = self.clock;
+            return None;
+        }
+
+        let evicted = (self.entries.len() >= MAX_CACHED_COVER_IMAGES)
+            .then(|| {
+                self.entries
+                    .iter()
+                    .min_by_key(|(_, last_used)| *last_used)
+                    .map(|(uri, _)| uri.clone())
+            })
+            .flatten();
+        if let Some(uri) = &evicted {
+            self.entries.remove(uri);
+        }
+        self.entries.insert(uri.to_owned(), self.clock);
+        evicted
+    }
+
+    fn remove(&mut self, uri: &str) {
+        self.entries.remove(uri);
+    }
+}
+
 impl Global for SharedCoverCache {}
 
 pub(crate) fn load_cached_uri(
@@ -20,21 +62,38 @@ pub(crate) fn load_cached_uri(
     window: &mut Window,
     cx: &mut App,
 ) -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
-    let cache_entity = if let Some(g) = cx.try_global::<SharedCoverCache>() {
-        g.0.clone()
-    } else {
+    if cx.try_global::<SharedCoverCache>().is_none() {
         let e = RetainAllImageCache::new(cx);
-        cx.set_global(SharedCoverCache(e.clone()));
-        e
+        cx.set_global(SharedCoverCache {
+            cache: e,
+            lru: RefCell::default(),
+        });
+    }
+    let (cache_entity, evicted_uri) = {
+        let cache = cx.global::<SharedCoverCache>();
+        (
+            cache.cache.clone(),
+            cache.lru.borrow_mut().touch(uri.as_ref()),
+        )
     };
     let res = Resource::Uri(uri.clone());
-    cache_entity.update(cx, |cache, cx| cache.load(&res, window, cx))
+    cache_entity.update(cx, |cache, cx| {
+        if let Some(uri) = evicted_uri {
+            cache.remove(&Resource::Uri(SharedUri::from(uri)), window, cx);
+        }
+        cache.load(&res, window, cx)
+    })
 }
 
 /// Forget cached results (typically failures) for `uris` so they are fetched again on next paint.
 pub fn evict_cover_uris(uris: &[Resource], window: &mut Window, cx: &mut App) {
     if let Some(g) = cx.try_global::<SharedCoverCache>() {
-        let cache_entity = g.0.clone();
+        for resource in uris {
+            if let Resource::Uri(uri) = resource {
+                g.lru.borrow_mut().remove(uri.as_ref());
+            }
+        }
+        let cache_entity = g.cache.clone();
         cache_entity.update(cx, |cache, cx| {
             for res in uris {
                 cache.remove(res, window, cx);
@@ -104,8 +163,10 @@ fn crop_cover_image(src: &Arc<RenderImage>, target_aspect: f32) -> Arc<RenderIma
     let cropped = Arc::new(RenderImage::new(SmallVec::from_elem(Frame::new(buf), 1)));
 
     let mut cache = CROP_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    if cache.len() >= 512 {
-        cache.clear();
+    if cache.len() >= MAX_CACHED_CROPPED_IMAGES {
+        if let Some(oldest) = cache.keys().next().copied() {
+            cache.remove(&oldest);
+        }
     }
     cache.insert(key, cropped.clone());
     cropped
@@ -290,4 +351,21 @@ pub fn cover_img(id: impl Into<SharedString>, uri: impl Into<SharedUri>) -> Cove
 
 pub fn circle_avatar_img(id: impl Into<SharedString>, uri: impl Into<SharedUri>) -> CoverImage {
     CoverImage::circle(ElementId::Name(id.into()), uri)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CoverImageLru, MAX_CACHED_COVER_IMAGES};
+
+    #[test]
+    fn cover_cache_evicts_the_least_recently_used_uri() {
+        let mut lru = CoverImageLru::default();
+        for i in 0..MAX_CACHED_COVER_IMAGES {
+            assert!(lru.touch(&format!("cover-{i}")).is_none());
+        }
+
+        assert!(lru.touch("cover-0").is_none());
+        assert_eq!(lru.touch("cover-new").as_deref(), Some("cover-1"));
+        assert_eq!(lru.entries.len(), MAX_CACHED_COVER_IMAGES);
+    }
 }

@@ -1,11 +1,12 @@
 [package]
 name = "crustyfin"
-version = "0.9.7"
+version = "1.0.0"
 description = "CrustyFin — Fast Native Jellyfin Desktop Client with GPUI & MPV Engine, including Seerr discovery"
 edition = "2024"
 
 [dependencies]
 gpui = "0.2.2"
+gpui-scroll = "1.0"
 tokio = { version = "1.43", features = ["rt-multi-thread", "sync", "time", "macros"] }
 reqwest = { version = "0.12", features = ["json", "stream", "cookies"] }
 rusqlite = { version = "0.33", features = ["bundled"] }

@@ -6,8 +6,10 @@ use std::time::Duration;
 use gpui::{
     Animation, AnimationExt, AppContext, Bounds, Context, CursorStyle, Entity, FocusHandle,
     Focusable, IntoElement, KeyDownEvent, MouseButton, Pixels, Resource, RetainAllImageCache,
-    ScrollHandle, SharedUri, Subscription, Window, div, image_cache, point, prelude::*, px,
+    ScrollHandle, SharedString, SharedUri, Subscription, Window, div, image_cache, point,
+    prelude::*, px,
 };
+use gpui_scroll::{ScrollAreaHandle, SmoothScrollConfig, scroll_area};
 
 use crate::backend::models::HomeSectionKind;
 use crate::ui::app_state::{ActiveModal, CrustyFinState, SettingsTab, ToastAction, ViewCategory};
@@ -67,7 +69,7 @@ pub struct CrustyFinApp {
     focus_handle: FocusHandle,
     main_image_cache: Entity<RetainAllImageCache>,
     pub(super) artwork: super::artwork::ArtworkPrefetch,
-    main_scroll: ScrollHandle,
+    main_scroll: ScrollAreaHandle,
     /// Whether the desktop's title bar is currently taken away for playback.
     native_title_bar_hidden: bool,
     cw_scroll: ScrollHandle,
@@ -91,7 +93,6 @@ pub struct CrustyFinApp {
     last_content_generation: u64,
     last_season_scroll_epoch: u64,
     last_details_season_key: (Option<String>, Option<String>),
-    smooth_scroll_token: u64,
     appearance_observed: bool,
     last_applied_is_light: Option<bool>,
     music_seek_bounds: Rc<Cell<Bounds<Pixels>>>,
@@ -182,8 +183,7 @@ impl CrustyFinApp {
                 this.music_search_input.update(cx, |i, cx| i.clear(cx));
                 this.details_episode_search_input
                     .update(cx, |i, cx| i.clear(cx));
-                this.smooth_scroll_token = this.smooth_scroll_token.wrapping_add(1);
-                this.main_scroll.set_offset(point(px(0.), px(0.)));
+                this.main_scroll.jump_to(0.0);
             }
             let d_key = (d_item, d_season);
             if d_key != this.last_details_season_key {
@@ -253,7 +253,11 @@ impl CrustyFinApp {
             focus_handle: cx.focus_handle(),
             main_image_cache,
             artwork: Default::default(),
-            main_scroll: ScrollHandle::new(),
+            main_scroll: ScrollAreaHandle::new().with_physics(
+                SmoothScrollConfig::new()
+                    .with_smoothing_half_life_secs(0.05)
+                    .with_programmatic_duration_secs(0.2),
+            ),
             cw_scroll: ScrollHandle::new(),
             rec_all_scroll: ScrollHandle::new(),
             rec_mov_scroll: ScrollHandle::new(),
@@ -272,7 +276,6 @@ impl CrustyFinApp {
             last_content_generation: 0,
             last_season_scroll_epoch: 0,
             last_details_season_key: (None, None),
-            smooth_scroll_token: 0,
             appearance_observed: false,
             native_title_bar_hidden: false,
             last_applied_is_light: None,
@@ -369,56 +372,10 @@ impl CrustyFinApp {
     }
 
     fn start_season_smooth_scroll(&mut self, ui_scale: f32, cx: &mut Context<Self>) {
-        self.smooth_scroll_token = self.smooth_scroll_token.wrapping_add(1);
-        let tok = self.smooth_scroll_token;
-        cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(24))
-                .await;
-            let mut init_pos: Option<(f32, f32)> = None;
-            let start_time = std::time::Instant::now();
-            let duration = Duration::from_millis(320);
-
-            loop {
-                let mut keep_going = true;
-                let _ = this.update(cx, |this, cx| {
-                    if this.smooth_scroll_token != tok {
-                        keep_going = false;
-                        return;
-                    }
-                    let max_y = f32::from(this.main_scroll.max_offset().height).max(0.0);
-                    let (start_y, target_y) = match init_pos {
-                        Some(pair) => (pair.0, pair.1.min(max_y)),
-                        None => {
-                            let cur = (-f32::from(this.main_scroll.offset().y)).max(0.0);
-                            let tgt = (cur + 230.0 * ui_scale).min(max_y);
-                            init_pos = Some((cur, tgt));
-                            (cur, tgt)
-                        }
-                    };
-                    if (target_y - start_y).abs() < 2.0 {
-                        keep_going = false;
-                        return;
-                    }
-                    let elapsed = start_time.elapsed().as_secs_f32() / duration.as_secs_f32();
-                    let t = elapsed.clamp(0.0, 1.0);
-                    let eased = 1.0 - (1.0 - t).powi(3);
-                    let next_y = start_y + (target_y - start_y) * eased;
-                    this.main_scroll.set_offset(point(px(0.), px(-next_y)));
-                    cx.notify();
-                    if t >= 1.0 {
-                        keep_going = false;
-                    }
-                });
-                if !keep_going {
-                    break;
-                }
-                cx.background_executor()
-                    .timer(Duration::from_millis(12))
-                    .await;
-            }
-        })
-        .detach();
+        let target =
+            (self.main_scroll.offset() + 230.0 * ui_scale).min(self.main_scroll.max_offset());
+        self.main_scroll.scroll_to(target);
+        cx.notify();
     }
 
     fn sync_modal(&mut self, cx: &mut Context<Self>) {
@@ -1025,8 +982,7 @@ impl Render for CrustyFinApp {
         if nav_key != self.last_nav_key {
             self.last_nav_key = nav_key;
             crate::ui::widgets::virtual_grid::reset();
-            self.smooth_scroll_token = self.smooth_scroll_token.wrapping_add(1);
-            self.main_scroll.set_offset(point(px(0.), px(0.)));
+            self.main_scroll.jump_to(0.0);
             self.cast_scroll.set_offset(point(px(0.), px(0.)));
             transitions::cancel_horizontal_scroll("det-cast-scroll");
             if self.mounted_modal.is_none() {
@@ -1099,12 +1055,35 @@ impl Render for CrustyFinApp {
         let metrics =
             DisplayMetrics::compute_for(vp.width.into(), vp.height.into(), &state.home_prefs);
         crate::ui::widgets::virtual_grid::begin_frame(
-            f32::from(self.main_scroll.offset().y),
+            -self.main_scroll.offset(),
             f32::from(vp.height),
             f32::from(vp.width),
         );
         let show_details = state.selected_media_for_details.is_some();
         let active_cat = state.active_view_category();
+        let page_transition_key = format!(
+            "main-page-{}-{}",
+            state.active_view_id,
+            state
+                .selected_media_for_details
+                .as_ref()
+                .map(|item| item.id.as_str())
+                .unwrap_or("catalog")
+        );
+        let show_loading_indicator = match active_cat {
+            ViewCategory::Home => state.is_initializing || state.is_loading_content,
+            ViewCategory::Movies => state.active_movies_loading(),
+            ViewCategory::TvShows => state.active_shows_loading(),
+            ViewCategory::YouTube => {
+                (state.is_loading_content || state.is_initializing)
+                    && state.youtube_catalog.is_empty()
+            }
+            ViewCategory::Music => state.music_loading,
+            ViewCategory::Playlists => state.playlists_loading,
+            ViewCategory::LiveTv => state.live_tv_loading,
+            ViewCategory::Other => state.active_custom_loading(),
+            ViewCategory::Discover => false,
+        };
         let in_music_drill = active_cat == ViewCategory::Music && state.music_drill_title.is_some();
         let home_prefs = state.home_prefs.normalized();
         let hero_is_top = home_prefs
@@ -1116,7 +1095,7 @@ impl Render for CrustyFinApp {
             && !state.hero_items.is_empty();
         let has_top_backdrop =
             show_details || in_music_drill || (active_cat == ViewCategory::Home && hero_is_top);
-        let is_scrolled = f32::from(self.main_scroll.offset().y) < -20.0;
+        let is_scrolled = self.main_scroll.offset() > 20.0;
         let desired_nav_alpha = if !has_top_backdrop || is_scrolled {
             1.0
         } else {
@@ -1300,49 +1279,49 @@ impl Render for CrustyFinApp {
                             .w_full()
                     // Main Vertical Scroll Container
                     .child(
-                        div()
-                            .id("main-viewport-scroll")
+                        scroll_area("main-viewport-scroll", &self.main_scroll)
                             .size_full()
-                            .overflow_y_scroll()
-                            .track_scroll(&self.main_scroll)
-                            .on_scroll_wheel(cx.listener(|this, event: &gpui::ScrollWheelEvent, _, cx| {
-                                this.smooth_scroll_token = this.smooth_scroll_token.wrapping_add(1);
-                                let st_read = this.state.read(cx);
-                                if this.mounted_modal.is_some()
-                                    || st_read.context_menu.is_some()
-                                    || st_read.text_input_menu.is_some()
-                                    || st_read.active_inbuilt_player.is_some()
-                                {
-                                    cx.stop_propagation();
-                                    return;
-                                }
-                                if st_read.selected_media_for_details.is_some()
-                                    || event.delta.pixel_delta(px(20.)).y >= px(0.)
-                                {
-                                    return;
-                                }
-                                let off_y: f32 = this.main_scroll.offset().y.into();
-                                let max_y: f32 = this.main_scroll.max_offset().height.into();
-                                // GPUI already subtracts the viewport from max_offset.
-                                if max_y + off_y <= 500.0 {
-                                    this.state.update(cx, |s, cx| {
-                                        match s.active_view_category() {
-                                            ViewCategory::Movies => {
-                                                if s.movies_visible_limit < s.active_movies_items().len() {
-                                                    s.movies_visible_limit += 80;
-                                                    cx.notify();
+                            .smooth(true)
+                            .direct_pixel_scroll(true)
+                            .overlay_scrollbar(false)
+                            .on_reach_end(500.0, {
+                                let state = entity.clone();
+                                let discover_page = self.discover_page.clone();
+                                let modal_open = self.mounted_modal.is_some();
+                                move |window, cx| {
+                                    let category = state.read(cx).active_view_category();
+                                    if !modal_open {
+                                        match category {
+                                            ViewCategory::Discover => {
+                                                if let Some(page) = discover_page {
+                                                    page.update(cx, |page, cx| page.load_more(cx));
                                                 }
                                             }
-                                            ViewCategory::TvShows
-                                                if s.shows_visible_limit < s.active_shows_items().len() => {
-                                                    s.shows_visible_limit += 80;
-                                                    cx.notify();
-                                                }
+                                            ViewCategory::Movies | ViewCategory::TvShows => {
+                                                state.update(cx, |s, cx| match category {
+                                                    ViewCategory::Movies
+                                                        if s.movies_visible_limit
+                                                            < s.active_movies_items().len() =>
+                                                    {
+                                                        s.movies_visible_limit += 80;
+                                                        cx.notify();
+                                                    }
+                                                    ViewCategory::TvShows
+                                                        if s.shows_visible_limit
+                                                            < s.active_shows_items().len() =>
+                                                    {
+                                                        s.shows_visible_limit += 80;
+                                                        cx.notify();
+                                                    }
+                                                    _ => {}
+                                                });
+                                            }
                                             _ => {}
                                         }
-                                    });
+                                    }
+                                    window.refresh();
                                 }
-                            }))
+                            })
                             .child(
                                 div()
                                     .w_full()
@@ -1646,7 +1625,14 @@ impl Render for CrustyFinApp {
                                 render_custom_collection_catalog(state, entity.clone(), &metrics),
                             ),
                         }
-                    }),
+                    })
+                                    .id(SharedString::from(page_transition_key.clone()))
+                                    .with_animation(
+                                        SharedString::from(format!("{page_transition_key}-fade")),
+                                        Animation::new(Duration::from_millis(240))
+                                            .with_easing(gpui::ease_out_quint()),
+                                        |el, delta| el.opacity(delta),
+                                    ),
                     ),
             ))
             // Sticky Overlay Top Navigation Bar (hidden behind initial setup wizard)
@@ -1665,6 +1651,24 @@ impl Render for CrustyFinApp {
                             nav_alpha,
                             details_ambient.as_ref(),
                         )),
+                )
+            })
+            .when(show_loading_indicator && !player_covers, |root| {
+                root.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .h(px(2.0))
+                        .bg(colors::accent())
+                        .with_animation(
+                            "catalog-loading-progress",
+                            Animation::new(Duration::from_millis(900))
+                                .repeat()
+                                .with_easing(gpui::pulsating_between(0.25, 0.9)),
+                            |el, delta| el.opacity(delta),
+                        ),
                 )
             })
             // Floating Context Menu

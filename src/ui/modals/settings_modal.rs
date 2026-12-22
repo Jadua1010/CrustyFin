@@ -5093,7 +5093,7 @@ tr("Streams video directly inside the CrustyFin window using libmpv with integra
                                                     )
                                                 } else if app_checking {
                                                     (
-                                                        tr("Checking GitHub Releases (github.com/Jadua1010/CrustyFin)...").into(),
+                                                        tr("Checking GitHub Releases (github.com/Jadua1010/JaduaMediaClient)...").into(),
                                                         colors::text_muted(),
                                                     )
                                                 } else if let Some(u) = &app_update {

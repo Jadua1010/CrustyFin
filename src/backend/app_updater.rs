@@ -4,9 +4,9 @@ use serde::Deserialize;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-pub const GITHUB_RELEASES_URL: &str = "https://github.com/Jadua1010/CrustyFin/releases";
+pub const GITHUB_RELEASES_URL: &str = "https://github.com/Jadua1010/JaduaMediaClient/releases";
 const GITHUB_LATEST_RELEASE_API: &str =
-    "https://api.github.com/repos/Jadua1010/CrustyFin/releases/latest";
+    "https://api.github.com/repos/Jadua1010/JaduaMediaClient/releases/latest";
 
 pub fn app_user_agent() -> &'static str {
     concat!("CrustyFin/", env!("CARGO_PKG_VERSION"))
@@ -844,14 +844,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn update_check_uses_jadua1010_repository() {
+    fn update_check_uses_jadua_media_client_repository() {
         assert_eq!(
             GITHUB_RELEASES_URL,
-            "https://github.com/Jadua1010/CrustyFin/releases"
+            "https://github.com/Jadua1010/JaduaMediaClient/releases"
         );
         assert_eq!(
             GITHUB_LATEST_RELEASE_API,
-            "https://api.github.com/repos/Jadua1010/CrustyFin/releases/latest"
+            "https://api.github.com/repos/Jadua1010/JaduaMediaClient/releases/latest"
         );
     }
 
@@ -871,7 +871,7 @@ mod tests {
     #[test]
     fn release_downloads_are_pinned_to_https_github_hosts() {
         let ok = [
-            "https://github.com/Jadua1010/CrustyFin/releases/download/v1.2.0/CrustyFin.exe",
+            "https://github.com/Jadua1010/JaduaMediaClient/releases/download/v1.2.0/CrustyFin.exe",
             "https://objects.githubusercontent.com/github-production-release-asset/1/2?x=1",
             "https://release-assets.githubusercontent.com/github-production-release-asset/1/2",
         ];
@@ -879,7 +879,7 @@ mod tests {
             assert!(validate_release_asset_url(u).is_ok(), "{u}");
         }
         let bad = [
-            "http://github.com/Jadua1010/CrustyFin/releases/download/v1.2.0/CrustyFin.exe",
+            "http://github.com/Jadua1010/JaduaMediaClient/releases/download/v1.2.0/CrustyFin.exe",
             "https://example.com/CrustyFin.exe",
             "https://github.com.evil.example/CrustyFin.exe",
             "https://evilgithub.com/CrustyFin.exe",
@@ -948,7 +948,7 @@ mod tests {
             published_at: None,
             asset_name: Some("CrustyFin.exe".into()),
             asset_download_url: Some(
-                "https://github.com/Jadua1010/CrustyFin/releases/download/v9.9.9/CrustyFin.exe"
+                "https://github.com/Jadua1010/JaduaMediaClient/releases/download/v9.9.9/CrustyFin.exe"
                     .into(),
             ),
             asset_size_bytes: Some(30_000_000),
@@ -1050,7 +1050,10 @@ mod tests {
 
     #[test]
     fn validate_external_http_url_rejects_dangerous_schemes_and_injections() {
-        assert!(validate_external_http_url("https://github.com/Jadua1010/CrustyFin/releases").is_ok());
+        assert!(
+            validate_external_http_url("https://github.com/Jadua1010/JaduaMediaClient/releases")
+                .is_ok()
+        );
         assert!(validate_external_http_url("http://192.168.1.20:8096").is_ok());
         assert!(validate_external_http_url("file:///C:/Windows/System32/cmd.exe").is_err());
         assert!(validate_external_http_url("javascript:alert(1)").is_err());
@@ -1079,12 +1082,12 @@ mod tests {
     fn public_release_builds_update_info_without_auth_and_sanitizes_urls() {
         let release = GhReleaseResponse {
             tag_name: "v99.0.0".into(),
-            html_url: "https://github.com/Jadua1010/CrustyFin/releases/tag/v99.0.0".into(),
+            html_url: "https://github.com/Jadua1010/JaduaMediaClient/releases/tag/v99.0.0".into(),
             published_at: Some("2026-12-04T00:00:00Z".into()),
             assets: vec![
                 GhReleaseAsset {
                     name: "CrustyFin.exe".into(),
-                    browser_download_url: "https://github.com/Jadua1010/CrustyFin/releases/download/v99.0.0/CrustyFin.exe".into(),
+                    browser_download_url: "https://github.com/Jadua1010/JaduaMediaClient/releases/download/v99.0.0/CrustyFin.exe".into(),
                     size: Some(30_000_000),
                 },
                 GhReleaseAsset {
@@ -1094,7 +1097,7 @@ mod tests {
                 },
                 GhReleaseAsset {
                     name: "SHA256SUMS.txt".into(),
-                    browser_download_url: "https://github.com/Jadua1010/CrustyFin/releases/download/v99.0.0/SHA256SUMS.txt".into(),
+                    browser_download_url: "https://github.com/Jadua1010/JaduaMediaClient/releases/download/v99.0.0/SHA256SUMS.txt".into(),
                     size: Some(256),
                 },
             ],
@@ -1105,12 +1108,14 @@ mod tests {
         assert_eq!(info.published_at.as_deref(), Some("2026-12-04"));
         assert_eq!(
             info.checksum_asset_url.as_deref(),
-            Some("https://github.com/Jadua1010/CrustyFin/releases/download/v99.0.0/SHA256SUMS.txt")
+            Some(
+                "https://github.com/Jadua1010/JaduaMediaClient/releases/download/v99.0.0/SHA256SUMS.txt"
+            )
         );
         #[cfg(target_os = "windows")]
         assert_eq!(
             info.asset_download_url.as_deref(),
-            Some("https://github.com/Jadua1010/CrustyFin/releases/download/v99.0.0/CrustyFin.exe")
+            Some("https://github.com/Jadua1010/JaduaMediaClient/releases/download/v99.0.0/CrustyFin.exe")
         );
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
         assert_eq!(info.asset_download_url, None);

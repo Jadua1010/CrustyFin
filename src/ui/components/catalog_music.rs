@@ -21,6 +21,12 @@ use crate::ui::widgets::breadcrumbs::{Crumb, TrailSurface, breadcrumbs};
 use crate::ui::widgets::cover_image::{circle_avatar_img, cover_img};
 use crate::ui::widgets::text_input::TextInput;
 
+#[derive(Clone)]
+enum MusicQueueSource {
+    Catalog(String),
+    Drilldown,
+}
+
 pub fn render_music_catalog(
     state: &CrustyFinState,
     entity: Entity<CrustyFinState>,
@@ -248,7 +254,7 @@ pub fn render_music_catalog(
 
             match state.music_sub_view {
                 MusicSubView::Albums => {
-                    let list: Vec<_> = state
+                    let list: Vec<&MediaItem> = state
                         .music_albums
                         .iter()
                         .filter(|m| {
@@ -259,63 +265,79 @@ pub fn render_music_catalog(
                                     .map(|a| a.to_lowercase().contains(&q))
                                     .unwrap_or(false)
                         })
-                        .cloned()
                         .collect();
-                    col.child(render_album_grid(&list, cols_square, sq_h, "alb", entity))
+                    col.child(render_album_grid(
+                        &list,
+                        cols_square,
+                        sq_h,
+                        "alb",
+                        "music-albums-grid",
+                        entity,
+                    ))
                 }
                 MusicSubView::Suggestions => {
-                    let list: Vec<_> = state
+                    let list: Vec<&MediaItem> = state
                         .music_suggestions
                         .iter()
                         .filter(|m| q.is_empty() || m.title.to_lowercase().contains(&q))
-                        .cloned()
                         .collect();
-                    col.child(render_album_grid(&list, cols_square, sq_h, "sug", entity))
+                    col.child(render_album_grid(
+                        &list,
+                        cols_square,
+                        sq_h,
+                        "sug",
+                        "music-suggestions-grid",
+                        entity,
+                    ))
                 }
                 MusicSubView::AlbumArtists => {
-                    let list: Vec<_> = state
+                    let list: Vec<&MusicArtist> = state
                         .music_album_artists
                         .iter()
                         .filter(|a| q.is_empty() || a.name.to_lowercase().contains(&q))
-                        .cloned()
                         .collect();
-                    col.child(render_artist_grid(&list, cols_square, "aart", entity))
+                    col.child(render_artist_grid(
+                        &list,
+                        cols_square,
+                        "aart",
+                        "music-album-artists-grid",
+                        entity,
+                    ))
                 }
                 MusicSubView::Artists => {
-                    let list: Vec<_> = state
+                    let list: Vec<&MusicArtist> = state
                         .music_artists
                         .iter()
                         .filter(|a| q.is_empty() || a.name.to_lowercase().contains(&q))
-                        .cloned()
                         .collect();
-                    col.child(render_artist_grid(&list, cols_square, "art", entity))
+                    col.child(render_artist_grid(
+                        &list,
+                        cols_square,
+                        "art",
+                        "music-artists-grid",
+                        entity,
+                    ))
                 }
                 MusicSubView::Playlists => {
-                    let list: Vec<_> = state
+                    let list: Vec<&MediaItem> = state
                         .music_playlists
                         .iter()
                         .filter(|m| q.is_empty() || m.title.to_lowercase().contains(&q))
-                        .cloned()
                         .collect();
-                    col.child(render_album_grid(&list, cols_square, sq_h, "pl", entity))
+                    col.child(render_album_grid(
+                        &list,
+                        cols_square,
+                        sq_h,
+                        "pl",
+                        "music-playlists-grid",
+                        entity,
+                    ))
                 }
                 MusicSubView::Songs => {
-                    let list: Vec<_> = state
+                    let list: Vec<&MediaItem> = state
                         .music_songs
                         .iter()
-                        .filter(|m| {
-                            q.is_empty()
-                                || m.title.to_lowercase().contains(&q)
-                                || m.album
-                                    .as_deref()
-                                    .map(|a| a.to_lowercase().contains(&q))
-                                    .unwrap_or(false)
-                                || m.album_artist
-                                    .as_deref()
-                                    .map(|a| a.to_lowercase().contains(&q))
-                                    .unwrap_or(false)
-                        })
-                        .cloned()
+                        .filter(|m| music_song_matches_query(m, &q))
                         .collect();
                     let active_id = state
                         .music_player
@@ -327,26 +349,38 @@ pub fn render_music_catalog(
                         true,
                         colors::surface(),
                         active_id.as_deref(),
+                        "music-songs-grid",
+                        MusicQueueSource::Catalog(q.clone()),
                         entity,
                     ))
                 }
                 MusicSubView::Genres => {
-                    let list: Vec<_> = state
+                    let list: Vec<&crate::backend::models::MusicGenreItem> = state
                         .music_genres
                         .iter()
                         .filter(|g| q.is_empty() || g.name.to_lowercase().contains(&q))
-                        .cloned()
                         .collect();
-                    col.child(render_genres_grid(&list, cols_square, entity))
+                    col.child(render_genres_grid(
+                        &list,
+                        cols_square,
+                        "music-genres-grid",
+                        entity,
+                    ))
                 }
                 MusicSubView::Collections => {
-                    let list: Vec<_> = state
+                    let list: Vec<&MediaItem> = state
                         .music_collections
                         .iter()
                         .filter(|m| q.is_empty() || m.title.to_lowercase().contains(&q))
-                        .cloned()
                         .collect();
-                    col.child(render_album_grid(&list, cols_square, sq_h, "col", entity))
+                    col.child(render_album_grid(
+                        &list,
+                        cols_square,
+                        sq_h,
+                        "col",
+                        "music-collections-grid",
+                        entity,
+                    ))
                 }
             }
         })
@@ -354,402 +388,402 @@ pub fn render_music_catalog(
 }
 
 fn render_album_grid(
-    items: &[MediaItem],
+    items: &[&MediaItem],
     cols: u16,
     sq_h: f32,
     prefix: &str,
+    grid_id: &'static str,
     entity: Entity<CrustyFinState>,
 ) -> impl IntoElement {
     if items.is_empty() {
         return empty_music_box(tr("No items in this music view")).into_any_element();
     }
 
-    div()
-        .grid()
-        .grid_cols(cols)
-        .gap(px(18.))
-        .children(items.iter().map(|item| {
-            let st_click = entity.clone();
-            let st_play = entity.clone();
-            let st_ctx = entity.clone();
-            let item_click = item.clone();
-            let item_play = item.clone();
-            let item_ctx = item.clone();
-            let card_id_str = format!("mus-card-{}-{}", prefix, item.ui_key());
-            let card_key_h = card_id_str.clone();
-            let play_key = format!("mus-play-{}-{}", prefix, item.ui_key());
-            let play_key_h = play_key.clone();
-            let card_hover_t = transitions::is_hover_animated(&card_id_str);
-            let play_hover_t = transitions::is_hover_animated(&play_key);
-            let grow = 3.5 * card_hover_t;
-            let border_col = lerp_hsla(colors::border_faint(), colors::accent(), card_hover_t);
-            let subtitle = item
-                .album_artist
-                .clone()
-                .or_else(|| item.artists.as_ref().and_then(|a| a.first().cloned()))
-                .unwrap_or_else(|| {
-                    if item.year > 0 {
-                        item.year.to_string()
-                    } else {
-                        item.media_type.clone().unwrap_or_default()
-                    }
-                });
+    crate::ui::widgets::virtual_grid::virtual_grid(grid_id, items.len(), cols, 18., |index| {
+        let item = items[index];
+        let st_click = entity.clone();
+        let st_play = entity.clone();
+        let st_ctx = entity.clone();
+        let item_click = item.clone();
+        let item_play = item.clone();
+        let item_ctx = item.clone();
+        let card_id_str = format!("mus-card-{}-{}", prefix, item.ui_key());
+        let card_key_h = card_id_str.clone();
+        let play_key = format!("mus-play-{}-{}", prefix, item.ui_key());
+        let play_key_h = play_key.clone();
+        let card_hover_t = transitions::is_hover_animated(&card_id_str);
+        let play_hover_t = transitions::is_hover_animated(&play_key);
+        let grow = 3.5 * card_hover_t;
+        let border_col = lerp_hsla(colors::border_faint(), colors::accent(), card_hover_t);
+        let subtitle = item
+            .album_artist
+            .clone()
+            .or_else(|| item.artists.as_ref().and_then(|a| a.first().cloned()))
+            .unwrap_or_else(|| {
+                if item.year > 0 {
+                    item.year.to_string()
+                } else {
+                    item.media_type.clone().unwrap_or_default()
+                }
+            });
 
-            div()
-                .id(SharedString::from(format!(
-                    "mus-wrap-{}-{}",
-                    prefix,
-                    item.ui_key()
-                )))
-                .flex()
-                .flex_col()
-                .gap(px(10.))
-                .child(
-                    div()
-                        .id(SharedString::from(card_id_str))
-                        .cursor(CursorStyle::PointingHand)
-                        .relative()
-                        .w_full()
-                        .h(px(sq_h))
-                        .on_hover(move |hovered, window, cx| {
-                            transitions::set_target(
-                                &card_key_h,
-                                if *hovered { 1.0 } else { 0.0 },
-                                175,
-                                window,
-                                cx,
-                            );
-                        })
-                        .on_click(move |_, _, cx| {
-                            drill_into_container(st_click.clone(), item_click.clone(), cx);
-                        })
-                        .on_mouse_down(MouseButton::Right, move |ev, _, cx| {
-                            cx.stop_propagation();
-                            let pos = ev.position;
-                            st_ctx.update(cx, |s, cx| {
-                                s.context_menu = Some(ContextMenuState {
-                                    item: item_ctx.clone(),
-                                    position: pos,
-                                });
-                                cx.notify();
+        div()
+            .id(SharedString::from(format!(
+                "mus-wrap-{}-{}",
+                prefix,
+                item.ui_key()
+            )))
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(
+                div()
+                    .id(SharedString::from(card_id_str))
+                    .cursor(CursorStyle::PointingHand)
+                    .relative()
+                    .w_full()
+                    .h(px(sq_h))
+                    .on_hover(move |hovered, window, cx| {
+                        transitions::set_target(
+                            &card_key_h,
+                            if *hovered { 1.0 } else { 0.0 },
+                            175,
+                            window,
+                            cx,
+                        );
+                    })
+                    .on_click(move |_, _, cx| {
+                        drill_into_container(st_click.clone(), item_click.clone(), cx);
+                    })
+                    .on_mouse_down(MouseButton::Right, move |ev, _, cx| {
+                        cx.stop_propagation();
+                        let pos = ev.position;
+                        st_ctx.update(cx, |s, cx| {
+                            s.context_menu = Some(ContextMenuState {
+                                item: item_ctx.clone(),
+                                position: pos,
                             });
-                        })
-                        .child(
-                            div()
-                                .absolute()
-                                .top(px(-grow))
-                                .bottom(px(-grow))
-                                .left(px(-grow))
-                                .right(px(-grow))
-                                .rounded(radii::modal())
-                                .bg(colors::card_placeholder())
-                                .shadow(hover_glow(colors::hover_glow(), card_hover_t, 0.34))
-                                .child(
-                                    div()
-                                        .relative()
-                                        .size_full()
+                            cx.notify();
+                        });
+                    })
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(-grow))
+                            .bottom(px(-grow))
+                            .left(px(-grow))
+                            .right(px(-grow))
+                            .rounded(radii::modal())
+                            .bg(colors::card_placeholder())
+                            .shadow(hover_glow(colors::hover_glow(), card_hover_t, 0.34))
+                            .child(
+                                div()
+                                    .relative()
+                                    .size_full()
+                                    .rounded(radii::modal())
+                                    .overflow_hidden()
+                                    .child(
+                                        cover_img(
+                                            SharedString::from(format!(
+                                                "mus-img-{}-{}",
+                                                prefix,
+                                                item.ui_key()
+                                            )),
+                                            item.poster_url.clone(),
+                                        )
                                         .rounded(radii::modal())
-                                        .overflow_hidden()
-                                        .child(
-                                            cover_img(
-                                                SharedString::from(format!(
-                                                    "mus-img-{}-{}",
-                                                    prefix,
-                                                    item.ui_key()
-                                                )),
-                                                item.poster_url.clone(),
-                                            )
+                                        .with_fallback_uri(item.backdrop_url.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .inset_0()
                                             .rounded(radii::modal())
-                                            .with_fallback_uri(item.backdrop_url.clone()),
-                                        )
-                                        .child(
+                                            .border_1()
+                                            .border_color(border_col),
+                                    )
+                                    .when(card_hover_t > 0.02, |ov| {
+                                        ov.child(
                                             div()
+                                                .id(SharedString::from(play_key))
+                                                .relative()
+                                                .cursor(CursorStyle::PointingHand)
                                                 .absolute()
-                                                .inset_0()
-                                                .rounded(radii::modal())
-                                                .border_1()
-                                                .border_color(border_col),
+                                                .bottom(px(10.))
+                                                .right(px(10.))
+                                                .size(px(38.))
+                                                .opacity(card_hover_t)
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .on_hover(move |hovered, window, cx| {
+                                                    transitions::set_target(
+                                                        &play_key_h,
+                                                        if *hovered { 1.0 } else { 0.0 },
+                                                        165,
+                                                        window,
+                                                        cx,
+                                                    );
+                                                })
+                                                .on_click(move |_, _, cx| {
+                                                    cx.stop_propagation();
+                                                    play_container_first_track(
+                                                        st_play.clone(),
+                                                        item_play.clone(),
+                                                        cx,
+                                                    );
+                                                })
+                                                .child(hover_pill_layer(
+                                                    (card_hover_t * 0.25 + play_hover_t * 0.75)
+                                                        .clamp(0.0, 1.0),
+                                                    2.5,
+                                                    radii::pill(),
+                                                    colors::accent(),
+                                                    colors::accent(),
+                                                    colors::accent(),
+                                                    0.42,
+                                                ))
+                                                .child(icon(
+                                                    IconName::PlayFilled,
+                                                    14.,
+                                                    colors::on_accent(),
+                                                )),
                                         )
-                                        .when(card_hover_t > 0.02, |ov| {
-                                            ov.child(
-                                                div()
-                                                    .id(SharedString::from(play_key))
-                                                    .relative()
-                                                    .cursor(CursorStyle::PointingHand)
-                                                    .absolute()
-                                                    .bottom(px(10.))
-                                                    .right(px(10.))
-                                                    .size(px(38.))
-                                                    .opacity(card_hover_t)
-                                                    .flex()
-                                                    .items_center()
-                                                    .justify_center()
-                                                    .on_hover(move |hovered, window, cx| {
-                                                        transitions::set_target(
-                                                            &play_key_h,
-                                                            if *hovered { 1.0 } else { 0.0 },
-                                                            165,
-                                                            window,
-                                                            cx,
-                                                        );
-                                                    })
-                                                    .on_click(move |_, _, cx| {
-                                                        cx.stop_propagation();
-                                                        play_container_first_track(
-                                                            st_play.clone(),
-                                                            item_play.clone(),
-                                                            cx,
-                                                        );
-                                                    })
-                                                    .child(hover_pill_layer(
-                                                        (card_hover_t * 0.25 + play_hover_t * 0.75)
-                                                            .clamp(0.0, 1.0),
-                                                        2.5,
-                                                        radii::pill(),
-                                                        colors::accent(),
-                                                        colors::accent(),
-                                                        colors::accent(),
-                                                        0.42,
-                                                    ))
-                                                    .child(icon(
-                                                        IconName::PlayFilled,
-                                                        14.,
-                                                        colors::on_accent(),
-                                                    )),
-                                            )
-                                        }),
-                                ),
-                        ),
-                )
-                .child(
-                    div()
-                        // Definite width: GPUI 0.2.2 caches a nowrap text's first (unbounded)
-                        // measurement, so `truncate()` only gets its ellipsis when the width is
-                        // known up front. Otherwise long titles are hard-clipped mid-glyph.
-                        .w(px(sq_h))
-                        .max_w_full()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.))
-                        .child(
-                            div()
-                                .text_size(px(crate::ui::theme::ft(13.)))
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(colors::text_primary())
-                                .truncate()
-                                .child(ellipsis(item.title.clone())),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(crate::ui::theme::ft(11.)))
-                                .text_color(colors::text_muted())
-                                .truncate()
-                                .child(ellipsis(subtitle)),
-                        ),
-                )
-        }))
-        .into_any_element()
+                                    }),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    // Definite width: GPUI 0.2.2 caches a nowrap text's first (unbounded)
+                    // measurement, so `truncate()` only gets its ellipsis when the width is
+                    // known up front. Otherwise long titles are hard-clipped mid-glyph.
+                    .w(px(sq_h))
+                    .max_w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .text_size(px(crate::ui::theme::ft(13.)))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(colors::text_primary())
+                            .truncate()
+                            .child(ellipsis(item.title.clone())),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(crate::ui::theme::ft(11.)))
+                            .text_color(colors::text_muted())
+                            .truncate()
+                            .child(ellipsis(subtitle)),
+                    ),
+            )
+            .into_any_element()
+    })
+    .into_any_element()
 }
 
 fn render_artist_grid(
-    artists: &[MusicArtist],
+    artists: &[&MusicArtist],
     cols: u16,
     prefix: &str,
+    grid_id: &'static str,
     entity: Entity<CrustyFinState>,
 ) -> impl IntoElement {
     if artists.is_empty() {
         return empty_music_box(tr("No artists found")).into_any_element();
     }
 
-    div()
-        .grid()
-        .grid_cols(cols)
-        .gap(px(18.))
-        .children(artists.iter().map(|artist| {
-            let st_click = entity.clone();
-            let st_ctx = entity.clone();
-            let art_model = artist.clone();
-            let art_ctx = artist_to_media_item(artist);
-            let poster = artist.poster_url.clone().unwrap_or_default();
-            let init = artist
-                .name
-                .chars()
-                .next()
-                .map(|c| c.to_uppercase().to_string())
-                .unwrap_or_else(|| "A".to_string());
+    crate::ui::widgets::virtual_grid::virtual_grid(grid_id, artists.len(), cols, 18., |index| {
+        let artist = artists[index];
+        let st_click = entity.clone();
+        let st_ctx = entity.clone();
+        let art_model = artist.clone();
+        let art_ctx = artist_to_media_item(artist);
+        let poster = artist.poster_url.clone().unwrap_or_default();
+        let init = artist
+            .name
+            .chars()
+            .next()
+            .map(|c| c.to_uppercase().to_string())
+            .unwrap_or_else(|| "A".to_string());
 
-            let art_key = format!("mart-{}-{}", prefix, artist.id);
-            let art_key_h = art_key.clone();
-            let art_t = transitions::is_hover_animated(&art_key);
-            div()
-                .id(SharedString::from(art_key))
-                .relative()
-                .cursor(CursorStyle::PointingHand)
-                .p(px(14.))
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap(px(10.))
-                .on_hover(move |hovered, window, cx| {
-                    transitions::set_target(
-                        &art_key_h,
-                        if *hovered { 1.0 } else { 0.0 },
-                        175,
-                        window,
-                        cx,
-                    );
-                })
-                .on_click(move |_, _, cx| {
-                    drill_into_artist(st_click.clone(), art_model.clone(), cx);
-                })
-                .on_mouse_down(MouseButton::Right, move |ev, _, cx| {
-                    cx.stop_propagation();
-                    let pos = ev.position;
-                    st_ctx.update(cx, |s, cx| {
-                        s.context_menu = Some(ContextMenuState {
-                            item: art_ctx.clone(),
-                            position: pos,
-                        });
-                        cx.notify();
+        let art_key = format!("mart-{}-{}", prefix, artist.id);
+        let art_key_h = art_key.clone();
+        let art_t = transitions::is_hover_animated(&art_key);
+        div()
+            .id(SharedString::from(art_key))
+            .relative()
+            .cursor(CursorStyle::PointingHand)
+            .p(px(14.))
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(10.))
+            .on_hover(move |hovered, window, cx| {
+                transitions::set_target(
+                    &art_key_h,
+                    if *hovered { 1.0 } else { 0.0 },
+                    175,
+                    window,
+                    cx,
+                );
+            })
+            .on_click(move |_, _, cx| {
+                drill_into_artist(st_click.clone(), art_model.clone(), cx);
+            })
+            .on_mouse_down(MouseButton::Right, move |ev, _, cx| {
+                cx.stop_propagation();
+                let pos = ev.position;
+                st_ctx.update(cx, |s, cx| {
+                    s.context_menu = Some(ContextMenuState {
+                        item: art_ctx.clone(),
+                        position: pos,
                     });
-                })
-                .child(hover_pill_layer(
-                    art_t,
-                    3.0,
-                    radii::modal(),
-                    lerp_hsla(colors::surface(), colors::pill_surface(), art_t),
-                    lerp_hsla(colors::border_subtle(), colors::border_strong(), art_t),
-                    colors::hover_glow(),
-                    0.26,
-                ))
-                .child(
-                    div()
-                        .size(px(116.))
-                        .rounded(radii::pill())
-                        .bg(colors::card_placeholder())
-                        .border_1()
-                        .border_color(colors::border_subtle())
-                        .overflow_hidden()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(
-                            circle_avatar_img(
-                                SharedString::from(format!("mart-av-{}-{}", prefix, artist.id)),
-                                poster,
-                            )
-                            .with_fallback(move || {
-                                div()
-                                    .size_full()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .text_size(px(crate::ui::theme::ft(28.)))
-                                    .font_weight(gpui::FontWeight::BOLD)
-                                    .text_color(colors::text_muted())
-                                    .child(init.clone())
-                                    .into_any_element()
-                            }),
-                        ),
-                )
-                .child(
-                    div()
-                        .w_full()
-                        .text_center()
-                        .text_size(px(crate::ui::theme::ft(13.)))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(colors::text_primary())
-                        .truncate()
-                        .child(ellipsis(artist.name.clone())),
-                )
-        }))
-        .into_any_element()
+                    cx.notify();
+                });
+            })
+            .child(hover_pill_layer(
+                art_t,
+                3.0,
+                radii::modal(),
+                lerp_hsla(colors::surface(), colors::pill_surface(), art_t),
+                lerp_hsla(colors::border_subtle(), colors::border_strong(), art_t),
+                colors::hover_glow(),
+                0.26,
+            ))
+            .child(
+                div()
+                    .size(px(116.))
+                    .rounded(radii::pill())
+                    .bg(colors::card_placeholder())
+                    .border_1()
+                    .border_color(colors::border_subtle())
+                    .overflow_hidden()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        circle_avatar_img(
+                            SharedString::from(format!("mart-av-{}-{}", prefix, artist.id)),
+                            poster,
+                        )
+                        .with_fallback(move || {
+                            div()
+                                .size_full()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(crate::ui::theme::ft(28.)))
+                                .font_weight(gpui::FontWeight::BOLD)
+                                .text_color(colors::text_muted())
+                                .child(init.clone())
+                                .into_any_element()
+                        }),
+                    ),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .text_center()
+                    .text_size(px(crate::ui::theme::ft(13.)))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(colors::text_primary())
+                    .truncate()
+                    .child(ellipsis(artist.name.clone())),
+            )
+            .into_any_element()
+    })
+    .into_any_element()
 }
 
 fn render_genres_grid(
-    genres: &[crate::backend::models::MusicGenreItem],
+    genres: &[&crate::backend::models::MusicGenreItem],
     cols: u16,
+    grid_id: &'static str,
     entity: Entity<CrustyFinState>,
 ) -> impl IntoElement {
     if genres.is_empty() {
         return empty_music_box(tr("No music genres found")).into_any_element();
     }
 
-    div()
-        .grid()
-        .grid_cols(cols)
-        .gap(px(14.))
-        .children(genres.iter().map(|g| {
-            let st_click = entity.clone();
-            let name = g.name.clone();
-            let sub = trf(
-                "{} albums • {} songs",
-                &[&g.album_count.unwrap_or(0), &g.song_count.unwrap_or(0)],
-            );
-            let gen_key = format!("mgen-{}", g.id);
-            let gen_key_h = gen_key.clone();
-            let gen_t = transitions::is_hover_animated(&gen_key);
-            div()
-                .id(SharedString::from(gen_key))
-                .relative()
-                .cursor(CursorStyle::PointingHand)
-                .p(px(18.))
-                .flex()
-                .flex_col()
-                .gap(px(6.))
-                .on_hover(move |hovered, window, cx| {
-                    transitions::set_target(
-                        &gen_key_h,
-                        if *hovered { 1.0 } else { 0.0 },
-                        175,
-                        window,
-                        cx,
-                    );
-                })
-                .on_click(move |_, _, cx| {
-                    drill_into_genre(st_click.clone(), name.clone(), cx);
-                })
-                .child(hover_pill_layer(
-                    gen_t,
-                    3.0,
-                    radii::modal(),
-                    lerp_hsla(colors::surface(), colors::pill_surface(), gen_t),
-                    lerp_hsla(colors::border_subtle(), colors::accent(), gen_t),
-                    colors::accent(),
-                    0.28,
-                ))
-                .child(icon(IconName::Disc3, 20., colors::accent()))
-                .child(
-                    div()
-                        .text_size(px(crate::ui::theme::ft(15.)))
-                        .font_weight(gpui::FontWeight::BOLD)
-                        .text_color(colors::text_primary())
-                        .truncate()
-                        .child(ellipsis(g.name.clone())),
-                )
-                .child(
-                    div()
-                        .text_size(px(crate::ui::theme::ft(11.)))
-                        .text_color(colors::text_muted())
-                        .child(sub),
-                )
-        }))
-        .into_any_element()
+    crate::ui::widgets::virtual_grid::virtual_grid(grid_id, genres.len(), cols, 14., |index| {
+        let g = genres[index];
+        let st_click = entity.clone();
+        let name = g.name.clone();
+        let sub = trf(
+            "{} albums • {} songs",
+            &[&g.album_count.unwrap_or(0), &g.song_count.unwrap_or(0)],
+        );
+        let gen_key = format!("mgen-{}", g.id);
+        let gen_key_h = gen_key.clone();
+        let gen_t = transitions::is_hover_animated(&gen_key);
+        div()
+            .id(SharedString::from(gen_key))
+            .relative()
+            .cursor(CursorStyle::PointingHand)
+            .p(px(18.))
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .on_hover(move |hovered, window, cx| {
+                transitions::set_target(
+                    &gen_key_h,
+                    if *hovered { 1.0 } else { 0.0 },
+                    175,
+                    window,
+                    cx,
+                );
+            })
+            .on_click(move |_, _, cx| {
+                drill_into_genre(st_click.clone(), name.clone(), cx);
+            })
+            .child(hover_pill_layer(
+                gen_t,
+                3.0,
+                radii::modal(),
+                lerp_hsla(colors::surface(), colors::pill_surface(), gen_t),
+                lerp_hsla(colors::border_subtle(), colors::accent(), gen_t),
+                colors::accent(),
+                0.28,
+            ))
+            .child(icon(IconName::Disc3, 20., colors::accent()))
+            .child(
+                div()
+                    .text_size(px(crate::ui::theme::ft(15.)))
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_color(colors::text_primary())
+                    .truncate()
+                    .child(ellipsis(g.name.clone())),
+            )
+            .child(
+                div()
+                    .text_size(px(crate::ui::theme::ft(11.)))
+                    .text_color(colors::text_muted())
+                    .truncate()
+                    .child(sub),
+            )
+            .into_any_element()
+    })
+    .into_any_element()
 }
 
 fn render_songs_table(
-    songs: &[MediaItem],
+    songs: &[&MediaItem],
     show_album_col: bool,
     show_artist_col: bool,
     card_bg: Hsla,
     active_track_id: Option<&str>,
+    grid_id: &'static str,
+    queue_source: MusicQueueSource,
     entity: Entity<CrustyFinState>,
 ) -> impl IntoElement {
     if songs.is_empty() {
         return empty_music_box(tr("No songs found")).into_any_element();
     }
 
-    let queue_arc = Arc::new(songs.to_vec());
+    let queue_source = Arc::new(queue_source);
 
     div()
         .w_full()
@@ -783,138 +817,167 @@ fn render_songs_table(
                 })
                 .child(div().w(px(64.)).text_right().child(tr("TIME"))),
         )
-        .children(songs.iter().enumerate().map(|(i, track)| {
-            let st_play = entity.clone();
-            let st_ctx = entity.clone();
-            let queue_click = queue_arc.clone();
-            let tr_ctx = track.clone();
-            let is_playing_row = active_track_id.is_some_and(|id| id == track.ui_key());
-            let artist_txt = track
-                .album_artist
-                .clone()
-                .or_else(|| track.artists.as_ref().map(|a| a.join(", ")))
-                .unwrap_or_else(|| "—".to_string());
-            let album_txt = track.album.clone().unwrap_or_else(|| "—".to_string());
-            let time_txt = format_duration_colon(
-                track
-                    .total_duration_seconds
-                    .filter(|&s| s > 0)
-                    .unwrap_or_else(|| track.duration_minutes.max(0).saturating_mul(60)),
-            );
+        .child(crate::ui::widgets::virtual_grid::virtual_grid(
+            grid_id,
+            songs.len(),
+            1,
+            0.,
+            |i| {
+                let track = songs[i];
+                let st_play = entity.clone();
+                let st_ctx = entity.clone();
+                let queue_click = queue_source.clone();
+                let tr_ctx = track.clone();
+                let is_playing_row = active_track_id.is_some_and(|id| id == track.ui_key());
+                let artist_txt = track
+                    .album_artist
+                    .clone()
+                    .or_else(|| track.artists.as_ref().map(|a| a.join(", ")))
+                    .unwrap_or_else(|| "—".to_string());
+                let album_txt = track.album.clone().unwrap_or_else(|| "—".to_string());
+                let time_txt = format_duration_colon(
+                    track
+                        .total_duration_seconds
+                        .filter(|&s| s > 0)
+                        .unwrap_or_else(|| track.duration_minutes.max(0).saturating_mul(60)),
+                );
 
-            let row_key = format!("song-row-{}-{}", i, track.id);
-            let row_key_h = row_key.clone();
-            let row_t = transitions::is_hover_animated(&row_key);
-            let base_row_bg = if is_playing_row {
-                with_alpha(colors::accent(), 0.12)
-            } else {
-                gpui::Hsla::transparent_black()
-            };
-            div()
-                .id(SharedString::from(row_key))
-                .cursor(CursorStyle::PointingHand)
-                .px(px(16.))
-                .py(px(10.))
-                .border_b_1()
-                .border_color(colors::border_faint())
-                .bg(lerp_hsla(base_row_bg, colors::pill_surface(), row_t))
-                .on_hover(move |hovered, window, cx| {
-                    transitions::set_target(
-                        &row_key_h,
-                        if *hovered { 1.0 } else { 0.0 },
-                        160,
-                        window,
-                        cx,
-                    );
-                })
-                .flex()
-                .items_center()
-                .gap(px(12.))
-                .on_click(move |_, _, cx| {
-                    let q_vec = (*queue_click).clone();
-                    st_play.update(cx, |s, cx| {
-                        s.play_music_queue(q_vec, i, false, cx);
-                    });
-                })
-                .on_mouse_down(MouseButton::Right, move |ev, _, cx| {
-                    cx.stop_propagation();
-                    let pos = ev.position;
-                    st_ctx.update(cx, |s, cx| {
-                        s.context_menu = Some(ContextMenuState {
-                            item: tr_ctx.clone(),
-                            position: pos,
+                let row_key = format!("song-row-{}-{}", i, track.id);
+                let row_key_h = row_key.clone();
+                let row_t = transitions::is_hover_animated(&row_key);
+                let base_row_bg = if is_playing_row {
+                    with_alpha(colors::accent(), 0.12)
+                } else {
+                    gpui::Hsla::transparent_black()
+                };
+                div()
+                    .id(SharedString::from(row_key))
+                    .cursor(CursorStyle::PointingHand)
+                    .px(px(16.))
+                    .py(px(10.))
+                    .border_b_1()
+                    .border_color(colors::border_faint())
+                    .bg(lerp_hsla(base_row_bg, colors::pill_surface(), row_t))
+                    .on_hover(move |hovered, window, cx| {
+                        transitions::set_target(
+                            &row_key_h,
+                            if *hovered { 1.0 } else { 0.0 },
+                            160,
+                            window,
+                            cx,
+                        );
+                    })
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .on_click(move |_, _, cx| {
+                        st_play.update(cx, |s, cx| {
+                            let q_vec = match queue_click.as_ref() {
+                                MusicQueueSource::Catalog(query) => s
+                                    .music_songs
+                                    .iter()
+                                    .filter(|track| music_song_matches_query(track, query))
+                                    .cloned()
+                                    .collect(),
+                                MusicQueueSource::Drilldown => s.music_drill_items.clone(),
+                            };
+                            s.play_music_queue(q_vec, i, false, cx);
                         });
-                        cx.notify();
-                    });
-                })
-                .child(
-                    div()
-                        .w(px(34.))
-                        .font_family(crate::ui::theme::FONT_MONO)
-                        .text_size(px(crate::ui::theme::ft(12.)))
-                        .text_color(if is_playing_row {
-                            colors::accent()
-                        } else {
-                            colors::text_muted()
-                        })
-                        .child(format!("{}", i + 1)),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .items_center()
-                        .gap(px(10.))
-                        .child(icon(IconName::PlayFilled, 11., colors::accent()))
-                        .child(
-                            div()
-                                .text_size(px(crate::ui::theme::ft(13.)))
-                                .font_weight(if is_playing_row {
-                                    gpui::FontWeight::BOLD
-                                } else {
-                                    gpui::FontWeight::MEDIUM
-                                })
-                                .text_color(if is_playing_row {
-                                    colors::accent()
-                                } else {
-                                    colors::text_primary()
-                                })
-                                .truncate()
-                                .child(ellipsis(track.title.clone())),
-                        ),
-                )
-                .when(show_album_col, |row| {
-                    row.child(
+                    })
+                    .on_mouse_down(MouseButton::Right, move |ev, _, cx| {
+                        cx.stop_propagation();
+                        let pos = ev.position;
+                        st_ctx.update(cx, |s, cx| {
+                            s.context_menu = Some(ContextMenuState {
+                                item: tr_ctx.clone(),
+                                position: pos,
+                            });
+                            cx.notify();
+                        });
+                    })
+                    .child(
                         div()
-                            .w(px(220.))
+                            .w(px(34.))
+                            .font_family(crate::ui::theme::FONT_MONO)
                             .text_size(px(crate::ui::theme::ft(12.)))
-                            .text_color(colors::text_secondary())
-                            .truncate()
-                            .child(ellipsis(album_txt)),
+                            .text_color(if is_playing_row {
+                                colors::accent()
+                            } else {
+                                colors::text_muted()
+                            })
+                            .child(format!("{}", i + 1)),
                     )
-                })
-                .when(show_artist_col, |row| {
-                    row.child(
+                    .child(
                         div()
-                            .w(px(180.))
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .child(icon(IconName::PlayFilled, 11., colors::accent()))
+                            .child(
+                                div()
+                                    .text_size(px(crate::ui::theme::ft(13.)))
+                                    .font_weight(if is_playing_row {
+                                        gpui::FontWeight::BOLD
+                                    } else {
+                                        gpui::FontWeight::MEDIUM
+                                    })
+                                    .text_color(if is_playing_row {
+                                        colors::accent()
+                                    } else {
+                                        colors::text_primary()
+                                    })
+                                    .truncate()
+                                    .child(ellipsis(track.title.clone())),
+                            ),
+                    )
+                    .when(show_album_col, |row| {
+                        row.child(
+                            div()
+                                .w(px(220.))
+                                .text_size(px(crate::ui::theme::ft(12.)))
+                                .text_color(colors::text_secondary())
+                                .truncate()
+                                .child(ellipsis(album_txt)),
+                        )
+                    })
+                    .when(show_artist_col, |row| {
+                        row.child(
+                            div()
+                                .w(px(180.))
+                                .text_size(px(crate::ui::theme::ft(12.)))
+                                .text_color(colors::text_muted())
+                                .truncate()
+                                .child(ellipsis(artist_txt)),
+                        )
+                    })
+                    .child(
+                        div()
+                            .w(px(64.))
+                            .text_right()
+                            .font_family(crate::ui::theme::FONT_MONO)
                             .text_size(px(crate::ui::theme::ft(12.)))
                             .text_color(colors::text_muted())
-                            .truncate()
-                            .child(ellipsis(artist_txt)),
+                            .child(time_txt),
                     )
-                })
-                .child(
-                    div()
-                        .w(px(64.))
-                        .text_right()
-                        .font_family(crate::ui::theme::FONT_MONO)
-                        .text_size(px(crate::ui::theme::ft(12.)))
-                        .text_color(colors::text_muted())
-                        .child(time_txt),
-                )
-        }))
+                    .into_any_element()
+            },
+        ))
         .into_any_element()
+}
+
+fn music_song_matches_query(track: &MediaItem, query: &str) -> bool {
+    query.is_empty()
+        || track.title.to_lowercase().contains(query)
+        || track
+            .album
+            .as_deref()
+            .is_some_and(|album| album.to_lowercase().contains(query))
+        || track
+            .album_artist
+            .as_deref()
+            .is_some_and(|artist| artist.to_lowercase().contains(query))
 }
 
 fn empty_music_box(msg: &str) -> impl IntoElement {
@@ -1380,32 +1443,35 @@ fn render_music_drilldown_view(
                 .px(px(pad_x))
                 .pt(px(metrics.s(8.0)))
                 .pb(px(56.0))
-                .child(if state.music_loading && state.music_drill_items.is_empty() {
-                    div()
-                        .py(px(40.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(
-                            crate::ui::components::loading_skeleton::status_loading_pill(
-                                "music-tracks-sync",
-                                tr("Loading Tracks...").to_string(),
-                                metrics.scale,
-                            ),
+                .child(
+                    if state.music_loading && state.music_drill_items.is_empty() {
+                        div()
+                            .py(px(40.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                crate::ui::components::loading_skeleton::status_loading_pill(
+                                    "music-tracks-sync",
+                                    tr("Loading Tracks...").to_string(),
+                                    metrics.scale,
+                                ),
+                            )
+                            .into_any_element()
+                    } else {
+                        render_songs_table(
+                            &state.music_drill_items.iter().collect::<Vec<_>>(),
+                            show_album_col,
+                            show_artist_col,
+                            table_card_bg,
+                            active_track_id.as_deref(),
+                            "music-drill-songs-grid",
+                            MusicQueueSource::Drilldown,
+                            entity.clone(),
                         )
                         .into_any_element()
-                } else {
-                    render_songs_table(
-                        &state.music_drill_items,
-                        show_album_col,
-                        show_artist_col,
-                        table_card_bg,
-                        active_track_id.as_deref(),
-                        entity.clone(),
-                    )
-                    .into_any_element()
-                },
-            ),
+                    },
+                ),
         )
 }
 
@@ -1740,7 +1806,7 @@ async fn container_tracks(
 
 #[cfg(test)]
 mod tests {
-    use super::single_album_has_varied_artists;
+    use super::{music_song_matches_query, single_album_has_varied_artists};
     use crate::backend::normalizer::normalize_jellyfin_item;
 
     #[test]
@@ -1764,5 +1830,24 @@ mod tests {
             &mixed,
             Some("Various Artists")
         ));
+    }
+
+    #[test]
+    fn music_song_search_matches_title_album_and_artist() {
+        let track = normalize_jellyfin_item(
+            &serde_json::json!({
+                "Id": "t1",
+                "Name": "Blue Train",
+                "Type": "Audio",
+                "Album": "Kind of Blue",
+                "AlbumArtist": "Miles Davis"
+            }),
+            "http://127.0.0.1:8096",
+        );
+
+        assert!(music_song_matches_query(&track, "train"));
+        assert!(music_song_matches_query(&track, "kind of blue"));
+        assert!(music_song_matches_query(&track, "miles davis"));
+        assert!(!music_song_matches_query(&track, "coltrane"));
     }
 }

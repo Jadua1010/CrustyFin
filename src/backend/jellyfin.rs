@@ -999,6 +999,34 @@ impl JellyfinService {
         Ok(resp.json().await.map_err(reqwest::Error::without_url)?)
     }
 
+    /// Approve a Quick Connect request using an existing signed-in Jellyfin session.
+    pub async fn quick_connect_authorize(
+        &self,
+        server_url: &str,
+        token: &str,
+        code: &str,
+    ) -> Result<()> {
+        let url = format!(
+            "{}/QuickConnect/Authorize",
+            server_url.trim_end_matches('/')
+        );
+        let resp = self
+            .client
+            .post(&url)
+            .query(&[("code", code)])
+            .headers(Self::auth_headers(server_url, Some(token)))
+            .send_tracked()
+            .await
+            .map_err(reqwest::Error::without_url)
+            .context("Could not authorize Quick Connect with the active Jellyfin session")?;
+        let authorized: bool = Self::send_json(resp, "Authorize Quick Connect").await?;
+        anyhow::ensure!(
+            authorized,
+            "Jellyfin did not approve the request. Make sure this session belongs to the server configured in Seerr."
+        );
+        Ok(())
+    }
+
     /// Exchange an approved Quick Connect secret for a session.
     pub async fn authenticate_with_quick_connect(
         &self,
@@ -3729,6 +3757,37 @@ mod tests {
         assert_eq!(auth.user.name, "viewer");
         assert!(jf.quick_connect_status(&base, "expired").await.is_err());
         srv.abort();
+    }
+
+    #[tokio::test]
+    async fn quick_connect_authorize_uses_the_active_session_token() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 8192];
+            let n = sock.read(&mut buf).await.unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]).to_string();
+            assert!(
+                req.lines()
+                    .next()
+                    .unwrap_or("")
+                    .starts_with("POST /QuickConnect/Authorize?code=654321")
+            );
+            assert!(req.contains(r#"Token="active-token""#));
+            let body = "true";
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            sock.write_all(response.as_bytes()).await.unwrap();
+        });
+
+        JellyfinService::new()
+            .quick_connect_authorize(&format!("http://{addr}"), "active-token", "654321")
+            .await
+            .expect("active Jellyfin session should authorize the code");
+        srv.await.unwrap();
     }
 
     #[tokio::test]

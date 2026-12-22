@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-23
+- First release of the Jadua Media Player, born from crustyfin, changelogs below are from the crustyfin project. From this point on, changelogs will be in the Jadua Media Player repository.
+
+### Changes
+- Added Seerr integration for media management and discovery.
+- Performance optimisations and bug fixes for a smoother user experience.
+- Updated branding and UI elements to reflect the new Jadua Media Player identity.
+
 ## [0.9.7] - 2026-12-22
 
 ### Added
