@@ -15,7 +15,7 @@ const HIDDEN_NEXT_UP_KEY: &str = "next_up_hidden.v1";
 const PIP_PLACEMENT_KEY: &str = "pip_window.v1";
 
 fn is_sensitive_setting_key(key: &str) -> bool {
-    key == "active_session"
+    matches!(key, "active_session" | "seerr_session_cookie")
 }
 
 #[cfg(target_os = "windows")]
@@ -1713,6 +1713,35 @@ mod tests {
         assert!(c.get_saved_servers().unwrap().is_empty());
         assert!(c.get_saved_profiles().unwrap().is_empty());
         assert!(c.get_active_session().is_none());
+    }
+
+    #[test]
+    fn seerr_session_cookie_is_remembered_as_a_sensitive_setting() {
+        let cache = CacheManager::new_in_memory(std::env::temp_dir()).unwrap();
+        let cookie = "connect.sid=session-value; Path=/; HttpOnly";
+        cache.set_setting("seerr_session_cookie", cookie).unwrap();
+        assert_eq!(
+            cache
+                .get_setting("seerr_session_cookie")
+                .unwrap()
+                .as_deref(),
+            Some(cookie)
+        );
+        #[cfg(target_os = "windows")]
+        {
+            let stored: String = cache
+                .db_lock()
+                .query_row(
+                    "SELECT value FROM app_settings WHERE key = 'seerr_session_cookie'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert!(stored.starts_with(SECRET_DPAPI_PREFIX));
+            assert!(!stored.contains("session-value"));
+        }
+        cache.delete_setting("seerr_session_cookie").unwrap();
+        assert_eq!(cache.get_setting("seerr_session_cookie").unwrap(), None);
     }
 
     #[test]

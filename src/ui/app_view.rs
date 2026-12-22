@@ -19,6 +19,7 @@ use crate::ui::components::{
     context_menu::{render_context_menu, render_text_input_context_menu},
     continue_watching::{render_continue_watching, render_next_up},
     details_page::render_details_page,
+    discover_page::{SeerrPage, render_details_dialog},
     hero_banner::{render_hero_backdrop, render_hero_banner, render_hero_foreground_sized},
     inbuilt_player_view::bounds_fraction_x,
     music_player_bar::{
@@ -33,7 +34,7 @@ use crate::ui::modals::{
     dashboard_modal::ServerDashboardModal, edit_images_modal::EditImagesModal,
     edit_metadata_modal::EditMetadataModal, media_info_modal::MediaInfoModal,
     profile_switcher_modal::ProfileSwitcherModal, search_modal::QuickSearchModal,
-    seerr_modal::SeerrModal, settings_modal::SettingsModal, wizard_modal::StartupWizardModal,
+    settings_modal::SettingsModal, wizard_modal::StartupWizardModal,
 };
 use crate::ui::theme::{
     self, AmbientPagePalette, DisplayMetrics, colors, hover_pill_layer, lerp_hsla, radii,
@@ -53,7 +54,6 @@ enum MountedModal {
     ProfileSwitcher(Entity<ProfileSwitcherModal>),
     Settings(Entity<SettingsModal>),
     QuickSearch(Entity<QuickSearchModal>),
-    Seerr(Entity<SeerrModal>),
     ServerDashboard(Entity<ServerDashboardModal>),
     EditImages(Entity<EditImagesModal>),
     EditMetadata(Entity<EditMetadataModal>),
@@ -62,6 +62,7 @@ enum MountedModal {
 
 pub struct CrustyFinApp {
     state: Entity<CrustyFinState>,
+    discover_page: Option<Entity<SeerrPage>>,
     focus_handle: FocusHandle,
     main_image_cache: Entity<RetainAllImageCache>,
     pub(super) artwork: super::artwork::ArtworkPrefetch,
@@ -196,6 +197,7 @@ impl CrustyFinApp {
                 this.last_season_scroll_epoch = s_epoch;
                 this.start_season_smooth_scroll(ui_scale, cx);
             }
+            this.sync_discover_page(cx);
             this.sync_modal(cx);
             cx.notify();
         });
@@ -246,6 +248,7 @@ impl CrustyFinApp {
 
         let mut app = Self {
             state,
+            discover_page: None,
             focus_handle: cx.focus_handle(),
             main_image_cache,
             artwork: Default::default(),
@@ -281,8 +284,18 @@ impl CrustyFinApp {
             music_poll_running: false,
             _subs: vec![sub_state, sub_y, sub_mu, sub_ep, sub_hover],
         };
+        app.sync_discover_page(cx);
         app.sync_modal(cx);
         app
+    }
+
+    fn sync_discover_page(&mut self, cx: &mut Context<Self>) {
+        if self.discover_page.is_none()
+            && self.state.read(cx).active_view_category() == ViewCategory::Discover
+        {
+            let state = self.state.clone();
+            self.discover_page = Some(cx.new(|cx| SeerrPage::new(state, cx)));
+        }
     }
 
     fn start_music_poll_loop(&mut self, cx: &mut Context<Self>) {
@@ -433,7 +446,6 @@ impl CrustyFinApp {
                 ActiveModal::QuickSearch => {
                     MountedModal::QuickSearch(cx.new(|cx| QuickSearchModal::new(st, cx)))
                 }
-                ActiveModal::Seerr => MountedModal::Seerr(cx.new(|cx| SeerrModal::new(st, cx))),
                 ActiveModal::ServerDashboard => {
                     MountedModal::ServerDashboard(cx.new(|cx| ServerDashboardModal::new(st, cx)))
                 }
@@ -484,9 +496,30 @@ impl CrustyFinApp {
                 .read(cx)
                 .focus_handle(cx)
                 .is_focused(window)
+            || self
+                .discover_page
+                .as_ref()
+                .is_some_and(|page| page.read(cx).is_text_input_focused(window, cx))
     }
 
-    fn on_quick_search(&mut self, _: &crate::QuickSearch, _: &mut Window, cx: &mut Context<Self>) {
+    fn is_discover_details_open(&self, cx: &gpui::App) -> bool {
+        self.discover_page
+            .as_ref()
+            .is_some_and(|page| page.read(cx).selected_media().is_some())
+    }
+
+    fn on_quick_search(
+        &mut self,
+        _: &crate::QuickSearch,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.mounted_modal.is_some()
+            || self.is_any_text_input_focused(window, cx)
+            || self.is_discover_details_open(cx)
+        {
+            return;
+        }
         self.state.update(cx, |s, cx| {
             if s.active_session.is_some() && s.active_modal.is_none() {
                 s.active_modal = Some(ActiveModal::QuickSearch);
@@ -501,6 +534,12 @@ impl CrustyFinApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.mounted_modal.is_some()
+            || self.is_any_text_input_focused(window, cx)
+            || self.is_discover_details_open(cx)
+        {
+            return;
+        }
         window.toggle_fullscreen();
         cx.notify();
     }
@@ -508,9 +547,15 @@ impl CrustyFinApp {
     fn on_open_settings(
         &mut self,
         _: &crate::OpenSettings,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.mounted_modal.is_some()
+            || self.is_any_text_input_focused(window, cx)
+            || self.is_discover_details_open(cx)
+        {
+            return;
+        }
         self.state.update(cx, |s, cx| {
             if s.active_session.is_some() && s.active_modal.is_none() {
                 s.active_modal = Some(ActiveModal::Settings(SettingsTab::HomeLayout));
@@ -519,7 +564,18 @@ impl CrustyFinApp {
         });
     }
 
-    fn on_refresh_view(&mut self, _: &crate::RefreshView, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_refresh_view(
+        &mut self,
+        _: &crate::RefreshView,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.mounted_modal.is_some()
+            || self.is_any_text_input_focused(window, cx)
+            || self.is_discover_details_open(cx)
+        {
+            return;
+        }
         self.state.update(cx, |s, cx| {
             if s.active_session.is_some() && s.active_modal.is_none() {
                 s.refresh_current_view(cx);
@@ -527,7 +583,13 @@ impl CrustyFinApp {
         });
     }
 
-    fn on_go_back(&mut self, _: &crate::GoBack, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_go_back(&mut self, _: &crate::GoBack, window: &mut Window, cx: &mut Context<Self>) {
+        if self.mounted_modal.is_some()
+            || self.is_any_text_input_focused(window, cx)
+            || self.is_discover_details_open(cx)
+        {
+            return;
+        }
         self.state.update(cx, |s, cx| {
             if s.active_modal.is_none() {
                 s.navigate_back(cx);
@@ -535,7 +597,13 @@ impl CrustyFinApp {
         });
     }
 
-    fn on_go_forward(&mut self, _: &crate::GoForward, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_go_forward(&mut self, _: &crate::GoForward, window: &mut Window, cx: &mut Context<Self>) {
+        if self.mounted_modal.is_some()
+            || self.is_any_text_input_focused(window, cx)
+            || self.is_discover_details_open(cx)
+        {
+            return;
+        }
         self.state.update(cx, |s, cx| {
             if s.active_modal.is_none() {
                 s.navigate_forward(cx);
@@ -591,6 +659,13 @@ impl CrustyFinApp {
             player.update(cx, |v, cx| v.handle_escape(window, cx));
             return;
         }
+        if let Some(page) = self.discover_page.as_ref()
+            && page.read(cx).selected_media().is_some()
+        {
+            page.update(cx, |page, cx| page.close_details(cx));
+            self.needs_root_focus = true;
+            return;
+        }
         if self.is_any_text_input_focused(window, cx) && self.mounted_modal.is_none() {
             self.focus_handle.focus(window);
             return;
@@ -640,7 +715,6 @@ impl CrustyFinApp {
                 Some(MountedModal::EditMetadata(m)) => m.update(cx, |m, cx| m.back_out(cx)),
                 Some(MountedModal::StartupWizard(_))
                 | Some(MountedModal::QuickSearch(_))
-                | Some(MountedModal::Seerr(_))
                 | Some(MountedModal::MediaInfo(_))
                 | None => false,
             };
@@ -668,7 +742,6 @@ impl CrustyFinApp {
             }
             ActiveModal::Settings(_) => s.dismiss_settings_modal(cx),
             ActiveModal::QuickSearch
-            | ActiveModal::Seerr
             | ActiveModal::ServerDashboard
             | ActiveModal::EditImages { .. }
             | ActiveModal::EditMetadata { .. }
@@ -693,7 +766,10 @@ impl CrustyFinApp {
             }
             return;
         }
-        if self.mounted_modal.is_some() || self.is_any_text_input_focused(window, cx) {
+        if self.mounted_modal.is_some()
+            || self.is_any_text_input_focused(window, cx)
+            || self.is_discover_details_open(cx)
+        {
             return;
         }
         if self.state.read(cx).active_session.is_none() {
@@ -905,7 +981,6 @@ impl Render for CrustyFinApp {
                 Some(MountedModal::StartupWizard(w)) => w.read(cx).focus_initial(window, cx),
                 Some(MountedModal::ProfileSwitcher(p)) => p.read(cx).focus_initial(window, cx),
                 Some(MountedModal::QuickSearch(q)) => q.read(cx).focus_input(window, cx),
-                Some(MountedModal::Seerr(s)) => s.read(cx).focus_initial(window, cx),
                 _ => {}
             }
         } else if self.needs_root_focus
@@ -1068,6 +1143,15 @@ impl Render for CrustyFinApp {
         let music_queue_open = state.music_player.as_ref().is_some_and(|mp| mp.queue_open);
         let bar_h = music_bar_height(&metrics);
         let entity = self.state.clone();
+        let discover_details = if active_cat == ViewCategory::Discover {
+            self.discover_page.as_ref().and_then(|page| {
+                page.read(cx)
+                    .selected_media()
+                    .map(|media| (page.clone(), media))
+            })
+        } else {
+            None
+        };
 
         let root_bg = details_ambient
             .as_ref()
@@ -1509,6 +1593,12 @@ impl Render for CrustyFinApp {
                                 }
                                 col
                             }
+                            ViewCategory::Discover => scroll_body.child(
+                                self.discover_page
+                                    .as_ref()
+                                    .map(|page| page.clone().into_any_element())
+                                    .unwrap_or_else(|| div().into_any_element()),
+                            ),
                             ViewCategory::Movies => scroll_body.child(render_movies_catalog(
                                 state,
                                 entity.clone(),
@@ -1654,12 +1744,14 @@ impl Render for CrustyFinApp {
                     MountedModal::ProfileSwitcher(m) => m.clone().into_any_element(),
                     MountedModal::Settings(m) => m.clone().into_any_element(),
                     MountedModal::QuickSearch(m) => m.clone().into_any_element(),
-                    MountedModal::Seerr(m) => m.clone().into_any_element(),
                     MountedModal::ServerDashboard(m) => m.clone().into_any_element(),
                     MountedModal::EditImages(m) => m.clone().into_any_element(),
                     MountedModal::EditMetadata(m) => m.clone().into_any_element(),
                     MountedModal::MediaInfo(m) => m.clone().into_any_element(),
                 })
+            })
+            .when_some(discover_details, |root, (page, media)| {
+                root.child(render_details_dialog(page, media, &metrics, cx))
             })
             // TextInput Right-Click Menu (floats above modals and main canvas)
             .when_some(txt_menu, |root, req| {

@@ -173,6 +173,7 @@ impl MusicSubView {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ViewCategory {
     Home,
+    Discover,
     Movies,
     TvShows,
     YouTube,
@@ -191,7 +192,6 @@ pub enum ActiveModal {
     },
     Settings(SettingsTab),
     QuickSearch,
-    Seerr,
     ServerDashboard,
     /// `origin`: the server the item is on (`None` for the signed-in server).
     EditImages {
@@ -463,7 +463,24 @@ impl CrustyFinState {
         let client_dev_id = cache.get_or_create_device_id();
         set_client_device_id(&client_dev_id);
         let jellyfin = Arc::new(JellyfinService::new());
-        let (seerr, seerr_init_error) = match SeerrService::new() {
+        let saved_seerr_cookie = match cache.get_setting("seerr_session_cookie") {
+            Ok(cookie) => cookie,
+            Err(error) => {
+                log::warn!("Could not restore the saved Seerr session: {error:#}");
+                None
+            }
+        };
+        let saved_seerr_username = match cache.get_setting("seerr_username") {
+            Ok(username) => username,
+            Err(error) => {
+                log::warn!("Could not restore the saved Seerr username: {error:#}");
+                None
+            }
+        };
+        let (seerr, seerr_init_error) = match SeerrService::new(
+            saved_seerr_cookie.as_deref(),
+            saved_seerr_username.as_deref(),
+        ) {
             Ok(service) => (Some(service), None),
             Err(error) => (None, Some(error.to_string())),
         };
@@ -704,6 +721,9 @@ impl CrustyFinState {
     pub fn active_view_category(&self) -> ViewCategory {
         if self.active_view_id == "home" {
             return ViewCategory::Home;
+        }
+        if self.active_view_id == "discover" {
+            return ViewCategory::Discover;
         }
         if let Some(v) = self
             .library_views
@@ -1982,6 +2002,7 @@ impl CrustyFinState {
         self.open_sort_dropdown = None;
         // A fresh visit starts each catalog from the top with no genre filter.
         match self.active_view_category() {
+            ViewCategory::Discover => {}
             ViewCategory::Movies => {
                 self.movies_visible_limit = 80;
                 self.movies_genre = None;

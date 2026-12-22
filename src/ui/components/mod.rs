@@ -6,6 +6,7 @@ pub mod catalog_youtube;
 pub mod context_menu;
 pub mod continue_watching;
 pub mod details_page;
+pub mod discover_page;
 pub mod hero_banner;
 pub mod inbuilt_player_view;
 pub mod loading_skeleton;

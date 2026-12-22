@@ -1,9 +1,14 @@
+use crate::backend::seerr::{SeerrMedia, SeerrMediaInfo, SeerrService};
 use crate::ui::widgets::ellipsis_text::ellipsis;
 use gpui::{
     AnimationExt, AppContext, Context, CursorStyle, Entity, Focusable, IntoElement, KeyDownEvent,
     ObjectFit, SharedString, SharedUri, Subscription, Window, div, img, prelude::*, px,
 };
 use std::collections::HashSet;
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
 
 use crate::backend::models::MediaItem;
 use crate::ui::app_state::CrustyFinState;
@@ -15,19 +20,32 @@ pub struct QuickSearchModal {
     app_state: Entity<CrustyFinState>,
     input: Entity<TextInput>,
     selected_idx: usize,
+    seerr: Option<SeerrService>,
+    seerr_init_error: Option<String>,
+    seerr_results: Vec<SeerrMedia>,
+    seerr_loading: bool,
+    seerr_error: Option<String>,
+    seerr_search_epoch: Arc<AtomicU64>,
+    seerr_requesting: Option<(String, i64)>,
+    seerr_requested: HashSet<(String, i64)>,
     _sub: Subscription,
 }
 
 impl QuickSearchModal {
     pub fn new(app_state: Entity<CrustyFinState>, cx: &mut Context<Self>) -> Self {
+        let (seerr, seerr_init_error) = {
+            let state = app_state.read(cx);
+            (state.seerr.clone(), state.seerr_init_error.clone())
+        };
         let input = cx.new(|cx| {
             TextInput::new(cx)
-                .with_placeholder("Search movies, TV series, episodes, YouTube, music...")
+                .with_placeholder("Search your library and Seerr...")
                 .text_size(px(crate::ui::theme::ft(15.)))
         });
         let sub = cx.subscribe(&input, |this, _, ev: &TextInputEvent, cx| match ev {
             TextInputEvent::Change(_) => {
                 this.selected_idx = 0;
+                this.search_seerr(cx);
                 cx.notify();
             }
             TextInputEvent::Submit(_) => {
@@ -38,6 +56,14 @@ impl QuickSearchModal {
             app_state,
             input,
             selected_idx: 0,
+            seerr,
+            seerr_init_error,
+            seerr_results: Vec::new(),
+            seerr_loading: false,
+            seerr_error: None,
+            seerr_search_epoch: Arc::new(AtomicU64::new(0)),
+            seerr_requesting: None,
+            seerr_requested: HashSet::new(),
             _sub: sub,
         }
     }
@@ -95,7 +121,235 @@ impl QuickSearchModal {
                 s.active_modal = None;
                 s.open_details(item, cx);
             });
+        } else if let Some(media) = self
+            .seerr_results
+            .get(self.selected_idx.saturating_sub(results.len()))
+            .cloned()
+        {
+            self.request_seerr(media, cx);
         }
+    }
+
+    fn search_seerr(&mut self, cx: &mut Context<Self>) {
+        let epoch = self
+            .seerr_search_epoch
+            .fetch_add(1, Ordering::Relaxed)
+            .wrapping_add(1);
+        let query = self.input.read(cx).text().trim().to_string();
+        let Some(service) = self
+            .seerr
+            .clone()
+            .filter(|service| service.signed_in_as().is_some())
+        else {
+            self.seerr_results.clear();
+            self.seerr_loading = false;
+            self.seerr_error = None;
+            return;
+        };
+        if query.chars().count() < 2 {
+            self.seerr_results.clear();
+            self.seerr_loading = false;
+            self.seerr_error = None;
+            return;
+        }
+
+        self.seerr_loading = true;
+        self.seerr_error = None;
+        let search_epoch = self.seerr_search_epoch.clone();
+        cx.spawn(async move |this, cx| {
+            let result = crate::tokio_rt::run_tokio(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                if search_epoch.load(Ordering::Relaxed) != epoch {
+                    return Ok(None);
+                }
+                service.search(&query).await.map(Some)
+            })
+            .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.seerr_search_epoch.load(Ordering::Relaxed) != epoch {
+                    return;
+                }
+                this.seerr_loading = false;
+                match result {
+                    Ok(Some(results)) => this.seerr_results = results,
+                    Ok(None) => return,
+                    Err(error) => this.seerr_error = Some(error.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn request_seerr(&mut self, media: SeerrMedia, cx: &mut Context<Self>) {
+        if media.request_status().is_some() {
+            return;
+        }
+        let media_type = media.media_type.as_deref().unwrap_or("movie").to_string();
+        let key = (media_type, media.id);
+        if self.seerr_requesting.is_some() || self.seerr_requested.contains(&key) {
+            return;
+        }
+        let Some(service) = self.seerr.clone() else {
+            return;
+        };
+        self.seerr_requesting = Some(key.clone());
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result =
+                crate::tokio_rt::run_tokio(async move { service.request_media(&media).await })
+                    .await;
+            let _ = this.update(cx, |this, cx| {
+                this.seerr_requesting = None;
+                match result {
+                    Ok(()) => {
+                        this.seerr_requested.insert(key.clone());
+                        if let Some(item) = this.seerr_results.iter_mut().find(|item| {
+                            item.id == key.1
+                                && item.media_type.as_deref().unwrap_or("movie") == key.0
+                        }) {
+                            item.media_info = Some(SeerrMediaInfo { status: Some(2) });
+                        }
+                    }
+                    Err(error) => this.seerr_error = Some(error.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn render_seerr_result(
+        &self,
+        media: &SeerrMedia,
+        index: usize,
+        selected: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let media_type = media.media_type.as_deref().unwrap_or("movie");
+        let key = (media_type.to_string(), media.id);
+        let kind = if media_type == "tv" {
+            "Series"
+        } else {
+            "Movie"
+        };
+        let title = media.display_title().to_string();
+        let poster = media
+            .poster_path
+            .as_deref()
+            .filter(|path| path.starts_with('/'))
+            .map(|path| format!("https://image.tmdb.org/t/p/w92{path}"));
+        let has_poster = poster.is_some();
+        let request_status = media.request_status().or_else(|| {
+            self.seerr_requested
+                .contains(&key)
+                .then_some("Already requested")
+        });
+        let requesting = self.seerr_requesting.as_ref() == Some(&key);
+        let request_media = media.clone();
+        div()
+            .id(SharedString::from(format!(
+                "qs-seerr-row-{index}-{}",
+                media.id
+            )))
+            .px(px(10.))
+            .py(px(8.))
+            .rounded(radii::control())
+            .bg(if selected {
+                colors::pill_hover()
+            } else {
+                gpui::rgba(0x00000000).into()
+            })
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .child(
+                div()
+                    .w(px(44.))
+                    .h(px(62.))
+                    .rounded(px(8.))
+                    .bg(colors::card_placeholder())
+                    .overflow_hidden()
+                    .flex_shrink_0()
+                    .when_some(poster, |container, uri| {
+                        container.child(
+                            img(SharedUri::from(uri))
+                                .size_full()
+                                .rounded(px(8.))
+                                .object_fit(ObjectFit::Cover),
+                        )
+                    })
+                    .when(!has_poster, |container| {
+                        container.flex().items_center().justify_center().child(icon(
+                            IconName::Film,
+                            18.,
+                            colors::text_subtle(),
+                        ))
+                    }),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(3.))
+                    .child(
+                        div()
+                            .text_size(px(crate::ui::theme::ft(10.)))
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(colors::purple_light())
+                            .child(format!("SEERR · {kind}")),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(crate::ui::theme::ft(14.)))
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(colors::text_primary())
+                            .truncate()
+                            .child(ellipsis(title)),
+                    )
+                    .when_some(media.year(), |row, year| {
+                        row.child(
+                            div()
+                                .text_size(px(crate::ui::theme::ft(11.)))
+                                .text_color(colors::text_muted())
+                                .child(year.to_string()),
+                        )
+                    }),
+            )
+            .child(if let Some(status) = request_status {
+                div()
+                    .flex_shrink_0()
+                    .px(px(10.))
+                    .py(px(6.))
+                    .rounded(radii::pill())
+                    .bg(colors::nav_pill_bg())
+                    .text_size(px(crate::ui::theme::ft(10.)))
+                    .text_color(colors::text_muted())
+                    .child(status)
+                    .into_any_element()
+            } else {
+                div()
+                    .id(SharedString::from(format!("qs-seerr-request-{}", media.id)))
+                    .cursor(CursorStyle::PointingHand)
+                    .px(px(10.))
+                    .py(px(6.))
+                    .rounded(radii::pill())
+                    .bg(colors::accent())
+                    .text_size(px(crate::ui::theme::ft(10.)))
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_color(colors::on_accent())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.request_seerr(request_media.clone(), cx)
+                    }))
+                    .child(if requesting {
+                        "Requesting..."
+                    } else {
+                        "Request"
+                    })
+                    .into_any_element()
+            })
     }
 }
 
@@ -104,10 +358,20 @@ impl Render for QuickSearchModal {
         let vh = f32::from(window.viewport_size().height);
         let list_max_h = (vh - 220.0).clamp(180.0, 460.0);
         let results = self.compute_results(cx);
-        if self.selected_idx >= results.len() && !results.is_empty() {
-            self.selected_idx = results.len() - 1;
+        let local_count = results.len();
+        let count = local_count + self.seerr_results.len();
+        if count == 0 {
+            self.selected_idx = 0;
+        } else if self.selected_idx >= count {
+            self.selected_idx = count - 1;
         }
-        let count = results.len();
+        let query_is_empty = self.input.read(cx).text().trim().is_empty();
+        let query_is_short = self.input.read(cx).text().trim().chars().count() < 2;
+        let seerr_signed_out = self
+            .seerr
+            .as_ref()
+            .map(|service| service.signed_in_as().is_none())
+            .unwrap_or(false);
 
         super::modal_backdrop("search-overlay")
             .pt(px((vh * 0.08).clamp(20.0, 64.0)))
@@ -193,14 +457,28 @@ impl Render for QuickSearchModal {
                             .flex()
                             .flex_col()
                             .gap(px(4.))
-                            .when(results.is_empty(), |col| {
+                            .when(
+                                results.is_empty()
+                                    && self.seerr_results.is_empty()
+                                    && !self.seerr_loading
+                                    && self.seerr_error.is_none(),
+                                |col| {
                                 col.child(
                                     div()
                                         .py(px(42.))
                                         .text_center()
                                         .text_size(px(crate::ui::theme::ft(13.)))
                                         .text_color(colors::text_muted())
-                                        .child("No library matches found"),
+                                        .child(if query_is_empty {
+                                            "Start typing to search your library and Seerr"
+                                        } else if query_is_short
+                                            && self.seerr.is_some()
+                                            && !seerr_signed_out
+                                        {
+                                            "Type at least two characters to search Seerr"
+                                        } else {
+                                            "No matches found"
+                                        }),
                                 )
                             })
                             .children(results.into_iter().enumerate().map(|(i, item)| {
@@ -365,7 +643,100 @@ impl Render for QuickSearchModal {
                                             )
                                         },
                                     )
-                            })),
+                            }))
+                            .when(!self.seerr_results.is_empty(), |col| {
+                                col.child(
+                                    div()
+                                        .px(px(10.))
+                                        .pt(px(12.))
+                                        .pb(px(4.))
+                                        .text_size(px(crate::ui::theme::ft(11.)))
+                                        .font_weight(gpui::FontWeight::BOLD)
+                                        .text_color(colors::text_muted())
+                                        .child("SEERR"),
+                                )
+                                .children(self.seerr_results.iter().enumerate().map(
+                                    |(i, media)| {
+                                        self.render_seerr_result(
+                                            media,
+                                            i,
+                                            local_count + i == self.selected_idx,
+                                            cx,
+                                        )
+                                    },
+                                ))
+                            })
+                            .when(self.seerr_loading, |col| {
+                                col.child(
+                                    div()
+                                        .px(px(10.))
+                                        .py(px(8.))
+                                        .text_size(px(crate::ui::theme::ft(11.)))
+                                        .text_color(colors::text_muted())
+                                        .child("Searching Seerr..."),
+                                )
+                            })
+                            .when_some(self.seerr_error.as_ref(), |col, error| {
+                                col.child(
+                                    div()
+                                        .px(px(10.))
+                                        .py(px(8.))
+                                        .text_size(px(crate::ui::theme::ft(11.)))
+                                        .text_color(colors::red_light())
+                                        .child(format!("Seerr search failed: {error}")),
+                                )
+                            })
+                            .when(!query_is_empty && seerr_signed_out, |col| {
+                                col.child(
+                                    div()
+                                        .px(px(10.))
+                                        .py(px(8.))
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap(px(12.))
+                                        .child(
+                                            div()
+                                                .text_size(px(crate::ui::theme::ft(11.)))
+                                                .text_color(colors::text_muted())
+                                                .child("Sign in to Seerr to search its full catalog."),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("quick-search-seerr-login")
+                                                .cursor(CursorStyle::PointingHand)
+                                                .px(px(10.))
+                                                .py(px(5.))
+                                                .rounded(radii::pill())
+                                                .bg(colors::accent())
+                                                .text_size(px(crate::ui::theme::ft(10.)))
+                                                .font_weight(gpui::FontWeight::BOLD)
+                                                .text_color(colors::on_accent())
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.app_state.update(cx, |state, cx| {
+                                                        state.active_modal = None;
+                                                        state.select_nav_view("discover", cx);
+                                                    });
+                                                }))
+                                                .child("Sign in"),
+                                        ),
+                                )
+                            })
+                            .when(!query_is_empty && self.seerr.is_none(), |col| {
+                                col.child(
+                                    div()
+                                        .px(px(10.))
+                                        .py(px(8.))
+                                        .text_size(px(crate::ui::theme::ft(11.)))
+                                        .text_color(colors::red_light())
+                                        .child(format!(
+                                            "Seerr is unavailable: {}",
+                                            self.seerr_init_error
+                                                .as_deref()
+                                                .unwrap_or("connection could not be initialized")
+                                        )),
+                                )
+                            }),
                     )
                     // Footer hints (#101012)
                     .child(
@@ -381,7 +752,7 @@ impl Render for QuickSearchModal {
                             .text_size(px(crate::ui::theme::ft(11.)))
                             .text_color(colors::text_muted())
                             .child("↑↓ Navigate")
-                            .child("↵ Open Details"),
+                            .child("↵ Open / request"),
                     )
                     .with_animation(
                         "qs-fade-in",

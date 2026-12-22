@@ -210,9 +210,20 @@ impl SettingsModal {
             },
         );
 
-        let mpv_status = mpv_runner::detect_mpv_status();
-        let libmpv_status = mpv_runner::detect_libmpv_status();
-        let system_players = mpv_runner::detect_system_players();
+        let mpv_status = MpvLocalStatus {
+            path: None,
+            source: mpv_runner::MpvInstallSource::NotFound,
+            version: None,
+            managed_dir: mpv_runner::managed_mpv_dir(),
+        };
+        let libmpv_status = InbuiltLibMpvStatus {
+            available: false,
+            path: None,
+            source: mpv_runner::MpvInstallSource::NotFound,
+            version: None,
+            managed_dir: mpv_runner::managed_mpv_dir(),
+        };
+        let system_players = Vec::new();
         let mut this = Self {
             app_state,
             tab,
@@ -2856,8 +2867,9 @@ impl Render for SettingsModal {
                             .flex()
                             .flex_col()
                             .gap(px(metrics.s(20.)))
+                            // Keep each tab's large element tree in its own render stack frame.
                             .map(|body| match self.tab {
-                                SettingsTab::Preferences => body
+                                SettingsTab::Preferences => (|| body
                                     .child(
                                         div()
                                             .flex()
@@ -3125,8 +3137,8 @@ impl Render for SettingsModal {
                                             .child(div().grid().grid_cols(2).gap(px(10.))
                                                 .child(sync_card(SyncChoice::Favorites, true, "Sync Across Servers", "Change favorites on every linked server that has this title", fed_sync_favorites, cx))
                                                 .child(sync_card(SyncChoice::Favorites, false, "Each Server Separately", "Change favorites on the selected version’s server", fed_sync_favorites, cx))),
-                                        ),
-                                SettingsTab::HomeLayout => {
+                                        ))(),
+                                SettingsTab::HomeLayout => (|| {
                                     let sec_count = home_prefs.sections.len();
                                     let cur_scale = home_prefs.ui_scale;
                                     let scale_pct = (ui_scale * 100.0).round() as i32;
@@ -3744,8 +3756,8 @@ impl Render for SettingsModal {
                                         .child(self.render_top_bar_collections_section(ui_scale, &metrics, cx))
                                         // 4. Appearance & Color Scheming
                                         .child(self.render_appearance_section(ui_scale, &metrics, cx))
-                                }
-                                SettingsTab::Engine => {
+                                })(),
+                                SettingsTab::Engine => (|| {
                                     let mpv_status = self.mpv_status.clone();
                                     let mpv_latest = self.mpv_latest.clone();
                                     let mpv_has_update = mpv_latest
@@ -5000,7 +5012,7 @@ impl Render for SettingsModal {
                                                     .child(if mpv.audio_passthrough { "ENABLED" } else { "DISABLED" }),
                                             ),
                                     )
-                                }
+                                })(),
                             }),
                     )
                     .with_animation(

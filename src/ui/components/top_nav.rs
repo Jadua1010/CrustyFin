@@ -181,7 +181,7 @@ pub fn render_top_nav(
                 })
                 .child({
                     let st = entity.clone();
-                    let active = matches!(state.active_modal.as_ref(), Some(ActiveModal::Seerr));
+                    let active = !show_back && active_view_id == "discover";
                     nav_pill(
                         "nav-discover",
                         IconName::Sparkles,
@@ -192,10 +192,7 @@ pub fn render_top_nav(
                         scale,
                         compact,
                         move |cx| {
-                            st.update(cx, |s, cx| {
-                                s.active_modal = Some(ActiveModal::Seerr);
-                                cx.notify();
-                            });
+                            st.update(cx, |s, cx| s.select_nav_view("discover", cx));
                         },
                     )
                 })
