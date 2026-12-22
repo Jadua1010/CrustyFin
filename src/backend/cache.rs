@@ -1579,6 +1579,8 @@ mod tests {
             enabled: true,
             sync_watched: false,
             sync_favorites: false,
+            combine_libraries_by_type: false,
+            best_copy_only: false,
             members: vec![FederationMember {
                 server_id: server.id.clone(),
                 server_url: server.url.clone(),

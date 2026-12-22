@@ -1,4 +1,5 @@
 use std::cell::Cell;
+use crate::i18n::{tr, trf};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -123,17 +124,17 @@ impl CrustyFinApp {
 
         let youtube_search_input = cx.new(|cx| {
             TextInput::new(cx)
-                .with_placeholder("Search archive...")
+                .with_placeholder(tr("Search archive..."))
                 .text_size(px(crate::ui::theme::ft(SEARCH_INPUT_TEXT_PX)))
         });
         let music_search_input = cx.new(|cx| {
             TextInput::new(cx)
-                .with_placeholder("Search music...")
+                .with_placeholder(tr("Search music..."))
                 .text_size(px(crate::ui::theme::ft(SEARCH_INPUT_TEXT_PX)))
         });
         let details_episode_search_input = cx.new(|cx| {
             TextInput::new(cx)
-                .with_placeholder("Find episode...")
+                .with_placeholder(tr("Find episode..."))
                 .text_size(px(crate::ui::theme::ft(EPISODE_SEARCH_TEXT_PX)))
         });
 
@@ -1377,13 +1378,13 @@ impl Render for CrustyFinApp {
                                             .text_size(px(crate::ui::theme::ft(22.)))
                                             .font_weight(gpui::FontWeight::BLACK)
                                             .text_color(colors::text_primary())
-                                            .child("Session Expired or Revoked"),
+                                            .child(tr("Session Expired or Revoked")),
                                     )
                                     .child(
                                         div()
                                             .text_size(px(crate::ui::theme::ft(13.)))
                                             .text_color(colors::text_muted())
-                                            .child("Re-authenticate your Jellyfin profile to resume browsing."),
+                                            .child(tr("Re-authenticate your Jellyfin profile to resume browsing.")),
                                     )
                                     .child({
                                         let reauth_t = transitions::is_hover_animated("reauth-btn");
@@ -1426,7 +1427,7 @@ impl Render for CrustyFinApp {
                                                 colors::hover_glow(),
                                                 0.36,
                                             ))
-                                            .child("Sign In Again")
+                                            .child(tr("Sign In Again"))
                                     }),
                             );
                         }
@@ -1534,34 +1535,37 @@ impl Render for CrustyFinApp {
                                         }
                                         HomeSectionKind::RecentlyAddedMovies => {
                                             render_recently_added_feed(
-                                                "Recently Added Movies",
+                                                tr("Recently Added Movies"),
                                                 "rec-mov",
                                                 &state.recently_added_movies,
                                                 entity.clone(),
                                                 &self.rec_mov_scroll,
                                                 &metrics,
+                                                crate::ui::widgets::hover_info::HoverInfo::for_home(state, &metrics).as_ref(),
                                             )
                                             .into_any_element()
                                         }
                                         HomeSectionKind::RecentlyAddedShows => {
                                             render_recently_added_feed(
-                                                "Recently Added Shows",
+                                                tr("Recently Added Shows"),
                                                 "rec-shw",
                                                 &state.recently_added_shows,
                                                 entity.clone(),
                                                 &self.rec_shw_scroll,
                                                 &metrics,
+                                                crate::ui::widgets::hover_info::HoverInfo::for_home(state, &metrics).as_ref(),
                                             )
                                             .into_any_element()
                                         }
                                         HomeSectionKind::RecentlyAddedAll => {
                                             render_recently_added_feed(
-                                                "Recently Added",
+                                                tr("Recently Added"),
                                                 "rec-all",
                                                 &state.recently_added,
                                                 entity.clone(),
                                                 &self.rec_all_scroll,
                                                 &metrics,
+                                                crate::ui::widgets::hover_info::HoverInfo::for_home(state, &metrics).as_ref(),
                                             )
                                             .into_any_element()
                                         }
@@ -1939,14 +1943,14 @@ fn render_playlists_view(
                                 .text_size(px(title_px))
                                 .font_weight(gpui::FontWeight::BLACK)
                                 .text_color(colors::text_primary())
-                                .child(state.active_view_title("Playlists")),
+                                .child(state.active_view_title(tr("Playlists"))),
                         )
                         .child(
                             div()
                                 .text_size(px(metrics.t(13.)))
                                 .font_weight(gpui::FontWeight::MEDIUM)
                                 .text_color(colors::text_muted())
-                                .child(format!("{} items", state.playlists_catalog.len())),
+                                .child(trf("{} items", &[&state.playlists_catalog.len()])),
                         ),
                 )
                 .child({
@@ -1994,11 +1998,15 @@ fn render_playlists_view(
                         .flex()
                         .flex_col()
                         .gap(px(16.0 * metrics.scale))
-                        .child(div().flex().items_center().child(
-                            crate::ui::components::loading_skeleton::status_loading_pill(
-                                "pl-sync-pill",
-                                "Loading Playlists...".to_string(),
-                                metrics.scale,
+                        .child(
+                            div().flex().items_center().child(
+                                crate::ui::components::loading_skeleton::status_loading_pill(
+                                    "pl-sync-pill",
+                                    tr("Loading Playlists...").to_string(),
+                                    metrics.scale,
+                                ),
+                            ),
+                        )
                             ),
                         ))
                         .child(
@@ -2022,7 +2030,7 @@ fn render_playlists_view(
                                 .text_size(px(crate::ui::theme::ft(15.)))
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .text_color(colors::text_secondary())
-                                .child("No playlists found on server"),
+                                .child(tr("No playlists found on server")),
                         ),
                 )
             } else {

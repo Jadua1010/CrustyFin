@@ -3,6 +3,8 @@ use gpui::{
     AnimationExt, AppContext, Context, CursorStyle, Entity, IntoElement, ObjectFit, SharedString,
     SharedUri, Window, div, img, prelude::*, px,
 };
+use crate::i18n::{tr, trf};
+use crate::ui::widgets::ellipsis_text::ellipsis;
 use std::collections::HashSet;
 
 use crate::backend::{
@@ -157,10 +159,7 @@ impl EditImagesModal {
                     Err(e) => {
                         this.app_state.update(cx, |s, cx| {
                             s.show_toast(
-                                format!(
-                                    "Failed loading local images: {}",
-                                    crate::backend::jellyfin::user_facing_error(&e)
-                                ),
+                                trf("Failed loading local images: {}", &[&crate::backend::jellyfin::user_facing_error(&e)]),
                                 true,
                                 cx,
                             );
@@ -233,10 +232,7 @@ impl EditImagesModal {
                         this.remote_images.clear();
                         this.app_state.update(cx, |s, cx| {
                             s.show_toast(
-                                format!(
-                                    "Failed searching remote artwork: {}",
-                                    crate::backend::jellyfin::user_facing_error(&e)
-                                ),
+                                trf("Failed searching remote artwork: {}", &[&crate::backend::jellyfin::user_facing_error(&e)]),
                                 true,
                                 cx,
                             );
@@ -301,13 +297,13 @@ impl EditImagesModal {
                         this.cache_bust += 1;
                         this.load_local_images(cx);
                         this.app_state.update(cx, |s, cx| {
-                            s.show_toast("Image saved to Jellyfin library", false, cx);
+                            s.show_toast(tr("Image saved to Jellyfin library"), false, cx);
                             s.reload_active_item_after_edit(cx);
                         });
                     }
                     Err(e) => {
                         this.app_state.update(cx, |s, cx| {
-                            s.show_toast(format!("Failed to apply image: {}", e), true, cx);
+                            s.show_toast(trf("Failed to apply image: {}", &[&e]), true, cx);
                         });
                     }
                 }
@@ -326,11 +322,7 @@ impl EditImagesModal {
         if self.confirm_delete_key.as_deref() != Some(confirm_key.as_str()) {
             self.confirm_delete_key = Some(confirm_key);
             self.app_state.update(cx, |s, cx| {
-                s.show_toast(
-                    "Click delete again to permanently remove this artwork",
-                    false,
-                    cx,
-                );
+                s.show_toast(tr("Click delete again to permanently remove this artwork"), false, cx);
             });
             cx.notify();
             return;
@@ -357,17 +349,14 @@ impl EditImagesModal {
                         this.cache_bust += 1;
                         this.load_local_images(cx);
                         this.app_state.update(cx, |s, cx| {
-                            s.show_toast("Deleted image", false, cx);
+                            s.show_toast(tr("Deleted image"), false, cx);
                             s.reload_active_item_after_edit(cx);
                         });
                     }
                     Err(e) => {
                         this.app_state.update(cx, |s, cx| {
                             s.show_toast(
-                                format!(
-                                    "Failed deleting image: {}",
-                                    crate::backend::jellyfin::user_facing_error(&e)
-                                ),
+                                trf("Failed deleting image: {}", &[&crate::backend::jellyfin::user_facing_error(&e)]),
                                 true,
                                 cx,
                             );
@@ -446,7 +435,7 @@ impl Render for EditImagesModal {
                                             .text_size(px(crate::ui::theme::ft(17.)))
                                             .font_weight(gpui::FontWeight::BLACK)
                                             .text_color(colors::text_primary())
-                                            .child(ellipsis(format!("Edit Images — {}", self.item_name))),
+                                            .child(ellipsis(trf("Edit Images — {}", &[&self.item_name]))),
                                     ),
                             )
                             .child(
@@ -496,7 +485,7 @@ impl Render for EditImagesModal {
                                                     13.,
                                                     colors::emerald_light(),
                                                 ))
-                                                .child("Edit Metadata"),
+                                                .child(tr("Edit Metadata")),
                                         )
                                         .child(
                                             div()
@@ -516,7 +505,7 @@ impl Render for EditImagesModal {
                                                     this.open_search_for("Primary", cx);
                                                 }))
                                                 .child(icon(IconName::Search, 13., colors::on_accent()))
-                                                .child("Search Online Art"),
+                                                .child(tr("Search Online Art")),
                                         )
                                     })
                                     .child(
@@ -557,7 +546,7 @@ impl Render for EditImagesModal {
                                         .text_size(px(crate::ui::theme::ft(12.)))
                                         .font_weight(gpui::FontWeight::BOLD)
                                         .text_color(colors::emerald_light())
-                                        .child(format!("Direct {} URL:", utype)),
+                                        .child(trf("Direct {} URL:", &[&utype])),
                                 )
                                 .child(
                                     div()
@@ -597,7 +586,7 @@ impl Render for EditImagesModal {
                                                 }
                                             }
                                         }))
-                                        .child("Apply"),
+                                        .child(tr("Apply")),
                                 )
                                 .child(
                                     div()
@@ -611,7 +600,7 @@ impl Render for EditImagesModal {
                                             this.url_prompt_type = None;
                                             cx.notify();
                                         }))
-                                        .child("Cancel"),
+                                        .child(tr("Cancel")),
                                 ),
                         )
                     })
@@ -655,7 +644,7 @@ impl EditImagesModal {
                 .text_size(px(crate::ui::theme::ft(13.)))
                 .text_color(colors::text_muted())
                 .child(spinner("ei-local-spinner", 16., colors::accent()))
-                .child("Loading local artwork...")
+                .child(tr("Loading local artwork..."))
                 .into_any_element();
         }
         let clean = normalize_server_url(&sess.server_url);
@@ -688,7 +677,7 @@ impl EditImagesModal {
                             .text_size(px(crate::ui::theme::ft(12.)))
                             .font_weight(gpui::FontWeight::BOLD)
                             .text_color(colors::text_muted())
-                            .child("STANDARD ARTWORK"),
+                            .child(tr("STANDARD ARTWORK")),
                     )
                     .child(
                         div()
@@ -829,7 +818,7 @@ impl EditImagesModal {
                                     .text_size(px(crate::ui::theme::ft(12.)))
                                     .font_weight(gpui::FontWeight::BOLD)
                                     .text_color(colors::text_muted())
-                                    .child(format!("BACKDROPS ({})", backdrops.len())),
+                                    .child(trf("BACKDROPS ({})", &[&backdrops.len()])),
                             )
                             .child(
                                 div()
@@ -847,84 +836,75 @@ impl EditImagesModal {
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.open_search_for("Backdrop", cx);
                                     }))
-                                    .child("+ Add Backdrop"),
+                                    .child(tr("+ Add Backdrop")),
                             ),
                     )
-                    .child(div().grid().grid_cols(3).gap(px(16.)).children(
-                        backdrops.into_iter().map(|bd| {
-                            let b_idx = bd.image_index.unwrap_or(0);
-                            let preview = format!(
-                                "{}/Items/{}/Images/Backdrop/{}?quality=85&maxWidth=800&v={}",
-                                clean, self.item_id, b_idx, self.cache_bust
-                            );
-                            div()
-                                .p(px(10.))
-                                .rounded(radii::control())
-                                .bg(colors::modal_wizard())
-                                .border_1()
-                                .border_color(colors::border_subtle())
-                                .flex()
-                                .flex_col()
-                                .gap(px(8.))
-                                .child(
-                                    div()
-                                        .w_full()
-                                        .h(px(172.))
-                                        .rounded(px(8.))
-                                        .overflow_hidden()
-                                        .child(
-                                            img(SharedUri::from(preview))
-                                                .size_full()
-                                                .rounded(px(8.))
-                                                .object_fit(ObjectFit::Cover),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .justify_between()
-                                        .child(
-                                            div()
-                                                .font_family(theme::FONT_MONO)
-                                                .text_size(px(crate::ui::theme::ft(11.)))
-                                                .text_color(colors::text_muted())
-                                                .child(format!(
-                                                    "Backdrop #{} • {}×{}",
-                                                    b_idx,
-                                                    bd.width.unwrap_or(0),
-                                                    bd.height.unwrap_or(0)
-                                                )),
-                                        )
-                                        .child(
-                                            div()
-                                                .id(SharedString::from(format!(
-                                                    "ei-del-bd-{}",
-                                                    b_idx
-                                                )))
-                                                .cursor(CursorStyle::PointingHand)
-                                                .size(px(28.))
-                                                .rounded(radii::pill())
-                                                .bg(colors::red_tint())
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.delete_local_image(
-                                                        "Backdrop".into(),
-                                                        Some(b_idx),
-                                                        cx,
-                                                    );
-                                                }))
-                                                .child(icon(
-                                                    IconName::Trash2,
-                                                    12.,
-                                                    colors::red_light(),
-                                                )),
-                                        ),
-                                )
-                        }),
-                    )),
+                    .child(
+                        div()
+                            .grid()
+                            .grid_cols(3)
+                            .gap(px(16.))
+                            .children(backdrops.into_iter().map(|bd| {
+                                let b_idx = bd.image_index.unwrap_or(0);
+                                let preview = format!(
+                                    "{}/Items/{}/Images/Backdrop/{}?quality=85&maxWidth=800&v={}",
+                                    clean, self.item_id, b_idx, self.cache_bust
+                                );
+                                div()
+                                    .p(px(10.))
+                                    .rounded(radii::control())
+                                    .bg(colors::modal_wizard())
+                                    .border_1()
+                                    .border_color(colors::border_subtle())
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(8.))
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .h(px(172.))
+                                            .rounded(px(8.))
+                                            .overflow_hidden()
+                                            .child(
+                                                img(SharedUri::from(preview))
+                                                    .size_full()
+                                                    .rounded(px(8.))
+                                                    .object_fit(ObjectFit::Cover),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .child(
+                                                div()
+                                                    .font_family(theme::FONT_MONO)
+                                                    .text_size(px(crate::ui::theme::ft(11.)))
+                                                    .text_color(colors::text_muted())
+                                                    .child(trf(
+                                                        "Backdrop #{} • {}×{}",
+                                                        &[&b_idx, &bd.width.unwrap_or(0), &bd.height.unwrap_or(0)],
+                                                    )),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id(SharedString::from(format!("ei-del-bd-{}", b_idx)))
+                                                    .cursor(CursorStyle::PointingHand)
+                                                    .size(px(28.))
+                                                    .rounded(radii::pill())
+                                                    .bg(colors::red_tint())
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.delete_local_image("Backdrop".into(), Some(b_idx), cx);
+                                                    }))
+                                                    .child(icon(IconName::Trash2, 12., colors::red_light())),
+                                            ),
+                                    )
+                            })),
+                    ),
             )
             .into_any_element()
     }
@@ -1005,7 +985,7 @@ impl EditImagesModal {
                                 this.include_all_languages = !this.include_all_languages;
                                 this.fetch_remote(cx);
                             }))
-                            .child("All Languages"),
+                            .child(tr("All Languages")),
                     ),
             )
             .map(|col| {
@@ -1020,7 +1000,7 @@ impl EditImagesModal {
                             .text_size(px(crate::ui::theme::ft(13.)))
                             .text_color(colors::text_muted())
                             .child(spinner("ei-remote-spinner", 16., colors::emerald_light()))
-                            .child("Querying remote artwork providers..."),
+                            .child(tr("Querying remote artwork providers...")),
                     )
                 } else if self.remote_images.is_empty() {
                     col.child(
@@ -1029,7 +1009,7 @@ impl EditImagesModal {
                             .text_center()
                             .text_size(px(crate::ui::theme::ft(13.)))
                             .text_color(colors::text_muted())
-                            .child("No remote artwork found for this type."),
+                            .child(tr("No remote artwork found for this type.")),
                     )
                 } else {
                     let total = self.remote_images.len();
@@ -1052,7 +1032,7 @@ impl EditImagesModal {
                                 let size = if r.pixel_count() > 0 {
                                     format!("{}×{}", r.width.unwrap_or(0), r.height.unwrap_or(0))
                                 } else {
-                                    "Size unknown".to_string()
+                                    tr("Size unknown").to_string()
                                 };
                                 let dims = match r.language.as_deref() {
                                     Some(lang) => format!("{} • {}", size, lang),
@@ -1087,7 +1067,7 @@ impl EditImagesModal {
                                                             .font_weight(gpui::FontWeight::BOLD)
                                                             .text_color(colors::text_primary())
                                                             .truncate()
-                                                            .child(ellipsis(prov.clone().unwrap_or_else(|| "Provider".into()))),
+                                                            .child(ellipsis(prov.clone().unwrap_or_else(|| tr("Provider").into()))),
                                                     )
                                                     .child(
                                                         div()
@@ -1109,7 +1089,7 @@ impl EditImagesModal {
                                                                     .child(ellipsis(label)),
                                                                 None => row
                                                                     .text_color(colors::text_subtle())
-                                                                    .child("No votes"),
+                                                                    .child(tr("No votes")),
                                                             }),
                                                     ),
                                             )
@@ -1184,7 +1164,7 @@ impl EditImagesModal {
                                         this.remote_visible = this.remote_visible.saturating_add(REMOTE_PAGE);
                                         cx.notify();
                                     }))
-                                    .child(format!("Show {} more", hidden.min(REMOTE_PAGE))),
+                                    .child(trf("Show {} more", &[&hidden.min(REMOTE_PAGE)])),
                             ),
                         )
                     })
@@ -1199,11 +1179,11 @@ impl EditImagesModal {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let count = if shown < total {
-            format!("Showing {} of {} images", shown, total)
+            trf("Showing {} of {} images", &[&shown, &total])
         } else if total == 1 {
-            "1 image".to_string()
+            tr("1 image").to_string()
         } else {
-            format!("{} images", total)
+            trf("{} images", &[&total])
         };
         let segment = |id: &'static str, label: &'static str, sort: RemoteImageSort| {
             let active = self.remote_sort == sort;
@@ -1249,7 +1229,7 @@ impl EditImagesModal {
                             .text_size(px(crate::ui::theme::ft(11.)))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(colors::text_muted())
-                            .child("Sort by"),
+                            .child(tr("Sort by")),
                     )
                     .child(
                         div()
@@ -1261,12 +1241,8 @@ impl EditImagesModal {
                             .bg(colors::pill_surface())
                             .border_1()
                             .border_color(colors::border_subtle())
-                            .child(segment(
-                                "ei-sort-res",
-                                "Resolution",
-                                RemoteImageSort::Resolution,
-                            ))
-                            .child(segment("ei-sort-votes", "Votes", RemoteImageSort::Votes)),
+                            .child(segment("ei-sort-res", tr("Resolution"), RemoteImageSort::Resolution))
+                            .child(segment("ei-sort-votes", tr("Votes"), RemoteImageSort::Votes)),
                     ),
             )
     }
@@ -1317,7 +1293,7 @@ fn missing_art_slot(itype: &'static str, cx: &mut Context<EditImagesModal>) -> i
                 .text_size(px(crate::ui::theme::ft(13.)))
                 .font_weight(gpui::FontWeight::BOLD)
                 .text_color(colors::text_secondary())
-                .child(format!("Add {}", itype)),
+                .child(trf("Add {}", &[&itype])),
         )
         .child(
             div()
@@ -1340,7 +1316,7 @@ fn missing_art_slot(itype: &'static str, cx: &mut Context<EditImagesModal>) -> i
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.open_search_for(itype, cx);
                         }))
-                        .child("Search"),
+                        .child(tr("Search")),
                 )
                 .child(
                     div()
@@ -1363,7 +1339,7 @@ fn missing_art_slot(itype: &'static str, cx: &mut Context<EditImagesModal>) -> i
                             });
                             cx.notify();
                         }))
-                        .child("+ URL"),
+                        .child(tr("+ URL")),
                 ),
         )
 }
