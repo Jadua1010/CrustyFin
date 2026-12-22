@@ -8,4 +8,8 @@ pub mod metadata;
 pub mod models;
 pub mod mpv_runner;
 pub mod normalizer;
+pub mod seerr;
 pub mod wake_lock;
+
+pub const REQUIRED_JELLYFIN_URL: &str = "http://play.jaduastudios.com:8096";
+pub const SEERR_URL: &str = "http://play.jaduastudios.com:5055";

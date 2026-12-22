@@ -169,7 +169,9 @@ pub fn title_bar(
         .h(px(BAR_HEIGHT))
         .flex()
         .items_center()
-        .when(surface == BarSurface::Video, |bar| bar.bg(gpui::rgba(0x00000066)))
+        .when(surface == BarSurface::Video, |bar| {
+            bar.bg(gpui::rgba(0x00000066))
+        })
         .child(
             div()
                 .id("csd-drag-area")
@@ -181,7 +183,7 @@ pub fn title_bar(
                 .text_size(px(12.))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .text_color(fg)
-                .child("CrustyFin")
+                .child("Jadua Media player")
                 .on_mouse_down(MouseButton::Left, |event, window, cx| {
                     cx.stop_propagation();
                     // The second press of a double-click maximizes or restores at once, without
@@ -232,7 +234,11 @@ pub fn title_bar(
                 .when(controls.maximize, |row| {
                     row.child(control_button(
                         "csd-maximize",
-                        if maximized { IconName::WindowRestore } else { IconName::WindowMaximize },
+                        if maximized {
+                            IconName::WindowRestore
+                        } else {
+                            IconName::WindowMaximize
+                        },
                         fg,
                         fg_strong,
                         surface,
@@ -300,26 +306,31 @@ pub fn resize_edges(window: &Window) -> Vec<AnyElement> {
     }
     let (top, bottom, left, right) = (!tiling.top, !tiling.bottom, !tiling.left, !tiling.right);
     let mut edges = Vec::new();
-    let mut add = |id: &'static str, edge: ResizeEdge, place: fn(gpui::Stateful<gpui::Div>) -> gpui::Stateful<gpui::Div>| {
-        let cursor = match edge {
-            ResizeEdge::Top | ResizeEdge::Bottom => CursorStyle::ResizeUpDown,
-            ResizeEdge::Left | ResizeEdge::Right => CursorStyle::ResizeLeftRight,
-            ResizeEdge::TopLeft | ResizeEdge::BottomRight => CursorStyle::ResizeUpLeftDownRight,
-            ResizeEdge::TopRight | ResizeEdge::BottomLeft => CursorStyle::ResizeUpRightDownLeft,
+    let mut add =
+        |id: &'static str,
+         edge: ResizeEdge,
+         place: fn(gpui::Stateful<gpui::Div>) -> gpui::Stateful<gpui::Div>| {
+            let cursor = match edge {
+                ResizeEdge::Top | ResizeEdge::Bottom => CursorStyle::ResizeUpDown,
+                ResizeEdge::Left | ResizeEdge::Right => CursorStyle::ResizeLeftRight,
+                ResizeEdge::TopLeft | ResizeEdge::BottomRight => CursorStyle::ResizeUpLeftDownRight,
+                ResizeEdge::TopRight | ResizeEdge::BottomLeft => CursorStyle::ResizeUpRightDownLeft,
+            };
+            edges.push(
+                place(div().id(id).absolute())
+                    .occlude()
+                    .cursor(cursor)
+                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                        window.start_window_resize(edge);
+                        cx.stop_propagation();
+                    })
+                    .into_any_element(),
+            );
         };
-        edges.push(
-            place(div().id(id).absolute())
-                .occlude()
-                .cursor(cursor)
-                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                    window.start_window_resize(edge);
-                    cx.stop_propagation();
-                })
-                .into_any_element(),
-        );
-    };
     if top {
-        add("csd-edge-top", ResizeEdge::Top, |d| d.top_0().left(px(CORNER)).right(px(CORNER)).h(px(EDGE)));
+        add("csd-edge-top", ResizeEdge::Top, |d| {
+            d.top_0().left(px(CORNER)).right(px(CORNER)).h(px(EDGE))
+        });
     }
     if bottom {
         add("csd-edge-bottom", ResizeEdge::Bottom, |d| {
@@ -327,7 +338,9 @@ pub fn resize_edges(window: &Window) -> Vec<AnyElement> {
         });
     }
     if left {
-        add("csd-edge-left", ResizeEdge::Left, |d| d.left_0().top(px(CORNER)).bottom(px(CORNER)).w(px(EDGE)));
+        add("csd-edge-left", ResizeEdge::Left, |d| {
+            d.left_0().top(px(CORNER)).bottom(px(CORNER)).w(px(EDGE))
+        });
     }
     if right {
         add("csd-edge-right", ResizeEdge::Right, |d| {
@@ -335,16 +348,24 @@ pub fn resize_edges(window: &Window) -> Vec<AnyElement> {
         });
     }
     if top && left {
-        add("csd-corner-tl", ResizeEdge::TopLeft, |d| d.top_0().left_0().size(px(CORNER)));
+        add("csd-corner-tl", ResizeEdge::TopLeft, |d| {
+            d.top_0().left_0().size(px(CORNER))
+        });
     }
     if top && right {
-        add("csd-corner-tr", ResizeEdge::TopRight, |d| d.top_0().right_0().size(px(CORNER)));
+        add("csd-corner-tr", ResizeEdge::TopRight, |d| {
+            d.top_0().right_0().size(px(CORNER))
+        });
     }
     if bottom && left {
-        add("csd-corner-bl", ResizeEdge::BottomLeft, |d| d.bottom_0().left_0().size(px(CORNER)));
+        add("csd-corner-bl", ResizeEdge::BottomLeft, |d| {
+            d.bottom_0().left_0().size(px(CORNER))
+        });
     }
     if bottom && right {
-        add("csd-corner-br", ResizeEdge::BottomRight, |d| d.bottom_0().right_0().size(px(CORNER)));
+        add("csd-corner-br", ResizeEdge::BottomRight, |d| {
+            d.bottom_0().right_0().size(px(CORNER))
+        });
     }
     edges
 }

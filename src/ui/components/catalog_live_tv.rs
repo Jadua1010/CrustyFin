@@ -55,9 +55,15 @@ pub fn render_live_tv_catalog(
         notice(IconName::Loader2, "Loading channels…", None).into_any_element()
     } else if let Some(err) = state.live_tv_error.as_ref().filter(|_| channels.is_empty()) {
         let st = entity.clone();
-        notice(IconName::AlertCircle, "Couldn't load Live TV", Some(err.clone()))
-            .child(retry_button(move |cx| st.update(cx, |s, cx| s.load_live_tv(cx))))
-            .into_any_element()
+        notice(
+            IconName::AlertCircle,
+            "Couldn't load Live TV",
+            Some(err.clone()),
+        )
+        .child(retry_button(move |cx| {
+            st.update(cx, |s, cx| s.load_live_tv(cx))
+        }))
+        .into_any_element()
     } else if channels.is_empty() {
         notice(
             IconName::Radio,
@@ -126,125 +132,136 @@ fn channel_card(
         .flex_col()
         .gap(px(10. * ui_scale))
         .child(
-            div()
-                .relative()
-                .w_full()
-                .h(px(card_h))
-                .child(
-                    div()
-                        .id(SharedString::from(key))
-                        .absolute()
-                        .top(px(-grow))
-                        .bottom(px(-grow))
-                        .left(px(-grow))
-                        .right(px(-grow))
-                        .cursor(CursorStyle::PointingHand)
-                        .rounded(radii::media_card())
-                        .bg(colors::card_placeholder())
-                        .border_1()
-                        .border_color(lerp_hsla(colors::border_faint(), colors::accent(), t))
-                        .shadow(hover_glow(colors::hover_glow(), t, 0.34))
-                        .overflow_hidden()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .on_hover(move |h, window, cx| {
-                            transitions::set_target(&hover_key, if *h { 1.0 } else { 0.0 }, 175, window, cx);
-                        })
-                        .on_click(move |_, _, cx| {
-                            entity.update(cx, |s, cx| s.play_live_channel(channel.clone(), cx));
-                        })
-                        .child(logo)
-                        .when_some(ch.number.clone(), |d, num| {
-                            d.child(
-                                div()
-                                    .absolute()
-                                    .top(px(10.))
-                                    .left(px(10.))
-                                    .px(px(8.))
-                                    .py(px(3.))
-                                    .rounded(radii::pill())
-                                    .bg(colors::cream_badge())
-                                    .font_family(theme::FONT_MONO)
-                                    .text_size(px(crate::ui::theme::ft(10.)))
-                                    .font_weight(gpui::FontWeight::EXTRA_BOLD)
-                                    .text_color(colors::black())
-                                    .child(num),
-                            )
-                        })
-                        .child(
+            div().relative().w_full().h(px(card_h)).child(
+                div()
+                    .id(SharedString::from(key))
+                    .absolute()
+                    .top(px(-grow))
+                    .bottom(px(-grow))
+                    .left(px(-grow))
+                    .right(px(-grow))
+                    .cursor(CursorStyle::PointingHand)
+                    .rounded(radii::media_card())
+                    .bg(colors::card_placeholder())
+                    .border_1()
+                    .border_color(lerp_hsla(colors::border_faint(), colors::accent(), t))
+                    .shadow(hover_glow(colors::hover_glow(), t, 0.34))
+                    .overflow_hidden()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .on_hover(move |h, window, cx| {
+                        transitions::set_target(
+                            &hover_key,
+                            if *h { 1.0 } else { 0.0 },
+                            175,
+                            window,
+                            cx,
+                        );
+                    })
+                    .on_click(move |_, _, cx| {
+                        entity.update(cx, |s, cx| s.play_live_channel(channel.clone(), cx));
+                    })
+                    .child(logo)
+                    .when_some(ch.number.clone(), |d, num| {
+                        d.child(
                             div()
                                 .absolute()
                                 .top(px(10.))
-                                .right(px(10.))
-                                .flex()
-                                .items_center()
-                                .gap(px(5.))
-                                .px(px(7.))
+                                .left(px(10.))
+                                .px(px(8.))
                                 .py(px(3.))
                                 .rounded(radii::pill())
-                                .bg(gpui::rgba(0x000000A0))
+                                .bg(colors::cream_badge())
+                                .font_family(theme::FONT_MONO)
                                 .text_size(px(crate::ui::theme::ft(10.)))
                                 .font_weight(gpui::FontWeight::EXTRA_BOLD)
-                                .text_color(colors::white())
-                                .child(div().size(px(6.)).rounded(radii::pill()).bg(gpui::rgb(0xEF4444)))
-                                .child("LIVE"),
+                                .text_color(colors::black())
+                                .child(num),
                         )
-                        .when_some(progress, |d, frac| {
-                            d.child(
+                    })
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(10.))
+                            .right(px(10.))
+                            .flex()
+                            .items_center()
+                            .gap(px(5.))
+                            .px(px(7.))
+                            .py(px(3.))
+                            .rounded(radii::pill())
+                            .bg(gpui::rgba(0x000000A0))
+                            .text_size(px(crate::ui::theme::ft(10.)))
+                            .font_weight(gpui::FontWeight::EXTRA_BOLD)
+                            .text_color(colors::white())
+                            .child(
                                 div()
-                                    .absolute()
-                                    .bottom_0()
-                                    .left_0()
-                                    .right_0()
-                                    .h(px(3.))
-                                    .bg(with_alpha(colors::white(), 0.12))
-                                    .child(div().h_full().w(gpui::relative(frac)).bg(colors::accent())),
+                                    .size(px(6.))
+                                    .rounded(radii::pill())
+                                    .bg(gpui::rgb(0xEF4444)),
                             )
-                        })
-                        .child(
-                            // Play circle on hover, or a tuning note while the server opens it.
+                            .child("LIVE"),
+                    )
+                    .when_some(progress, |d, frac| {
+                        d.child(
                             div()
                                 .absolute()
-                                .inset_0()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .when(tuning, |d| {
-                                    d.bg(gpui::rgba(0x000000A8))
-                                        .gap(px(8.))
-                                        .text_size(px(crate::ui::theme::ft(13.)))
-                                        .font_weight(gpui::FontWeight::BOLD)
-                                        .text_color(colors::white())
-                                        .child(spinner(
-                                            SharedString::from(format!("live-tune-{}", ch.ui_key())),
-                                            14.,
+                                .bottom_0()
+                                .left_0()
+                                .right_0()
+                                .h(px(3.))
+                                .bg(with_alpha(colors::white(), 0.12))
+                                .child(div().h_full().w(gpui::relative(frac)).bg(colors::accent())),
+                        )
+                    })
+                    .child(
+                        // Play circle on hover, or a tuning note while the server opens it.
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .when(tuning, |d| {
+                                d.bg(gpui::rgba(0x000000A8))
+                                    .gap(px(8.))
+                                    .text_size(px(crate::ui::theme::ft(13.)))
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_color(colors::white())
+                                    .child(spinner(
+                                        SharedString::from(format!("live-tune-{}", ch.ui_key())),
+                                        14.,
+                                        colors::white(),
+                                    ))
+                                    .child("Tuning…")
+                            })
+                            .when(!tuning, |d| {
+                                d.opacity(t * 0.96).child(
+                                    div()
+                                        .relative()
+                                        .size(px(42. * ui_scale))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(hover_pill_layer(
+                                            t,
+                                            lerp_f32(0.0, 3.0 * ui_scale, t),
+                                            radii::pill(),
                                             colors::white(),
+                                            colors::white(),
+                                            colors::white(),
+                                            1.1,
                                         ))
-                                        .child("Tuning…")
-                                })
-                                .when(!tuning, |d| {
-                                    d.opacity(t * 0.96).child(
-                                        div()
-                                            .relative()
-                                            .size(px(42. * ui_scale))
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .child(hover_pill_layer(
-                                                t,
-                                                lerp_f32(0.0, 3.0 * ui_scale, t),
-                                                radii::pill(),
-                                                colors::white(),
-                                                colors::white(),
-                                                colors::white(),
-                                                1.1,
-                                            ))
-                                            .child(icon(IconName::PlayFilled, 16. * ui_scale, colors::black())),
-                                    )
-                                }),
-                        ),
-                ),
+                                        .child(icon(
+                                            IconName::PlayFilled,
+                                            16. * ui_scale,
+                                            colors::black(),
+                                        )),
+                                )
+                            }),
+                    ),
+            ),
         )
         .child(
             div()
@@ -259,7 +276,10 @@ fn channel_card(
                         .text_color(colors::text_primary())
                         .truncate()
                         .child(ellipsis(
-                            program.as_ref().map(|p| p.name.clone()).unwrap_or_else(|| name.clone()),
+                            program
+                                .as_ref()
+                                .map(|p| p.name.clone())
+                                .unwrap_or_else(|| name.clone()),
                         )),
                 )
                 .child(

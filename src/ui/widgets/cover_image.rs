@@ -2,9 +2,9 @@ use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
 
 use gpui::{
-    AnyElement, App, DefiniteLength, Element, ElementId, Entity, Global, GlobalElementId,
+    AnyElement, App, Bounds, DefiniteLength, Element, ElementId, Entity, Global, GlobalElementId,
     ImageCacheError, InspectorElementId, IntoElement, LayoutId, Length, Pixels, RenderImage,
-    Resource, RetainAllImageCache, SharedString, SharedUri, Style, Window, Bounds, px,
+    Resource, RetainAllImageCache, SharedString, SharedUri, Style, Window, px,
 };
 use image::{Frame, ImageBuffer, Rgba};
 use smallvec::SmallVec;
@@ -187,7 +187,10 @@ impl Element for CoverImage {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
-        let primary_res = self.uri.as_ref().and_then(|u| load_cached_uri(u, window, cx));
+        let primary_res = self
+            .uri
+            .as_ref()
+            .and_then(|u| load_cached_uri(u, window, cx));
         let fallback_res = match (&self.uri, &primary_res) {
             (None, _) | (Some(_), Some(Err(_))) => self
                 .fallback_uri
@@ -209,12 +212,11 @@ impl Element for CoverImage {
 
         let mut replacement = None;
         let mut replacement_id = None;
-        if failed
-            && let Some(fb) = &self.fallback {
-                let mut el = fb();
-                replacement_id = Some(el.request_layout(window, cx));
-                replacement = Some(el);
-            }
+        if failed && let Some(fb) = &self.fallback {
+            let mut el = fb();
+            replacement_id = Some(el.request_layout(window, cx));
+            replacement = Some(el);
+        }
 
         let mut style = Style::default();
         style.size.width = Length::Definite(DefiniteLength::Fraction(1.0));
@@ -247,7 +249,11 @@ impl Element for CoverImage {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let data_opt = match self.uri.as_ref().and_then(|u| load_cached_uri(u, window, cx)) {
+        let data_opt = match self
+            .uri
+            .as_ref()
+            .and_then(|u| load_cached_uri(u, window, cx))
+        {
             Some(Ok(data)) => Some(data),
             Some(Err(_)) => self
                 .fallback_uri
@@ -268,8 +274,8 @@ impl Element for CoverImage {
             if bw > 1.0 && bh > 1.0 {
                 let target_aspect = bw / bh;
                 let cropped = crop_cover_image(&data, target_aspect);
-                let corner_radii = gpui::Corners::all(self.corner_radius)
-                    .clamp_radii_for_quad_size(bounds.size);
+                let corner_radii =
+                    gpui::Corners::all(self.corner_radius).clamp_radii_for_quad_size(bounds.size);
                 let _ = window.paint_image(bounds, corner_radii, cropped, 0, self.grayscale);
             }
         } else if let Some(rep) = &mut layout_state.replacement {
@@ -282,9 +288,6 @@ pub fn cover_img(id: impl Into<SharedString>, uri: impl Into<SharedUri>) -> Cove
     CoverImage::new(ElementId::Name(id.into()), uri)
 }
 
-pub fn circle_avatar_img(
-    id: impl Into<SharedString>,
-    uri: impl Into<SharedUri>,
-) -> CoverImage {
+pub fn circle_avatar_img(id: impl Into<SharedString>, uri: impl Into<SharedUri>) -> CoverImage {
     CoverImage::circle(ElementId::Name(id.into()), uri)
 }

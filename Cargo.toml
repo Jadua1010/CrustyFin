@@ -1,13 +1,13 @@
 [package]
 name = "crustyfin"
 version = "0.9.6"
-description = "CrustyFin — Fast Native Jellyfin Desktop Client with GPUI & MPV Engine"
+description = "Jadua Media player — Native Jellyfin desktop client with Seerr discovery"
 edition = "2024"
 
 [dependencies]
 gpui = "0.2.2"
 tokio = { version = "1.43", features = ["rt-multi-thread", "sync", "time", "macros"] }
-reqwest = { version = "0.12", features = ["json", "stream"] }
+reqwest = { version = "0.12", features = ["json", "stream", "cookies"] }
 rusqlite = { version = "0.33", features = ["bundled"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

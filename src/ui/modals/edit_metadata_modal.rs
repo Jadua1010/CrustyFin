@@ -1,5 +1,5 @@
-use std::time::Duration;
 use crate::ui::widgets::ellipsis_text::ellipsis;
+use std::time::Duration;
 
 use gpui::{
     Animation, AnimationExt, Context, CursorStyle, Entity, IntoElement, SharedString, Window, div,
@@ -103,7 +103,8 @@ impl EditMetadataModal {
     ) -> Self {
         let resolved_type = item_type.unwrap_or_else(|| "Movie".to_string());
         let name_input = cx.new(|cx| TextInput::new(cx).with_placeholder("Title"));
-        let original_title_input = cx.new(|cx| TextInput::new(cx).with_placeholder("Original title"));
+        let original_title_input =
+            cx.new(|cx| TextInput::new(cx).with_placeholder("Original title"));
         let sort_name_input = cx.new(|cx| TextInput::new(cx).with_placeholder("Sort title"));
         let overview_input =
             cx.new(|cx| TextInput::new(cx).with_placeholder("Plot summary / overview..."));
@@ -114,11 +115,8 @@ impl EditMetadataModal {
                 .with_placeholder("YYYY-MM-DD")
                 .monospace(true)
         });
-        let index_number_input = cx.new(|cx| {
-            TextInput::new(cx)
-                .with_placeholder("#")
-                .monospace(true)
-        });
+        let index_number_input =
+            cx.new(|cx| TextInput::new(cx).with_placeholder("#").monospace(true));
         let parent_index_number_input = cx.new(|cx| {
             TextInput::new(cx)
                 .with_placeholder("Season #")
@@ -126,21 +124,14 @@ impl EditMetadataModal {
         });
         let official_rating_input =
             cx.new(|cx| TextInput::new(cx).with_placeholder("PG-13, TV-MA..."));
-        let community_rating_input = cx.new(|cx| {
-            TextInput::new(cx)
-                .with_placeholder("8.5")
-                .monospace(true)
-        });
-        let critic_rating_input = cx.new(|cx| {
-            TextInput::new(cx)
-                .with_placeholder("92")
-                .monospace(true)
-        });
+        let community_rating_input =
+            cx.new(|cx| TextInput::new(cx).with_placeholder("8.5").monospace(true));
+        let critic_rating_input =
+            cx.new(|cx| TextInput::new(cx).with_placeholder("92").monospace(true));
         let genres_input =
             cx.new(|cx| TextInput::new(cx).with_placeholder("Drama, Sci-Fi, Thriller"));
         let tags_input = cx.new(|cx| TextInput::new(cx).with_placeholder("tag1, tag2"));
-        let studios_input =
-            cx.new(|cx| TextInput::new(cx).with_placeholder("Studio A, Studio B"));
+        let studios_input = cx.new(|cx| TextInput::new(cx).with_placeholder("Studio A, Studio B"));
         let imdb_input = cx.new(|cx| {
             TextInput::new(cx)
                 .with_placeholder("tt0185906")
@@ -162,11 +153,8 @@ impl EditMetadataModal {
                 .with_placeholder("Search title...")
                 .with_initial_value(item_name.clone())
         });
-        let identify_year_input = cx.new(|cx| {
-            TextInput::new(cx)
-                .with_placeholder("Year")
-                .monospace(true)
-        });
+        let identify_year_input =
+            cx.new(|cx| TextInput::new(cx).with_placeholder("Year").monospace(true));
         let identify_imdb_input = cx.new(|cx| {
             TextInput::new(cx)
                 .with_placeholder("IMDb (tt...)")
@@ -259,7 +247,13 @@ impl EditMetadataModal {
             identify_is_parent_series: false,
             search_error: None,
             search_results: Vec::new(),
-            _subs: vec![sub_id_name, sub_id_year, sub_id_imdb, sub_id_tmdb, sub_id_tvdb],
+            _subs: vec![
+                sub_id_name,
+                sub_id_year,
+                sub_id_imdb,
+                sub_id_tmdb,
+                sub_id_tvdb,
+            ],
         };
 
         modal.load_editable_metadata(initial_identify, cx);
@@ -267,7 +261,11 @@ impl EditMetadataModal {
     }
 
     fn load_editable_metadata(&mut self, auto_search_identify: bool, cx: &mut Context<Self>) {
-        let Some(sess) = self.app_state.read(cx).admin_session(self.origin.as_deref()) else {
+        let Some(sess) = self
+            .app_state
+            .read(cx)
+            .admin_session(self.origin.as_deref())
+        else {
             self.loading = false;
             self.error_message = Some("No active Jellyfin session".to_string());
             return;
@@ -310,7 +308,8 @@ impl EditMetadataModal {
         }
         self.lock_data = meta.lock_data;
 
-        self.name_input.update(cx, |i, cx| i.set_text(meta.name.clone(), cx));
+        self.name_input
+            .update(cx, |i, cx| i.set_text(meta.name.clone(), cx));
         self.original_title_input
             .update(cx, |i, cx| i.set_text(meta.original_title.clone(), cx));
         self.sort_name_input
@@ -346,11 +345,8 @@ impl EditMetadataModal {
         self.tvdb_input
             .update(cx, |i, cx| i.set_text(meta.tvdb_id.clone(), cx));
 
-        let (_, target_id, is_parent_series) = remote_search_target(
-            &meta.id,
-            &self.item_type,
-            meta.series_id.as_deref(),
-        );
+        let (_, target_id, is_parent_series) =
+            remote_search_target(&meta.id, &self.item_type, meta.series_id.as_deref());
         self.identify_target_id = Some(target_id.to_string());
         self.identify_is_parent_series = is_parent_series;
 
@@ -421,7 +417,11 @@ impl EditMetadataModal {
             cx.notify();
             return;
         }
-        let Some(sess) = self.app_state.read(cx).admin_session(self.origin.as_deref()) else {
+        let Some(sess) = self
+            .app_state
+            .read(cx)
+            .admin_session(self.origin.as_deref())
+        else {
             self.error_message = Some("No active Jellyfin session".to_string());
             cx.notify();
             return;
@@ -478,7 +478,11 @@ impl EditMetadataModal {
             return;
         }
         self.confirm_refresh = false;
-        let Some(sess) = self.app_state.read(cx).admin_session(self.origin.as_deref()) else {
+        let Some(sess) = self
+            .app_state
+            .read(cx)
+            .admin_session(self.origin.as_deref())
+        else {
             return;
         };
         self.error_message = None;
@@ -490,8 +494,14 @@ impl EditMetadataModal {
 
         cx.spawn(async move |this, cx| {
             let res = crate::tokio_rt::run_tokio(async move {
-                jf.refresh_item_metadata_with_options(&sess.server_url, &iid, true, false, &sess.token)
-                    .await
+                jf.refresh_item_metadata_with_options(
+                    &sess.server_url,
+                    &iid,
+                    true,
+                    false,
+                    &sess.token,
+                )
+                .await
             })
             .await;
 
@@ -520,7 +530,11 @@ impl EditMetadataModal {
             return;
         }
         self.confirm_apply_idx = None;
-        let Some(sess) = self.app_state.read(cx).admin_session(self.origin.as_deref()) else {
+        let Some(sess) = self
+            .app_state
+            .read(cx)
+            .admin_session(self.origin.as_deref())
+        else {
             return;
         };
         let name = self.identify_name_input.read(cx).text().trim().to_string();
@@ -531,7 +545,8 @@ impl EditMetadataModal {
             match year_str.parse::<i32>() {
                 Ok(y) => Some(y),
                 Err(_) => {
-                    self.search_error = Some("Search year must be a valid 4-digit year".to_string());
+                    self.search_error =
+                        Some("Search year must be a valid 4-digit year".to_string());
                     cx.notify();
                     return;
                 }
@@ -542,7 +557,8 @@ impl EditMetadataModal {
         let tvdb_id = self.identify_tvdb_input.read(cx).text().trim().to_string();
 
         if name.is_empty() && imdb_id.is_empty() && tmdb_id.is_empty() && tvdb_id.is_empty() {
-            self.search_error = Some("Enter a title or at least one Provider ID to search".to_string());
+            self.search_error =
+                Some("Enter a title or at least one Provider ID to search".to_string());
             cx.notify();
             return;
         }
@@ -614,7 +630,11 @@ impl EditMetadataModal {
         let Some(result) = self.search_results.get(idx).cloned() else {
             return;
         };
-        let Some(sess) = self.app_state.read(cx).admin_session(self.origin.as_deref()) else {
+        let Some(sess) = self
+            .app_state
+            .read(cx)
+            .admin_session(self.origin.as_deref())
+        else {
             return;
         };
         let target_id = self
@@ -730,17 +750,15 @@ impl Render for EditMetadataModal {
                                     .flex()
                                     .items_center()
                                     .gap(px(10.))
-                                    .child(
-                                        div().flex_shrink_0().child(icon(
-                                            if self.tab == EditMetadataTab::Identify {
-                                                IconName::Search
-                                            } else {
-                                                IconName::Edit3
-                                            },
-                                            18.,
-                                            colors::emerald_light(),
-                                        )),
-                                    )
+                                    .child(div().flex_shrink_0().child(icon(
+                                        if self.tab == EditMetadataTab::Identify {
+                                            IconName::Search
+                                        } else {
+                                            IconName::Edit3
+                                        },
+                                        18.,
+                                        colors::emerald_light(),
+                                    )))
                                     .child(
                                         div()
                                             .flex_1()
@@ -845,16 +863,21 @@ impl Render for EditMetadataModal {
                                                 let iname = this.item_name.clone();
                                                 let itype = Some(this.item_type.clone());
                                                 this.app_state.update(cx, |s, cx| {
-                                                    s.active_modal = Some(ActiveModal::EditImages {
-                                                        item_id: iid,
-                                                        item_name: iname,
-                                                        item_type: itype,
-                                                        origin: this.origin.clone(),
-                                                    });
+                                                    s.active_modal =
+                                                        Some(ActiveModal::EditImages {
+                                                            item_id: iid,
+                                                            item_name: iname,
+                                                            item_type: itype,
+                                                            origin: this.origin.clone(),
+                                                        });
                                                     cx.notify();
                                                 });
                                             }))
-                                            .child(icon(IconName::Image, 13., colors::emerald_light()))
+                                            .child(icon(
+                                                IconName::Image,
+                                                13.,
+                                                colors::emerald_light(),
+                                            ))
                                             .child("Images"),
                                     )
                                     // Close button
@@ -876,7 +899,11 @@ impl Render for EditMetadataModal {
                                                     cx.notify();
                                                 });
                                             }))
-                                            .child(icon(IconName::X, 15., colors::text_secondary())),
+                                            .child(icon(
+                                                IconName::X,
+                                                15.,
+                                                colors::text_secondary(),
+                                            )),
                                     ),
                             ),
                     )
@@ -888,8 +915,12 @@ impl Render for EditMetadataModal {
                             .overflow_y_scroll()
                             .p(px(24.))
                             .map(|body| match self.tab {
-                                EditMetadataTab::Metadata => body.child(self.render_metadata_tab(cx)),
-                                EditMetadataTab::Identify => body.child(self.render_identify_tab(cx)),
+                                EditMetadataTab::Metadata => {
+                                    body.child(self.render_metadata_tab(cx))
+                                }
+                                EditMetadataTab::Identify => {
+                                    body.child(self.render_identify_tab(cx))
+                                }
                             }),
                     )
                     // Persistent Footer on Metadata Tab
@@ -1221,7 +1252,11 @@ impl EditMetadataModal {
                         .gap(px(9.))
                         .text_size(px(crate::ui::theme::ft(12.)))
                         .text_color(colors::text_secondary())
-                        .child(div().flex_shrink_0().pt(px(2.)).child(icon(IconName::Info, 14., colors::emerald_light())))
+                        .child(div().flex_shrink_0().pt(px(2.)).child(icon(
+                            IconName::Info,
+                            14.,
+                            colors::emerald_light(),
+                        )))
                         .child(div().flex_1().min_w(px(0.)).child(hint)),
                 )
             })
@@ -1241,8 +1276,15 @@ impl EditMetadataModal {
                             .flex()
                             .items_end()
                             .gap(px(10.))
-                            .child(div().flex_1().child(labeled_field("Title / Search Query", &self.identify_name_input)))
-                            .child(div().w(px(110.)).child(labeled_field("Year", &self.identify_year_input)))
+                            .child(div().flex_1().child(labeled_field(
+                                "Title / Search Query",
+                                &self.identify_name_input,
+                            )))
+                            .child(
+                                div()
+                                    .w(px(110.))
+                                    .child(labeled_field("Year", &self.identify_year_input)),
+                            )
                             .child(
                                 div()
                                     .id("em-id-search-btn")
@@ -1261,7 +1303,11 @@ impl EditMetadataModal {
                                         this.run_identify_search(cx);
                                     }))
                                     .child(icon(IconName::Search, 13., colors::on_accent()))
-                                    .child(if self.searching { "Searching..." } else { "Search" }),
+                                    .child(if self.searching {
+                                        "Searching..."
+                                    } else {
+                                        "Search"
+                                    }),
                             ),
                     )
                     .child(
@@ -1269,9 +1315,21 @@ impl EditMetadataModal {
                             .flex()
                             .items_end()
                             .gap(px(10.))
-                            .child(div().flex_1().child(labeled_field("IMDb ID", &self.identify_imdb_input)))
-                            .child(div().flex_1().child(labeled_field("TMDb ID", &self.identify_tmdb_input)))
-                            .child(div().flex_1().child(labeled_field("TVDb ID", &self.identify_tvdb_input)))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .child(labeled_field("IMDb ID", &self.identify_imdb_input)),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .child(labeled_field("TMDb ID", &self.identify_tmdb_input)),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .child(labeled_field("TVDb ID", &self.identify_tvdb_input)),
+                            )
                             .child(
                                 div()
                                     .id("em-replace-imgs-toggle")
@@ -1301,7 +1359,8 @@ impl EditMetadataModal {
                                         colors::text_muted()
                                     })
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.identify_replace_images = !this.identify_replace_images;
+                                        this.identify_replace_images =
+                                            !this.identify_replace_images;
                                         cx.notify();
                                     }))
                                     .child(icon(
@@ -1318,7 +1377,9 @@ impl EditMetadataModal {
                     ),
             )
             .when_some(
-                self.search_error.clone().or_else(|| self.error_message.clone()),
+                self.search_error
+                    .clone()
+                    .or_else(|| self.error_message.clone()),
                 |col, err| col.child(error_banner(&err)),
             )
             // Search results
@@ -1393,10 +1454,15 @@ impl EditMetadataModal {
                                     .items_center()
                                     .justify_center()
                                     .map(|box_d| {
-                                        if let Some(url) = r.image_url.clone().filter(|u| !u.is_empty()) {
+                                        if let Some(url) =
+                                            r.image_url.clone().filter(|u| !u.is_empty())
+                                        {
                                             box_d.child(
                                                 cover_img(
-                                                    SharedString::from(format!("em-res-img-{}", idx)),
+                                                    SharedString::from(format!(
+                                                        "em-res-img-{}",
+                                                        idx
+                                                    )),
                                                     url,
                                                 )
                                                 .rounded(radii::small())
@@ -1447,49 +1513,53 @@ impl EditMetadataModal {
                                                         .child(y.to_string()),
                                                 )
                                             })
-                                            .when_some(r.search_provider_name.clone(), |row, prov| {
-                                                row.child(
-                                                    div()
-                                                        .px(px(7.))
-                                                        .py(px(1.))
-                                                        .rounded(radii::pill())
-                                                        .bg(colors::emerald_tint())
-                                                        .border_1()
-                                                        .border_color(colors::emerald_border())
-                                                        .font_family(theme::FONT_MONO)
-                                                        .text_size(px(crate::ui::theme::ft(10.)))
-                                                        .font_weight(gpui::FontWeight::BOLD)
-                                                        .text_color(colors::emerald_light())
-                                                        .child(prov),
-                                                )
-                                            }),
+                                            .when_some(
+                                                r.search_provider_name.clone(),
+                                                |row, prov| {
+                                                    row.child(
+                                                        div()
+                                                            .px(px(7.))
+                                                            .py(px(1.))
+                                                            .rounded(radii::pill())
+                                                            .bg(colors::emerald_tint())
+                                                            .border_1()
+                                                            .border_color(colors::emerald_border())
+                                                            .font_family(theme::FONT_MONO)
+                                                            .text_size(px(crate::ui::theme::ft(
+                                                                10.,
+                                                            )))
+                                                            .font_weight(gpui::FontWeight::BOLD)
+                                                            .text_color(colors::emerald_light())
+                                                            .child(prov),
+                                                    )
+                                                },
+                                            ),
                                     )
                                     .when(!id_chips.is_empty(), |col| {
-                                        col.child(
-                                            div()
-                                                .flex()
-                                                .flex_wrap()
-                                                .gap(px(6.))
-                                                .children(id_chips.into_iter().map(|chip| {
-                                                    div()
-                                                        .font_family(theme::FONT_MONO)
-                                                        .text_size(px(crate::ui::theme::ft(10.5)))
-                                                        .text_color(colors::text_muted())
-                                                        .child(chip)
-                                                })),
-                                        )
+                                        col.child(div().flex().flex_wrap().gap(px(6.)).children(
+                                            id_chips.into_iter().map(|chip| {
+                                                div()
+                                                    .font_family(theme::FONT_MONO)
+                                                    .text_size(px(crate::ui::theme::ft(10.5)))
+                                                    .text_color(colors::text_muted())
+                                                    .child(chip)
+                                            }),
+                                        ))
                                     })
-                                    .when_some(r.overview.clone().filter(|o| !o.trim().is_empty()), |col, ov| {
-                                        col.child(
-                                            div()
-                                                .text_size(px(crate::ui::theme::ft(12.)))
-                                                .line_height(px(crate::ui::theme::flh(17.)))
-                                                .max_h(px(34.))
-                                                .overflow_hidden()
-                                                .text_color(colors::text_muted())
-                                                .child(truncate_text_at_word(&ov, 195)),
-                                        )
-                                    }),
+                                    .when_some(
+                                        r.overview.clone().filter(|o| !o.trim().is_empty()),
+                                        |col, ov| {
+                                            col.child(
+                                                div()
+                                                    .text_size(px(crate::ui::theme::ft(12.)))
+                                                    .line_height(px(crate::ui::theme::flh(17.)))
+                                                    .max_h(px(34.))
+                                                    .overflow_hidden()
+                                                    .text_color(colors::text_muted())
+                                                    .child(truncate_text_at_word(&ov, 195)),
+                                            )
+                                        },
+                                    ),
                             )
                             .child(
                                 div()
@@ -1616,7 +1686,14 @@ fn labeled_field(label: &str, input: &Entity<TextInput>) -> impl IntoElement {
                 .border_color(colors::border_subtle())
                 .flex()
                 .items_center()
-                .child(div().flex_1().h_full().flex().items_center().child(input.clone())),
+                .child(
+                    div()
+                        .flex_1()
+                        .h_full()
+                        .flex()
+                        .items_center()
+                        .child(input.clone()),
+                ),
         )
 }
 

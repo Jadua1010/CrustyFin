@@ -3,7 +3,7 @@
 use anyhow::Result;
 #[cfg(target_os = "windows")]
 use base64::Engine as _;
-use rusqlite::{params, Connection};
+use rusqlite::{Connection, params};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -25,7 +25,7 @@ fn protect_secret(plaintext: &str) -> String {
     }
     use windows::Win32::Foundation::{HLOCAL, LocalFree};
     use windows::Win32::Security::Cryptography::{
-        CryptProtectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
+        CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData,
     };
 
     let mut data_bytes = plaintext.as_bytes().to_vec();
@@ -75,7 +75,7 @@ fn unprotect_secret(stored: &str) -> String {
     };
     use windows::Win32::Foundation::{HLOCAL, LocalFree};
     use windows::Win32::Security::Cryptography::{
-        CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
+        CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptUnprotectData,
     };
 
     let in_blob = CRYPT_INTEGER_BLOB {
@@ -143,7 +143,10 @@ fn ensure_column(conn: &Connection, table: &str, column: &str, col_type: &str) {
     }
 }
 
-fn resolve_endpoints_for_write(server: &JellyfinServer, clean_active_url: &str) -> (String, Option<String>, Option<String>) {
+fn resolve_endpoints_for_write(
+    server: &JellyfinServer,
+    clean_active_url: &str,
+) -> (String, Option<String>, Option<String>) {
     let mut temp = server.clone();
     if temp.url.trim().is_empty() {
         temp.url = clean_active_url.to_string();
@@ -213,7 +216,13 @@ fn private_temp_fallback_base() -> PathBuf {
         .unwrap_or_else(|_| format!("uid-{}", std::process::id()));
     let sanitized: String = user_tag
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
     std::env::temp_dir().join(format!("crustyfin-{}", sanitized))
 }
@@ -344,14 +353,13 @@ impl CacheManager {
             self.get_saved_profiles()
                 .ok()
                 .and_then(|mut list| list.drain(..).next())
-        })
-            && !sess.server_url.trim().is_empty() {
-                let migrated = super::normalizer::device_id_for_server(&sess.server_url);
-                let _ = self.set_setting("client_device_id", &migrated);
-                return migrated;
-            }
-        let host = super::normalizer::client_host_label()
-            .unwrap_or_else(|| "desktop".to_string());
+        }) && !sess.server_url.trim().is_empty()
+        {
+            let migrated = super::normalizer::device_id_for_server(&sess.server_url);
+            let _ = self.set_setting("client_device_id", &migrated);
+            return migrated;
+        }
+        let host = super::normalizer::client_host_label().unwrap_or_else(|| "desktop".to_string());
         let nanos = chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0);
         let seed = format!("{}:{}:{}", host, std::process::id(), nanos);
         let mut hash: u64 = 0xcbf29ce484222325;
@@ -359,7 +367,11 @@ impl CacheManager {
             hash ^= *b as u64;
             hash = hash.wrapping_mul(0x100000001b3);
         }
-        let generated = format!("{}-{:016x}", super::normalizer::client_device_prefix(), hash);
+        let generated = format!(
+            "{}-{:016x}",
+            super::normalizer::client_device_prefix(),
+            hash
+        );
         let _ = self.set_setting("client_device_id", &generated);
         generated
     }
@@ -684,7 +696,9 @@ impl CacheManager {
             return None;
         }
         if let Ok(Some(id)) = conn
-            .prepare("SELECT id FROM saved_servers WHERE lower(jellyfin_server_id) = lower(?1) LIMIT 1")
+            .prepare(
+                "SELECT id FROM saved_servers WHERE lower(jellyfin_server_id) = lower(?1) LIMIT 1",
+            )
             .and_then(|mut s| {
                 let mut rows = s.query(params![clean_sid])?;
                 Ok(rows.next()?.and_then(|r| r.get::<_, String>(0).ok()))
@@ -693,21 +707,23 @@ impl CacheManager {
             return Some(id);
         }
         let mut profile_urls = Vec::new();
-        if let Ok(mut stmt) =
-            conn.prepare("SELECT server_url FROM server_profiles WHERE lower(server_id) = lower(?1)")
-            && let Ok(rows) = stmt.query_map(params![clean_sid], |row| row.get::<_, String>(0)) {
-                for r in rows.flatten() {
-                    profile_urls.push(r);
-                }
+        if let Ok(mut stmt) = conn
+            .prepare("SELECT server_url FROM server_profiles WHERE lower(server_id) = lower(?1)")
+            && let Ok(rows) = stmt.query_map(params![clean_sid], |row| row.get::<_, String>(0))
+        {
+            for r in rows.flatten() {
+                profile_urls.push(r);
             }
+        }
         if !profile_urls.is_empty()
-            && let Ok(all) = Self::load_servers_with_conn(conn) {
-                for srv in all {
-                    if srv.id == clean_sid || profile_urls.iter().any(|u| srv.matches_url(u)) {
-                        return Some(srv.id);
-                    }
+            && let Ok(all) = Self::load_servers_with_conn(conn)
+        {
+            for srv in all {
+                if srv.id == clean_sid || profile_urls.iter().any(|u| srv.matches_url(u)) {
+                    return Some(srv.id);
                 }
             }
+        }
         None
     }
 
@@ -1167,7 +1183,10 @@ impl CacheManager {
         if let Ok(servers) = Self::load_servers_with_conn(conn) {
             for srv in servers {
                 if (!clean.is_empty() && srv.matches_url(&clean)) || srv.id == server_url {
-                    for u in [Some(srv.url), srv.local_url, srv.remote_url].into_iter().flatten() {
+                    for u in [Some(srv.url), srv.local_url, srv.remote_url]
+                        .into_iter()
+                        .flatten()
+                    {
                         let cu = normalize_server_url(&u);
                         if !cu.is_empty() && !urls.iter().any(|x| server_urls_equal(x, &cu)) {
                             urls.push(cu);
@@ -1215,7 +1234,10 @@ impl CacheManager {
             .filter(|p| p.is_usable())
     }
 
-    pub fn set_pip_placement(&self, placement: &crate::backend::models::PipPlacement) -> Result<()> {
+    pub fn set_pip_placement(
+        &self,
+        placement: &crate::backend::models::PipPlacement,
+    ) -> Result<()> {
         let json = serde_json::to_string(placement)?;
         self.set_setting(PIP_PLACEMENT_KEY, &json)
     }
@@ -1227,21 +1249,22 @@ impl CacheManager {
             urls.push(clean.clone());
         }
         if let Ok(servers) = self.get_saved_servers()
-            && let Some(srv) = servers.into_iter().find(|s| s.matches_url(server_url)) {
-                let mut extra = vec![srv.url.clone()];
-                if let Some(l) = srv.local_url {
-                    extra.push(l);
-                }
-                if let Some(r) = srv.remote_url {
-                    extra.push(r);
-                }
-                for u in extra {
-                    let nu = normalize_server_url(&u);
-                    if !nu.is_empty() && !urls.iter().any(|x| server_urls_equal(x, &nu)) {
-                        urls.push(nu);
-                    }
+            && let Some(srv) = servers.into_iter().find(|s| s.matches_url(server_url))
+        {
+            let mut extra = vec![srv.url.clone()];
+            if let Some(l) = srv.local_url {
+                extra.push(l);
+            }
+            if let Some(r) = srv.remote_url {
+                extra.push(r);
+            }
+            for u in extra {
+                let nu = normalize_server_url(&u);
+                if !nu.is_empty() && !urls.iter().any(|x| server_urls_equal(x, &nu)) {
+                    urls.push(nu);
                 }
             }
+        }
         urls
     }
 
@@ -1474,7 +1497,10 @@ impl CacheManager {
             .unwrap_or_default()
     }
 
-    pub fn set_subtitle_settings(&self, settings: &super::models::SubtitleStyleSettings) -> Result<()> {
+    pub fn set_subtitle_settings(
+        &self,
+        settings: &super::models::SubtitleStyleSettings,
+    ) -> Result<()> {
         let json = serde_json::to_string(settings)?;
         self.set_setting("subtitle_appearance", &json)
     }
@@ -1721,7 +1747,10 @@ mod tests {
 
         let loaded_denin = cache.get_user_home_prefs("http://192.168.2.104:8096", "user-denin");
         assert_eq!(loaded_denin.ui_scale, UiScaleMode::Large);
-        assert_eq!(loaded_denin.sections[0].kind, HomeSectionKind::ContinueWatching);
+        assert_eq!(
+            loaded_denin.sections[0].kind,
+            HomeSectionKind::ContinueWatching
+        );
         assert_eq!(loaded_denin.sections.len(), HomeSectionKind::all().len());
 
         let denin_media = UserMediaPreferences {
@@ -1731,8 +1760,7 @@ mod tests {
         cache
             .set_user_media_prefs("http://192.168.2.104:8096", "user-denin", &denin_media)
             .unwrap();
-        let loaded_media =
-            cache.get_user_media_prefs("http://192.168.2.104:8096/", "user-denin");
+        let loaded_media = cache.get_user_media_prefs("http://192.168.2.104:8096/", "user-denin");
         assert_eq!(loaded_media.preferred_audio_language, "mal");
 
         let _ = std::fs::remove_dir_all(&temp_dir);
@@ -1771,7 +1799,10 @@ mod tests {
         let saved_lan = cache
             .upsert_server_endpoints(&lan, Some("2444ca0b1d2d437da09b69a99fc2ca52"), false)
             .unwrap();
-        assert_eq!(saved_lan.local_url.as_deref(), Some("http://192.168.2.104:8096"));
+        assert_eq!(
+            saved_lan.local_url.as_deref(),
+            Some("http://192.168.2.104:8096")
+        );
         assert_eq!(saved_lan.remote_url, None);
 
         // Adding Cloudflare Tunnel pointing at the SAME Jellyfin server ID merges into dual-URL row
@@ -1791,8 +1822,14 @@ mod tests {
             .upsert_server_endpoints(&tunnel_req, Some("2444ca0b1d2d437da09b69a99fc2ca52"), true)
             .unwrap();
         assert_eq!(merged.id, saved_lan.id);
-        assert_eq!(merged.local_url.as_deref(), Some("http://192.168.2.104:8096"));
-        assert_eq!(merged.remote_url.as_deref(), Some("https://jelly.denindavis.com"));
+        assert_eq!(
+            merged.local_url.as_deref(),
+            Some("http://192.168.2.104:8096")
+        );
+        assert_eq!(
+            merged.remote_url.as_deref(),
+            Some("https://jelly.denindavis.com")
+        );
         assert_eq!(
             merged.endpoints_prioritized(),
             vec![
@@ -1828,7 +1865,8 @@ mod tests {
         cache
             .set_user_home_prefs("http://192.168.2.104:8096", "user-1", &custom_home)
             .unwrap();
-        let loaded_from_remote = cache.get_user_home_prefs("https://jelly.denindavis.com", "user-1");
+        let loaded_from_remote =
+            cache.get_user_home_prefs("https://jelly.denindavis.com", "user-1");
         assert_eq!(loaded_from_remote.ui_scale, UiScaleMode::Large);
 
         cache.remove_server(&saved_second.id).unwrap();

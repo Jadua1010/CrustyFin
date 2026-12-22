@@ -1,8 +1,8 @@
+use crate::ui::widgets::ellipsis_text::ellipsis;
 use gpui::{
     AnimationExt, AppContext, Context, CursorStyle, Entity, IntoElement, ObjectFit, SharedString,
     SharedUri, Window, div, img, prelude::*, px,
 };
-use crate::ui::widgets::ellipsis_text::ellipsis;
 use std::collections::HashSet;
 
 use crate::backend::{
@@ -128,7 +128,11 @@ impl EditImagesModal {
     }
 
     fn load_local_images(&mut self, cx: &mut Context<Self>) {
-        let Some(sess) = self.app_state.read(cx).admin_session(self.origin.as_deref()) else {
+        let Some(sess) = self
+            .app_state
+            .read(cx)
+            .admin_session(self.origin.as_deref())
+        else {
             self.loading_local = false;
             return;
         };
@@ -152,7 +156,14 @@ impl EditImagesModal {
                     }
                     Err(e) => {
                         this.app_state.update(cx, |s, cx| {
-                            s.show_toast(format!("Failed loading local images: {}", crate::backend::jellyfin::user_facing_error(&e)), true, cx);
+                            s.show_toast(
+                                format!(
+                                    "Failed loading local images: {}",
+                                    crate::backend::jellyfin::user_facing_error(&e)
+                                ),
+                                true,
+                                cx,
+                            );
                         });
                     }
                 }
@@ -172,7 +183,11 @@ impl EditImagesModal {
     }
 
     fn fetch_remote(&mut self, cx: &mut Context<Self>) {
-        let Some(sess) = self.app_state.read(cx).admin_session(self.origin.as_deref()) else {
+        let Some(sess) = self
+            .app_state
+            .read(cx)
+            .admin_session(self.origin.as_deref())
+        else {
             return;
         };
         let jf = self.app_state.read(cx).jellyfin.clone();
@@ -217,7 +232,14 @@ impl EditImagesModal {
                     Err(e) => {
                         this.remote_images.clear();
                         this.app_state.update(cx, |s, cx| {
-                            s.show_toast(format!("Failed searching remote artwork: {}", crate::backend::jellyfin::user_facing_error(&e)), true, cx);
+                            s.show_toast(
+                                format!(
+                                    "Failed searching remote artwork: {}",
+                                    crate::backend::jellyfin::user_facing_error(&e)
+                                ),
+                                true,
+                                cx,
+                            );
                         });
                     }
                 }
@@ -244,7 +266,11 @@ impl EditImagesModal {
         provider_name: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        let Some(sess) = self.app_state.read(cx).admin_session(self.origin.as_deref()) else {
+        let Some(sess) = self
+            .app_state
+            .read(cx)
+            .admin_session(self.origin.as_deref())
+        else {
             return;
         };
         let jf = self.app_state.read(cx).jellyfin.clone();
@@ -292,17 +318,29 @@ impl EditImagesModal {
     }
 
     fn delete_local_image(&mut self, img_type: String, idx: Option<i32>, cx: &mut Context<Self>) {
-        let confirm_key = format!("{}:{}", img_type, idx.map(|i| i.to_string()).unwrap_or_default());
+        let confirm_key = format!(
+            "{}:{}",
+            img_type,
+            idx.map(|i| i.to_string()).unwrap_or_default()
+        );
         if self.confirm_delete_key.as_deref() != Some(confirm_key.as_str()) {
             self.confirm_delete_key = Some(confirm_key);
             self.app_state.update(cx, |s, cx| {
-                s.show_toast("Click delete again to permanently remove this artwork", false, cx);
+                s.show_toast(
+                    "Click delete again to permanently remove this artwork",
+                    false,
+                    cx,
+                );
             });
             cx.notify();
             return;
         }
         self.confirm_delete_key = None;
-        let Some(sess) = self.app_state.read(cx).admin_session(self.origin.as_deref()) else {
+        let Some(sess) = self
+            .app_state
+            .read(cx)
+            .admin_session(self.origin.as_deref())
+        else {
             return;
         };
         let jf = self.app_state.read(cx).jellyfin.clone();
@@ -325,7 +363,14 @@ impl EditImagesModal {
                     }
                     Err(e) => {
                         this.app_state.update(cx, |s, cx| {
-                            s.show_toast(format!("Failed deleting image: {}", crate::backend::jellyfin::user_facing_error(&e)), true, cx);
+                            s.show_toast(
+                                format!(
+                                    "Failed deleting image: {}",
+                                    crate::backend::jellyfin::user_facing_error(&e)
+                                ),
+                                true,
+                                cx,
+                            );
                         });
                     }
                 }
@@ -593,7 +638,11 @@ impl Render for EditImagesModal {
 
 impl EditImagesModal {
     fn render_overview(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(sess) = self.app_state.read(cx).admin_session(self.origin.as_deref()) else {
+        let Some(sess) = self
+            .app_state
+            .read(cx)
+            .admin_session(self.origin.as_deref())
+        else {
             return div().into_any_element();
         };
         if self.loading_local && self.local_images.is_empty() {
@@ -682,7 +731,9 @@ impl EditImagesModal {
                                                     .flex_col()
                                                     .child(
                                                         div()
-                                                            .text_size(px(crate::ui::theme::ft(13.)))
+                                                            .text_size(px(crate::ui::theme::ft(
+                                                                13.,
+                                                            )))
                                                             .font_weight(gpui::FontWeight::BOLD)
                                                             .text_color(colors::text_primary())
                                                             .child(itype),
@@ -690,7 +741,9 @@ impl EditImagesModal {
                                                     .child(
                                                         div()
                                                             .font_family(theme::FONT_MONO)
-                                                            .text_size(px(crate::ui::theme::ft(10.)))
+                                                            .text_size(px(crate::ui::theme::ft(
+                                                                10.,
+                                                            )))
                                                             .text_color(colors::text_muted())
                                                             .child(dims),
                                                     ),
@@ -702,7 +755,10 @@ impl EditImagesModal {
                                                     .gap(px(6.))
                                                     .child(
                                                         div()
-                                                            .id(SharedString::from(format!("ei-src-{}", itype_s)))
+                                                            .id(SharedString::from(format!(
+                                                                "ei-src-{}",
+                                                                itype_s
+                                                            )))
                                                             .cursor(CursorStyle::PointingHand)
                                                             .size(px(30.))
                                                             .rounded(radii::pill())
@@ -710,14 +766,25 @@ impl EditImagesModal {
                                                             .flex()
                                                             .items_center()
                                                             .justify_center()
-                                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                                this.open_search_for(&itype_s, cx);
-                                                            }))
-                                                            .child(icon(IconName::Search, 13., colors::text_primary())),
+                                                            .on_click(cx.listener(
+                                                                move |this, _, _, cx| {
+                                                                    this.open_search_for(
+                                                                        &itype_s, cx,
+                                                                    );
+                                                                },
+                                                            ))
+                                                            .child(icon(
+                                                                IconName::Search,
+                                                                13.,
+                                                                colors::text_primary(),
+                                                            )),
                                                     )
                                                     .child(
                                                         div()
-                                                            .id(SharedString::from(format!("ei-del-{}", itype_d)))
+                                                            .id(SharedString::from(format!(
+                                                                "ei-del-{}",
+                                                                itype_d
+                                                            )))
                                                             .cursor(CursorStyle::PointingHand)
                                                             .size(px(30.))
                                                             .rounded(radii::pill())
@@ -725,10 +792,20 @@ impl EditImagesModal {
                                                             .flex()
                                                             .items_center()
                                                             .justify_center()
-                                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                                this.delete_local_image(itype_d.clone(), idx_d, cx);
-                                                            }))
-                                                            .child(icon(IconName::Trash2, 13., colors::red_light())),
+                                                            .on_click(cx.listener(
+                                                                move |this, _, _, cx| {
+                                                                    this.delete_local_image(
+                                                                        itype_d.clone(),
+                                                                        idx_d,
+                                                                        cx,
+                                                                    );
+                                                                },
+                                                            ))
+                                                            .child(icon(
+                                                                IconName::Trash2,
+                                                                13.,
+                                                                colors::red_light(),
+                                                            )),
                                                     ),
                                             ),
                                     )
@@ -773,74 +850,81 @@ impl EditImagesModal {
                                     .child("+ Add Backdrop"),
                             ),
                     )
-                    .child(
-                        div()
-                            .grid()
-                            .grid_cols(3)
-                            .gap(px(16.))
-                            .children(backdrops.into_iter().map(|bd| {
-                                let b_idx = bd.image_index.unwrap_or(0);
-                                let preview = format!(
-                                    "{}/Items/{}/Images/Backdrop/{}?quality=85&maxWidth=800&v={}",
-                                    clean, self.item_id, b_idx, self.cache_bust
-                                );
-                                div()
-                                    .p(px(10.))
-                                    .rounded(radii::control())
-                                    .bg(colors::modal_wizard())
-                                    .border_1()
-                                    .border_color(colors::border_subtle())
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(8.))
-                                    .child(
-                                        div()
-                                            .w_full()
-                                            .h(px(172.))
-                                            .rounded(px(8.))
-                                            .overflow_hidden()
-                                            .child(
-                                                img(SharedUri::from(preview))
-                                                    .size_full()
-                                                    .rounded(px(8.))
-                                                    .object_fit(ObjectFit::Cover),
-                                            ),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .justify_between()
-                                            .child(
-                                                div()
-                                                    .font_family(theme::FONT_MONO)
-                                                    .text_size(px(crate::ui::theme::ft(11.)))
-                                                    .text_color(colors::text_muted())
-                                                    .child(format!(
-                                                        "Backdrop #{} • {}×{}",
-                                                        b_idx,
-                                                        bd.width.unwrap_or(0),
-                                                        bd.height.unwrap_or(0)
-                                                    )),
-                                            )
-                                            .child(
-                                                div()
-                                                    .id(SharedString::from(format!("ei-del-bd-{}", b_idx)))
-                                                    .cursor(CursorStyle::PointingHand)
-                                                    .size(px(28.))
-                                                    .rounded(radii::pill())
-                                                    .bg(colors::red_tint())
-                                                    .flex()
-                                                    .items_center()
-                                                    .justify_center()
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        this.delete_local_image("Backdrop".into(), Some(b_idx), cx);
-                                                    }))
-                                                    .child(icon(IconName::Trash2, 12., colors::red_light())),
-                                            ),
-                                    )
-                            })),
-                    ),
+                    .child(div().grid().grid_cols(3).gap(px(16.)).children(
+                        backdrops.into_iter().map(|bd| {
+                            let b_idx = bd.image_index.unwrap_or(0);
+                            let preview = format!(
+                                "{}/Items/{}/Images/Backdrop/{}?quality=85&maxWidth=800&v={}",
+                                clean, self.item_id, b_idx, self.cache_bust
+                            );
+                            div()
+                                .p(px(10.))
+                                .rounded(radii::control())
+                                .bg(colors::modal_wizard())
+                                .border_1()
+                                .border_color(colors::border_subtle())
+                                .flex()
+                                .flex_col()
+                                .gap(px(8.))
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .h(px(172.))
+                                        .rounded(px(8.))
+                                        .overflow_hidden()
+                                        .child(
+                                            img(SharedUri::from(preview))
+                                                .size_full()
+                                                .rounded(px(8.))
+                                                .object_fit(ObjectFit::Cover),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .child(
+                                            div()
+                                                .font_family(theme::FONT_MONO)
+                                                .text_size(px(crate::ui::theme::ft(11.)))
+                                                .text_color(colors::text_muted())
+                                                .child(format!(
+                                                    "Backdrop #{} • {}×{}",
+                                                    b_idx,
+                                                    bd.width.unwrap_or(0),
+                                                    bd.height.unwrap_or(0)
+                                                )),
+                                        )
+                                        .child(
+                                            div()
+                                                .id(SharedString::from(format!(
+                                                    "ei-del-bd-{}",
+                                                    b_idx
+                                                )))
+                                                .cursor(CursorStyle::PointingHand)
+                                                .size(px(28.))
+                                                .rounded(radii::pill())
+                                                .bg(colors::red_tint())
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.delete_local_image(
+                                                        "Backdrop".into(),
+                                                        Some(b_idx),
+                                                        cx,
+                                                    );
+                                                }))
+                                                .child(icon(
+                                                    IconName::Trash2,
+                                                    12.,
+                                                    colors::red_light(),
+                                                )),
+                                        ),
+                                )
+                        }),
+                    )),
             )
             .into_any_element()
     }
@@ -1108,7 +1192,12 @@ impl EditImagesModal {
             })
     }
 
-    fn render_sort_bar(&self, total: usize, shown: usize, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_sort_bar(
+        &self,
+        total: usize,
+        shown: usize,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let count = if shown < total {
             format!("Showing {} of {} images", shown, total)
         } else if total == 1 {
@@ -1128,7 +1217,11 @@ impl EditImagesModal {
                 .when(!active, |s| s.hover(|h| h.bg(colors::pill_hover())))
                 .text_size(px(crate::ui::theme::ft(11.)))
                 .font_weight(gpui::FontWeight::BOLD)
-                .text_color(if active { colors::on_accent() } else { colors::text_secondary() })
+                .text_color(if active {
+                    colors::on_accent()
+                } else {
+                    colors::text_secondary()
+                })
                 .on_click(cx.listener(move |this, _, _, cx| this.set_remote_sort(sort, cx)))
                 .child(label)
         };
@@ -1168,7 +1261,11 @@ impl EditImagesModal {
                             .bg(colors::pill_surface())
                             .border_1()
                             .border_color(colors::border_subtle())
-                            .child(segment("ei-sort-res", "Resolution", RemoteImageSort::Resolution))
+                            .child(segment(
+                                "ei-sort-res",
+                                "Resolution",
+                                RemoteImageSort::Resolution,
+                            ))
                             .child(segment("ei-sort-votes", "Votes", RemoteImageSort::Votes)),
                     ),
             )

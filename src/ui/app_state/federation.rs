@@ -170,7 +170,12 @@ impl PoolView {
         series_id: &str,
     ) -> Vec<SeasonItem> {
         let mut seasons = jf
-            .fetch_typed_show_seasons(&session.server_url, &session.user_id, series_id, &session.token)
+            .fetch_typed_show_seasons(
+                &session.server_url,
+                &session.user_id,
+                series_id,
+                &session.token,
+            )
             .await
             .unwrap_or_default();
         for season in &mut seasons {
@@ -1250,7 +1255,11 @@ impl CrustyFinState {
     /// Saved servers or profiles changed. The library reloads, dropping tasks that may still hold
     /// old credentials, only when that can change what it shows: the Unified Library is in use,
     /// or `signed_in_server_changed`. Adding or removing an unused server leaves Home alone.
-    pub fn saved_accounts_changed(&mut self, signed_in_server_changed: bool, cx: &mut Context<Self>) {
+    pub fn saved_accounts_changed(
+        &mut self,
+        signed_in_server_changed: bool,
+        cx: &mut Context<Self>,
+    ) {
         let unified = self.federation_active();
         self.persist_from_cache();
         self.read_profile_links();
@@ -1630,12 +1639,18 @@ mod tests {
         let a = member("a", &server.url);
         let mut card = crate::backend::normalizer::normalize_jellyfin_item(&series, &server.url);
         federation::tag_item(&mut card, &a.0);
-        let pool = PoolView { members: vec![a], primary_offline: false };
+        let pool = PoolView {
+            members: vec![a],
+            primary_offline: false,
+        };
         let jf = JellyfinService::new();
         let (_, seasons, selected, _) = tokio::time::timeout(
             Duration::from_secs(5),
             pool.fetch_details_bundle(&jf, &card, None),
-        ).await.unwrap().unwrap();
+        )
+        .await
+        .unwrap()
+        .unwrap();
         assert_eq!(seasons.len(), 1);
         assert_eq!(seasons[0].series_id, "parallel-series");
         assert_eq!(seasons[0].origin_user_id.as_deref(), Some("u-a"));

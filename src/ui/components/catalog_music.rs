@@ -1,5 +1,5 @@
-use std::sync::Arc;
 use crate::ui::widgets::ellipsis_text::ellipsis;
+use std::sync::Arc;
 
 use gpui::{
     CursorStyle, Entity, Hsla, IntoElement, MouseButton, SharedString, div, linear_color_stop,
@@ -95,7 +95,14 @@ pub fn render_music_catalog(
                                 .items_center()
                                 .gap(px(8.))
                                 .child(icon(IconName::Search, 14., colors::text_muted()))
-                                .child(div().flex_1().h_full().flex().items_center().child(search_input.clone())),
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .h_full()
+                                        .flex()
+                                        .items_center()
+                                        .child(search_input.clone()),
+                                ),
                         )
                         .child({
                             let ref_t = transitions::is_hover_animated("music-refresh-btn");
@@ -124,14 +131,22 @@ pub fn render_music_catalog(
                                     1.5,
                                     radii::pill(),
                                     lerp_hsla(colors::surface(), colors::pill_hover(), ref_t),
-                                    lerp_hsla(colors::border_subtle(), colors::border_strong(), ref_t),
+                                    lerp_hsla(
+                                        colors::border_subtle(),
+                                        colors::border_strong(),
+                                        ref_t,
+                                    ),
                                     colors::hover_glow(),
                                     0.24,
                                 ))
                                 .child(icon(
                                     IconName::RefreshCw,
                                     14.,
-                                    lerp_hsla(colors::text_secondary(), colors::text_primary(), ref_t),
+                                    lerp_hsla(
+                                        colors::text_secondary(),
+                                        colors::text_primary(),
+                                        ref_t,
+                                    ),
                                 ))
                         }),
                 ),
@@ -213,15 +228,13 @@ pub fn render_music_catalog(
                         .flex()
                         .flex_col()
                         .gap(px(16.0 * metrics.scale))
-                        .child(
-                            div().flex().items_center().child(
-                                crate::ui::components::loading_skeleton::status_loading_pill(
-                                    "music-sync-pill",
-                                    "Loading Music Library...".to_string(),
-                                    metrics.scale,
-                                ),
+                        .child(div().flex().items_center().child(
+                            crate::ui::components::loading_skeleton::status_loading_pill(
+                                "music-sync-pill",
+                                "Loading Music Library...".to_string(),
+                                metrics.scale,
                             ),
-                        )
+                        ))
                         .child(
                             crate::ui::components::loading_skeleton::render_poster_grid_skeleton(
                                 "mus-skel", metrics, 2,
@@ -366,11 +379,7 @@ fn render_album_grid(
             let card_hover_t = transitions::is_hover_animated(&card_id_str);
             let play_hover_t = transitions::is_hover_animated(&play_key);
             let grow = 3.5 * card_hover_t;
-            let border_col = lerp_hsla(
-                colors::border_faint(),
-                colors::accent(),
-                card_hover_t,
-            );
+            let border_col = lerp_hsla(colors::border_faint(), colors::accent(), card_hover_t);
             let subtitle = item
                 .album_artist
                 .clone()
@@ -384,7 +393,11 @@ fn render_album_grid(
                 });
 
             div()
-                .id(SharedString::from(format!("mus-wrap-{}-{}", prefix, item.ui_key())))
+                .id(SharedString::from(format!(
+                    "mus-wrap-{}-{}",
+                    prefix,
+                    item.ui_key()
+                )))
                 .flex()
                 .flex_col()
                 .gap(px(10.))
@@ -438,7 +451,8 @@ fn render_album_grid(
                                             cover_img(
                                                 SharedString::from(format!(
                                                     "mus-img-{}-{}",
-                                                    prefix, item.ui_key()
+                                                    prefix,
+                                                    item.ui_key()
                                                 )),
                                                 item.poster_url.clone(),
                                             )
@@ -772,7 +786,7 @@ fn render_songs_table(
             let st_ctx = entity.clone();
             let queue_click = queue_arc.clone();
             let tr_ctx = track.clone();
-            let is_playing_row = active_track_id.is_some_and(|id|id==track.ui_key());
+            let is_playing_row = active_track_id.is_some_and(|id| id == track.ui_key());
             let artist_txt = track
                 .album_artist
                 .clone()
@@ -928,7 +942,11 @@ fn single_album_has_varied_artists(songs: &[MediaItem], expected_artist: Option<
         let track_artist = t
             .album_artist
             .as_deref()
-            .or_else(|| t.artists.as_ref().and_then(|a| a.first().map(String::as_str)))
+            .or_else(|| {
+                t.artists
+                    .as_ref()
+                    .and_then(|a| a.first().map(String::as_str))
+            })
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(|s| s.to_lowercase());
@@ -951,7 +969,9 @@ fn render_music_drilldown_view(
     entity: Entity<CrustyFinState>,
 ) -> impl IntoElement {
     let container = state.music_drill_item.as_ref();
-    let media_kind = container.and_then(|c| c.media_type.as_deref()).unwrap_or("");
+    let media_kind = container
+        .and_then(|c| c.media_type.as_deref())
+        .unwrap_or("");
     let kind_lc = media_kind.to_ascii_lowercase();
     let is_artist = kind_lc == "musicartist";
     let is_single_album = kind_lc == "musicalbum";
@@ -1086,16 +1106,11 @@ fn render_music_drilldown_view(
                 .flex_col()
                 .justify_end()
                 .when(ambient.is_tinted, |hero| {
-                    hero.child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .bg(linear_gradient(
-                                180.0,
-                                linear_color_stop(hero_top_wash, 0.0),
-                                linear_color_stop(ambient.page_deep, 1.0),
-                            )),
-                    )
+                    hero.child(div().absolute().inset_0().bg(linear_gradient(
+                        180.0,
+                        linear_color_stop(hero_top_wash, 0.0),
+                        linear_color_stop(ambient.page_deep, 1.0),
+                    )))
                     .child(
                         div()
                             .absolute()
@@ -1363,31 +1378,33 @@ fn render_music_drilldown_view(
                 .px(px(pad_x))
                 .pt(px(metrics.s(8.0)))
                 .pb(px(56.0))
-                .child(if state.music_loading && state.music_drill_items.is_empty() {
-                    div()
-                        .py(px(40.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(
-                            crate::ui::components::loading_skeleton::status_loading_pill(
-                                "music-tracks-sync",
-                                "Loading Tracks...".to_string(),
-                                metrics.scale,
-                            ),
+                .child(
+                    if state.music_loading && state.music_drill_items.is_empty() {
+                        div()
+                            .py(px(40.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                crate::ui::components::loading_skeleton::status_loading_pill(
+                                    "music-tracks-sync",
+                                    "Loading Tracks...".to_string(),
+                                    metrics.scale,
+                                ),
+                            )
+                            .into_any_element()
+                    } else {
+                        render_songs_table(
+                            &state.music_drill_items,
+                            show_album_col,
+                            show_artist_col,
+                            table_card_bg,
+                            active_track_id.as_deref(),
+                            entity,
                         )
                         .into_any_element()
-                } else {
-                    render_songs_table(
-                        &state.music_drill_items,
-                        show_album_col,
-                        show_artist_col,
-                        table_card_bg,
-                        active_track_id.as_deref(),
-                        entity,
-                    )
-                    .into_any_element()
-                }),
+                    },
+                ),
         )
 }
 
@@ -1454,11 +1471,12 @@ fn loaded_artist(state: &CrustyFinState, album: &MediaItem) -> Option<MusicArtis
         .iter()
         .chain(state.music_artists.iter())
         .filter(|a| {
-            a.origin_server_id == album.origin_server_id
-                && a.name.trim().eq_ignore_ascii_case(name)
+            a.origin_server_id == album.origin_server_id && a.name.trim().eq_ignore_ascii_case(name)
         });
     let artist = matches.next()?;
-    matches.all(|other| other.id == artist.id).then(|| artist.clone())
+    matches
+        .all(|other| other.id == artist.id)
+        .then(|| artist.clone())
 }
 
 fn drill_into_container(entity: Entity<CrustyFinState>, item: MediaItem, cx: &mut gpui::App) {
@@ -1741,6 +1759,9 @@ mod tests {
         assert!(!single_album_has_varied_artists(&uniform, Some("TOOL")));
 
         let mixed = vec![track("t1", "Artist A"), track("t2", "Artist B")];
-        assert!(single_album_has_varied_artists(&mixed, Some("Various Artists")));
+        assert!(single_album_has_varied_artists(
+            &mixed,
+            Some("Various Artists")
+        ));
     }
 }

@@ -1,6 +1,6 @@
-# CrustyFin — Native Jellyfin Desktop Player Specification & Design Guidelines
+# Jadua Media — Native Jellyfin Desktop Player Specification & Design Guidelines
 
-> **Client:** CrustyFin — High-Performance Native Jellyfin Desktop Client  
+> **Client:** Jadua Media — Native Jellyfin and Seerr Desktop Client
 > **Philosophy:** Blistering speed, keyboard/controller-first spatial navigation, zero-copy MPV playback engine, aggressive local caching, and playful neo-minimalist visual precision.  
 > **Aesthetic System:** Neo-Minimalist High-Contrast Dark Mode (`#0D0D0F` / `#17171A`) with Lime Chartreuse (`#A3E635`) and Tangerine Orange (`#F97316`) accents.
 
@@ -9,7 +9,7 @@
 ## 1. Visual Vibe & Aesthetic System
 
 ### 1.1 Atmosphere & Philosophy
-CrustyFin is built for dedicated media playback on desktop. It eliminates web-player lag and bloated Electron interfaces by combining:
+Jadua Media is built for dedicated media playback on desktop. It eliminates web-player lag and bloated Electron interfaces by combining:
 - A high-contrast near-black canvas (`#0D0D0F`).
 - Card surfaces with dark charcoal backgrounds (`#17171A`) and `24px` (`rounded-3xl`) corner radii.
 - Crisp `1px` translucent borders (`border border-white/10`).
@@ -60,7 +60,7 @@ CrustyFin is built for dedicated media playback on desktop. It eliminates web-pl
 ```
 
 ### 2.1 Leftmost Floating Dock / Icon Sidebar
-1. **Top Monogram:** High-contrast white rounded pill containing CrustyFin stylized mark.
+1. **Top Monogram:** High-contrast white rounded pill containing the Jadua Media mark.
 2. **Media Navigation Stack:**
    - **Home (⌂):** Combined library spotlight & in-progress shelf.
    - **Movies (🎬):** Dedicated movies library.

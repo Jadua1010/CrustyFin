@@ -23,7 +23,13 @@ pub enum WakeMode {
 }
 
 /// The wake mode for a player in the given state.
-pub fn wake_mode_for(file_loaded: bool, paused: bool, finished: bool, failed: bool, audio_only: bool) -> WakeMode {
+pub fn wake_mode_for(
+    file_loaded: bool,
+    paused: bool,
+    finished: bool,
+    failed: bool,
+    audio_only: bool,
+) -> WakeMode {
     if !file_loaded || paused || finished || failed {
         WakeMode::Off
     } else if audio_only {
@@ -58,7 +64,9 @@ fn registry() -> &'static Mutex<Registry> {
                 inhibitor.apply(WakeMode::Off);
             });
         if let Err(e) = &spawned {
-            log::warn!("Could not start the wake-lock thread; the screen may sleep during playback: {e}");
+            log::warn!(
+                "Could not start the wake-lock thread; the screen may sleep during playback: {e}"
+            );
         }
         Mutex::new(Registry {
             next_id: 1,
@@ -90,7 +98,10 @@ impl WakeLockGuard {
         let mut reg = registry().lock().unwrap_or_else(|e| e.into_inner());
         let id = reg.next_id;
         reg.next_id += 1;
-        Self { id, mode: WakeMode::Off }
+        Self {
+            id,
+            mode: WakeMode::Off,
+        }
     }
 
     /// Updates this player's request. Cheap to call on every loop iteration.
@@ -167,7 +178,11 @@ mod platform {
 
     #[link(name = "CoreFoundation", kind = "framework")]
     unsafe extern "C" {
-        fn CFStringCreateWithCString(alloc: *const c_void, c_str: *const c_char, encoding: u32) -> CFStringRef;
+        fn CFStringCreateWithCString(
+            alloc: *const c_void,
+            c_str: *const c_char,
+            encoding: u32,
+        ) -> CFStringRef;
         fn CFRelease(cf: *const c_void);
     }
 
@@ -184,7 +199,9 @@ mod platform {
 
     fn cf_string(text: &str) -> Option<CFStringRef> {
         let c = CString::new(text).ok()?;
-        let s = unsafe { CFStringCreateWithCString(std::ptr::null(), c.as_ptr(), K_CF_STRING_ENCODING_UTF8) };
+        let s = unsafe {
+            CFStringCreateWithCString(std::ptr::null(), c.as_ptr(), K_CF_STRING_ENCODING_UTF8)
+        };
         (!s.is_null()).then_some(s)
     }
 
@@ -212,7 +229,9 @@ mod platform {
                 return;
             };
             let mut id: u32 = 0;
-            let rc = unsafe { IOPMAssertionCreateWithName(kind_cf, K_IOPM_ASSERTION_LEVEL_ON, reason_cf, &mut id) };
+            let rc = unsafe {
+                IOPMAssertionCreateWithName(kind_cf, K_IOPM_ASSERTION_LEVEL_ON, reason_cf, &mut id)
+            };
             unsafe {
                 CFRelease(kind_cf);
                 CFRelease(reason_cf);
@@ -269,12 +288,16 @@ mod platform {
                 match Connection::session() {
                     Ok(c) => self.conn = Some(c),
                     Err(e) => {
-                        log::warn!("No D-Bus session bus, so the screen may sleep during playback: {e}");
+                        log::warn!(
+                            "No D-Bus session bus, so the screen may sleep during playback: {e}"
+                        );
                         return;
                     }
                 }
             }
-            let Some(conn) = self.conn.as_ref() else { return };
+            let Some(conn) = self.conn.as_ref() else {
+                return;
+            };
             let (flags, reason) = match mode {
                 WakeMode::System => (INHIBIT_SUSPEND, "Playing audio"),
                 _ => (INHIBIT_SUSPEND | INHIBIT_IDLE, "Playing video"),
@@ -285,7 +308,9 @@ mod platform {
                     self.current = mode;
                     return;
                 }
-                Err(e) => log::debug!("Portal inhibit failed, trying org.freedesktop.ScreenSaver: {e}"),
+                Err(e) => {
+                    log::debug!("Portal inhibit failed, trying org.freedesktop.ScreenSaver: {e}")
+                }
             }
             // The ScreenSaver service only covers screen blanking, so it is not used for audio.
             if mode == WakeMode::Display {
@@ -300,7 +325,9 @@ mod platform {
         }
 
         fn release(&mut self) {
-            let (Some(conn), Some(held)) = (self.conn.as_ref(), self.held.take()) else { return };
+            let (Some(conn), Some(held)) = (self.conn.as_ref(), self.held.take()) else {
+                return;
+            };
             let result = match &held {
                 Held::Portal(handle) => conn
                     .call_method(
@@ -329,7 +356,11 @@ mod platform {
         }
     }
 
-    fn portal_inhibit(conn: &Connection, flags: u32, reason: &str) -> zbus::Result<OwnedObjectPath> {
+    fn portal_inhibit(
+        conn: &Connection,
+        flags: u32,
+        reason: &str,
+    ) -> zbus::Result<OwnedObjectPath> {
         let mut options: HashMap<&str, Value<'_>> = HashMap::new();
         options.insert("reason", Value::from(reason));
         let reply = conn.call_method(
@@ -372,12 +403,30 @@ mod tests {
 
     #[test]
     fn only_unpaused_loaded_playback_keeps_things_awake() {
-        assert_eq!(wake_mode_for(true, false, false, false, false), WakeMode::Display);
-        assert_eq!(wake_mode_for(true, false, false, false, true), WakeMode::System);
-        assert_eq!(wake_mode_for(false, false, false, false, false), WakeMode::Off);
-        assert_eq!(wake_mode_for(true, true, false, false, false), WakeMode::Off);
-        assert_eq!(wake_mode_for(true, false, true, false, false), WakeMode::Off);
-        assert_eq!(wake_mode_for(true, false, false, true, false), WakeMode::Off);
+        assert_eq!(
+            wake_mode_for(true, false, false, false, false),
+            WakeMode::Display
+        );
+        assert_eq!(
+            wake_mode_for(true, false, false, false, true),
+            WakeMode::System
+        );
+        assert_eq!(
+            wake_mode_for(false, false, false, false, false),
+            WakeMode::Off
+        );
+        assert_eq!(
+            wake_mode_for(true, true, false, false, false),
+            WakeMode::Off
+        );
+        assert_eq!(
+            wake_mode_for(true, false, true, false, false),
+            WakeMode::Off
+        );
+        assert_eq!(
+            wake_mode_for(true, false, false, true, false),
+            WakeMode::Off
+        );
     }
 
     #[test]

@@ -95,42 +95,50 @@ pub fn render_context_menu(
     let panel_border = ambient
         .map(|a| a.popover_border())
         .unwrap_or_else(colors::border_medium);
-    let left = menu.position.x.min((vp.width - menu_w - px(12.)).max(px(12.)));
-    let top = menu.position.y.min((vp.height - menu_h - px(12.)).max(px(12.)));
+    let left = menu
+        .position
+        .x
+        .min((vp.width - menu_w - px(12.)).max(px(12.)));
+    let top = menu
+        .position
+        .y
+        .min((vp.height - menu_h - px(12.)).max(px(12.)));
     // The selected version's file (or the first version), on the server that holds it.
     let active_source_override = state
         .selected_media_for_details
         .as_ref()
         .filter(|d| d.same_card(&item))
         .and(state.selected_source.as_ref());
-    let stream_url = state.playback_target(&item, active_source_override).map(|(target, sess)| {
-        let is_audio = target
-            .media_type
-            .as_deref()
-            .map(|t| t.eq_ignore_ascii_case("Audio"))
-            .unwrap_or(false);
-        build_stream_url_with_options(
-            &sess.server_url,
-            &target.id,
-            active_source_override
-                .and_then(|sid| {
-                    target
-                        .media_sources
-                        .as_ref()?
-                        .iter()
-                        .find(|s| s.matches(sid))
-                        .map(|s| s.id.as_str())
-                })
-                .or_else(|| {
-                    target
-                        .media_sources
-                        .as_ref()
-                        .and_then(|s| s.first())
-                        .map(|s| s.id.as_str())
-                }),
-            is_audio,
-        )
-    });
+    let stream_url = state
+        .playback_target(&item, active_source_override)
+        .map(|(target, sess)| {
+            let is_audio = target
+                .media_type
+                .as_deref()
+                .map(|t| t.eq_ignore_ascii_case("Audio"))
+                .unwrap_or(false);
+            build_stream_url_with_options(
+                &sess.server_url,
+                &target.id,
+                active_source_override
+                    .and_then(|sid| {
+                        target
+                            .media_sources
+                            .as_ref()?
+                            .iter()
+                            .find(|s| s.matches(sid))
+                            .map(|s| s.id.as_str())
+                    })
+                    .or_else(|| {
+                        target
+                            .media_sources
+                            .as_ref()
+                            .and_then(|s| s.first())
+                            .map(|s| s.id.as_str())
+                    }),
+                is_audio,
+            )
+        });
 
     div()
         .id("ctx-menu-backdrop")
@@ -203,7 +211,14 @@ pub fn render_context_menu(
                             move |_, _, cx| {
                                 st.update(cx, |s, cx| {
                                     s.context_menu = None;
-                                    s.play_item(item_c.clone(), Some(sid.clone()), None, None, true, cx);
+                                    s.play_item(
+                                        item_c.clone(),
+                                        Some(sid.clone()),
+                                        None,
+                                        None,
+                                        true,
+                                        cx,
+                                    );
                                 });
                             },
                         )
@@ -267,60 +282,61 @@ pub fn render_context_menu(
                         },
                     ))
                 })
-                .when(show_admin, |col| col.child(ctx_row(
-                    "ctx-edit-images",
-                    IconName::Image,
-                    "Edit images",
-                    {
-                        let st = entity.clone();
-                        let item_id = admin_id.clone();
-                        let origin = admin_origin.clone();
-                        let item_name = item.title.clone();
-                        let item_type = item.media_type.clone();
-                        move |cx| {
-                            st.update(cx, |s, cx| {
-                                s.context_menu = None;
-                                s.active_modal = Some(ActiveModal::EditImages {
-                                    item_id: item_id.clone(),
-                                    item_name: item_name.clone(),
-                                    item_type: item_type.clone(),
-                                    origin: origin.clone(),
+                .when(show_admin, |col| {
+                    col.child(ctx_row(
+                        "ctx-edit-images",
+                        IconName::Image,
+                        "Edit images",
+                        {
+                            let st = entity.clone();
+                            let item_id = admin_id.clone();
+                            let origin = admin_origin.clone();
+                            let item_name = item.title.clone();
+                            let item_type = item.media_type.clone();
+                            move |cx| {
+                                st.update(cx, |s, cx| {
+                                    s.context_menu = None;
+                                    s.active_modal = Some(ActiveModal::EditImages {
+                                        item_id: item_id.clone(),
+                                        item_name: item_name.clone(),
+                                        item_type: item_type.clone(),
+                                        origin: origin.clone(),
+                                    });
+                                    cx.notify();
                                 });
-                                cx.notify();
-                            });
-                        }
-                    },
-                )))
-                .when(show_admin, |col| col.child(ctx_row(
-                    "ctx-edit-metadata",
-                    IconName::Edit3,
-                    "Edit metadata",
-                    {
-                        let st = entity.clone();
-                        let item_id = admin_id.clone();
-                        let origin = admin_origin.clone();
-                        let item_name = item.title.clone();
-                        let item_type = item.media_type.clone();
-                        move |cx| {
-                            st.update(cx, |s, cx| {
-                                s.context_menu = None;
-                                s.active_modal = Some(ActiveModal::EditMetadata {
-                                    item_id: item_id.clone(),
-                                    item_name: item_name.clone(),
-                                    item_type: item_type.clone(),
-                                    initial_identify: false,
-                                    origin: origin.clone(),
+                            }
+                        },
+                    ))
+                })
+                .when(show_admin, |col| {
+                    col.child(ctx_row(
+                        "ctx-edit-metadata",
+                        IconName::Edit3,
+                        "Edit metadata",
+                        {
+                            let st = entity.clone();
+                            let item_id = admin_id.clone();
+                            let origin = admin_origin.clone();
+                            let item_name = item.title.clone();
+                            let item_type = item.media_type.clone();
+                            move |cx| {
+                                st.update(cx, |s, cx| {
+                                    s.context_menu = None;
+                                    s.active_modal = Some(ActiveModal::EditMetadata {
+                                        item_id: item_id.clone(),
+                                        item_name: item_name.clone(),
+                                        item_type: item_type.clone(),
+                                        initial_identify: false,
+                                        origin: origin.clone(),
+                                    });
+                                    cx.notify();
                                 });
-                                cx.notify();
-                            });
-                        }
-                    },
-                )))
-                .when(show_admin, |col| col.child(ctx_row(
-                    "ctx-identify",
-                    IconName::Search,
-                    "Identify",
-                    {
+                            }
+                        },
+                    ))
+                })
+                .when(show_admin, |col| {
+                    col.child(ctx_row("ctx-identify", IconName::Search, "Identify", {
                         let st = entity.clone();
                         let item_id = admin_id.clone();
                         let origin = admin_origin.clone();
@@ -339,8 +355,8 @@ pub fn render_context_menu(
                                 cx.notify();
                             });
                         }
-                    },
-                )))
+                    }))
+                })
                 .when(show_media_info, |col| {
                     let st = entity.clone();
                     let item_id = admin_id.clone();
@@ -352,27 +368,30 @@ pub fn render_context_menu(
                         move |cx| {
                             st.update(cx, |s, cx| {
                                 s.context_menu = None;
-                                s.active_modal = Some(ActiveModal::MediaInfo(item_id.clone(), origin.clone()));
+                                s.active_modal =
+                                    Some(ActiveModal::MediaInfo(item_id.clone(), origin.clone()));
                                 cx.notify();
                             });
                         },
                     ))
                 })
-                .when(show_admin, |col| col.child(ctx_row(
-                    "ctx-refresh-meta",
-                    IconName::RefreshCw,
-                    "Refresh metadata",
-                    {
-                        let st = entity.clone();
-                        let item_c = item.clone();
-                        move |cx| {
-                            st.update(cx, |s, cx| {
-                                s.context_menu = None;
-                                s.refresh_metadata_for(item_c.clone(), cx);
-                            });
-                        }
-                    },
-                )))
+                .when(show_admin, |col| {
+                    col.child(ctx_row(
+                        "ctx-refresh-meta",
+                        IconName::RefreshCw,
+                        "Refresh metadata",
+                        {
+                            let st = entity.clone();
+                            let item_c = item.clone();
+                            move |cx| {
+                                st.update(cx, |s, cx| {
+                                    s.context_menu = None;
+                                    s.refresh_metadata_for(item_c.clone(), cx);
+                                });
+                            }
+                        },
+                    ))
+                })
                 .when(!hide_copy_url, |col| {
                     col.when(
                         can_open_series
@@ -382,30 +401,34 @@ pub fn render_context_menu(
                             || show_media_info,
                         |col| col.child(div().h(px(1.)).my(px(4.)).bg(colors::border_subtle())),
                     )
-                        .child(ctx_row(
-                            "ctx-copy-url",
-                            IconName::Copy,
-                            "Copy Stream URL",
-                            {
-                                let st = entity.clone();
-                                let url_opt = stream_url;
-                                move |cx| {
-                                    if let Some(u) = url_opt.clone() {
-                                        let safe = redact_url_token(&u);
-                                        cx.write_to_clipboard(ClipboardItem::new_string(safe));
-                                        st.update(cx, |s, cx| {
-                                            s.context_menu = None;
-                                            s.show_toast("Copied stream URL (token omitted) to clipboard", false, cx);
-                                        });
-                                    } else {
-                                        st.update(cx, |s, cx| {
-                                            s.context_menu = None;
-                                            s.show_toast("No active session for stream URL", true, cx);
-                                        });
-                                    }
+                    .child(ctx_row(
+                        "ctx-copy-url",
+                        IconName::Copy,
+                        "Copy Stream URL",
+                        {
+                            let st = entity.clone();
+                            let url_opt = stream_url;
+                            move |cx| {
+                                if let Some(u) = url_opt.clone() {
+                                    let safe = redact_url_token(&u);
+                                    cx.write_to_clipboard(ClipboardItem::new_string(safe));
+                                    st.update(cx, |s, cx| {
+                                        s.context_menu = None;
+                                        s.show_toast(
+                                            "Copied stream URL (token omitted) to clipboard",
+                                            false,
+                                            cx,
+                                        );
+                                    });
+                                } else {
+                                    st.update(cx, |s, cx| {
+                                        s.context_menu = None;
+                                        s.show_toast("No active session for stream URL", true, cx);
+                                    });
                                 }
-                            },
-                        ))
+                            }
+                        },
+                    ))
                 })
                 .with_animation(
                     "ctx-menu-fade",
@@ -472,7 +495,13 @@ fn ctx_row_inner(
         })
         .when(!disabled, |el| {
             el.on_hover(move |hovered, window, cx| {
-                transitions::set_target(&hover_key, if *hovered { 1.0 } else { 0.0 }, 160, window, cx);
+                transitions::set_target(
+                    &hover_key,
+                    if *hovered { 1.0 } else { 0.0 },
+                    160,
+                    window,
+                    cx,
+                );
             })
             .on_click(move |ev, win, cx| on_click(ev, win, cx))
         })
@@ -480,11 +509,7 @@ fn ctx_row_inner(
             row_t,
             1.0,
             px(8.),
-            lerp_hsla(
-                gpui::rgba(0x00000000).into(),
-                colors::pill_hover(),
-                row_t,
-            ),
+            lerp_hsla(gpui::rgba(0x00000000).into(), colors::pill_hover(), row_t),
             lerp_hsla(
                 gpui::rgba(0x00000000).into(),
                 colors::border_subtle(),
@@ -502,7 +527,13 @@ fn ctx_row_inner(
                 lerp_hsla(colors::text_muted(), colors::text_primary(), row_t)
             },
         ))
-        .child(div().flex_1().min_w_0().truncate().child(crate::ui::widgets::ellipsis_text::ellipsis(label)))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .child(crate::ui::widgets::ellipsis_text::ellipsis(label)),
+        )
 }
 
 pub fn render_text_input_context_menu(

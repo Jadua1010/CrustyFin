@@ -127,11 +127,8 @@ type FnMpvWakeup = unsafe extern "C" fn(*mut MpvHandle);
 type FnMpvRequestLogMessages = unsafe extern "C" fn(*mut MpvHandle, *const c_char) -> c_int;
 
 type MpvRenderUpdateFn = Option<unsafe extern "C" fn(*mut c_void)>;
-type FnMpvRenderContextCreate = unsafe extern "C" fn(
-    *mut *mut MpvRenderContext,
-    *mut MpvHandle,
-    *mut MpvRenderParam,
-) -> c_int;
+type FnMpvRenderContextCreate =
+    unsafe extern "C" fn(*mut *mut MpvRenderContext, *mut MpvHandle, *mut MpvRenderParam) -> c_int;
 type FnMpvRenderContextSetUpdateCallback =
     unsafe extern "C" fn(*mut MpvRenderContext, MpvRenderUpdateFn, *mut c_void);
 type FnMpvRenderContextUpdate = unsafe extern "C" fn(*mut MpvRenderContext) -> u64;
@@ -258,10 +255,7 @@ impl LibMpvApi {
                 observe_property: sym!(b"mpv_observe_property\0", FnMpvObserveProperty),
                 wait_event: sym!(b"mpv_wait_event\0", FnMpvWaitEvent),
                 wakeup: sym!(b"mpv_wakeup\0", FnMpvWakeup),
-                request_log_messages: sym!(
-                    b"mpv_request_log_messages\0",
-                    FnMpvRequestLogMessages
-                ),
+                request_log_messages: sym!(b"mpv_request_log_messages\0", FnMpvRequestLogMessages),
                 render_context_create: sym!(
                     b"mpv_render_context_create\0",
                     FnMpvRenderContextCreate
@@ -555,7 +549,10 @@ pub struct FrameSignal {
 
 impl FrameSignal {
     fn new() -> Self {
-        Self { seq: AtomicU64::new(0), waker: Mutex::new(None) }
+        Self {
+            seq: AtomicU64::new(0),
+            waker: Mutex::new(None),
+        }
     }
 
     fn publish(&self) {
@@ -640,7 +637,9 @@ const SW_RENDER_MAX: (u32, u32) = (1920, 1080);
 pub fn clamp_render_dimensions(raw_w: u32, raw_h: u32, max: (u32, u32)) -> (u32, u32) {
     let w = raw_w.max(320);
     let h = raw_h.max(180);
-    let scale = (max.0 as f64 / w as f64).min(max.1 as f64 / h as f64).min(1.0);
+    let scale = (max.0 as f64 / w as f64)
+        .min(max.1 as f64 / h as f64)
+        .min(1.0);
     let scaled_w = ((w as f64 * scale).round() as u32).max(320);
     let scaled_h = ((h as f64 * scale).round() as u32).max(180);
     // Keep even dimensions without rounding width to 16px so exact viewport aspect ratio is preserved.
@@ -664,7 +663,8 @@ impl InbuiltMpvPlayer {
     ) -> Result<Self> {
         let url = url::Url::parse(&req.stream_url).ok();
         if req.stream_url.contains('\0')
-            || !url.is_some_and(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some())
+            || !url
+                .is_some_and(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some())
         {
             bail!("Refusing invalid playback stream URL");
         }
@@ -723,8 +723,18 @@ impl InbuiltMpvPlayer {
                         return Ok(());
                     }
                     run_mpv_session(
-                        req, api, snap_t.clone(), frame_t, seq_t, tw_t, th_t, st_t,
-                        stop_t.clone(), sig_t, cell_t, cmd_rx,
+                        req,
+                        api,
+                        snap_t.clone(),
+                        frame_t,
+                        seq_t,
+                        tw_t,
+                        th_t,
+                        st_t,
+                        stop_t.clone(),
+                        sig_t,
+                        cell_t,
+                        cmd_rx,
                     )
                 });
                 if let Err(err) = result {
@@ -754,7 +764,9 @@ impl InbuiltMpvPlayer {
 
     pub fn client_api_version_str(&self) -> String {
         let guard = self.mpv_cell.0.lock().unwrap_or_else(|e| e.into_inner());
-        let Some((_, api)) = guard.as_ref() else { return "unavailable".into() };
+        let Some((_, api)) = guard.as_ref() else {
+            return "unavailable".into();
+        };
         let v = unsafe { (api.client_api_version)() };
         format!("{}.{}", v >> 16, v & 0xffff)
     }
@@ -794,37 +806,41 @@ impl InbuiltMpvPlayer {
     }
 
     pub fn snapshot(&self) -> PlayerSnapshot {
-        self.snapshot.lock().map(|g| g.clone()).unwrap_or(PlayerSnapshot {
-            item_id: String::new(),
-            title: String::new(),
-            paused: false,
-            buffering: false,
-            position_secs: 0.0,
-            duration_secs: 0.0,
-            cache_duration_secs: 0.0,
-            cache_end_secs: 0.0,
-            volume: 100.0,
-            muted: false,
-            speed: 1.0,
-            aid: "auto".into(),
-            sid: "no".into(),
-            sub_visible: true,
-            tracks: Vec::new(),
-            stats: PlayerStreamStats::default(),
-            file_loaded: false,
-            eof_reached: false,
-            error: None,
-            video_aspect: None,
-            video_rotate: 0,
-        })
+        self.snapshot
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or(PlayerSnapshot {
+                item_id: String::new(),
+                title: String::new(),
+                paused: false,
+                buffering: false,
+                position_secs: 0.0,
+                duration_secs: 0.0,
+                cache_duration_secs: 0.0,
+                cache_end_secs: 0.0,
+                volume: 100.0,
+                muted: false,
+                speed: 1.0,
+                aid: "auto".into(),
+                sid: "no".into(),
+                sub_visible: true,
+                tracks: Vec::new(),
+                stats: PlayerStreamStats::default(),
+                file_loaded: false,
+                eof_reached: false,
+                error: None,
+                video_aspect: None,
+                video_rotate: 0,
+            })
     }
 
     fn send_cmd(&self, cmd: PlayerCmd) {
         let _ = self.cmd_tx.send(cmd);
         if let Ok(guard) = self.mpv_cell.0.lock()
-            && let Some((handle, api)) = guard.as_ref() {
-                unsafe { (api.wakeup)(handle.0) };
-            }
+            && let Some((handle, api)) = guard.as_ref()
+        {
+            unsafe { (api.wakeup)(handle.0) };
+        }
     }
 
     pub fn toggle_pause(&self) {
@@ -902,17 +918,38 @@ impl InbuiltMpvPlayer {
     /// Raises subtitles: mpv's `sub-pos`, where 100 is the normal spot at the bottom and lower
     /// values lift them by that share of the screen height.
     pub fn set_subtitle_position(&self, sub_pos: i64) {
-        self.send_cmd(PlayerCmd::SetPropertyDouble("sub-pos", sub_pos.clamp(0, 100) as f64));
+        self.send_cmd(PlayerCmd::SetPropertyDouble(
+            "sub-pos",
+            sub_pos.clamp(0, 100) as f64,
+        ));
     }
 
     pub fn apply_subtitle_style(&self, style: SubtitleStyleSettings) {
         let (border_style, back_color, border_size, shadow_off) = style.background.mpv_params();
-        self.send_cmd(PlayerCmd::SetPropertyDouble("sub-scale", style.size.scale()));
-        self.send_cmd(PlayerCmd::SetPropertyStr("sub-color", style.color.mpv_hex().to_string()));
-        self.send_cmd(PlayerCmd::SetPropertyStr("sub-border-style", border_style.to_string()));
-        self.send_cmd(PlayerCmd::SetPropertyStr("sub-back-color", back_color.to_string()));
-        self.send_cmd(PlayerCmd::SetPropertyStr("sub-border-size", border_size.to_string()));
-        self.send_cmd(PlayerCmd::SetPropertyStr("sub-shadow-offset", shadow_off.to_string()));
+        self.send_cmd(PlayerCmd::SetPropertyDouble(
+            "sub-scale",
+            style.size.scale(),
+        ));
+        self.send_cmd(PlayerCmd::SetPropertyStr(
+            "sub-color",
+            style.color.mpv_hex().to_string(),
+        ));
+        self.send_cmd(PlayerCmd::SetPropertyStr(
+            "sub-border-style",
+            border_style.to_string(),
+        ));
+        self.send_cmd(PlayerCmd::SetPropertyStr(
+            "sub-back-color",
+            back_color.to_string(),
+        ));
+        self.send_cmd(PlayerCmd::SetPropertyStr(
+            "sub-border-size",
+            border_size.to_string(),
+        ));
+        self.send_cmd(PlayerCmd::SetPropertyStr(
+            "sub-shadow-offset",
+            shadow_off.to_string(),
+        ));
     }
 
     pub fn is_stopped(&self) -> bool {
@@ -920,11 +957,7 @@ impl InbuiltMpvPlayer {
     }
 
     pub fn shutdown(&self) {
-        let handle = self
-            .ctrl_thread
-            .lock()
-            .ok()
-            .and_then(|mut g| g.take());
+        let handle = self.ctrl_thread.lock().ok().and_then(|mut g| g.take());
         if let Some(handle) = handle {
             self.stop_flag.store(true, Ordering::SeqCst);
             self.send_cmd(PlayerCmd::Stop);
@@ -952,9 +985,9 @@ mod d3d11_backend {
             },
             Direct3D11::{
                 D3D11_BIND_RENDER_TARGET, D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE, D3D11_SDK_VERSION,
-                D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_USAGE_STAGING, D3D11CreateDevice,
-                ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
+                D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC,
+                D3D11_USAGE_DEFAULT, D3D11_USAGE_STAGING, D3D11CreateDevice, ID3D11Device,
+                ID3D11DeviceContext, ID3D11Texture2D,
             },
             Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC},
         },
@@ -1015,8 +1048,7 @@ mod d3d11_backend {
             }
             Ok(Self {
                 device: device.context("D3D11CreateDevice did not return ID3D11Device")?,
-                context: context
-                    .context("D3D11CreateDevice did not return ID3D11DeviceContext")?,
+                context: context.context("D3D11CreateDevice did not return ID3D11DeviceContext")?,
                 rt_tex: None,
                 staging_tex: None,
                 tex_w: 0,
@@ -1029,7 +1061,10 @@ mod d3d11_backend {
         }
 
         fn ensure_textures(&mut self, w: u32, h: u32) -> Result<()> {
-            if self.tex_w == w && self.tex_h == h && self.rt_tex.is_some() && self.staging_tex.is_some()
+            if self.tex_w == w
+                && self.tex_h == h
+                && self.rt_tex.is_some()
+                && self.staging_tex.is_some()
             {
                 return Ok(());
             }
@@ -1068,8 +1103,11 @@ mod d3d11_backend {
                 MiscFlags: 0,
             };
             let mut staging = None;
-            unsafe { self.device.CreateTexture2D(&st_desc, None, Some(&mut staging)) }
-                .context("Failed creating D3D11 staging readback texture")?;
+            unsafe {
+                self.device
+                    .CreateTexture2D(&st_desc, None, Some(&mut staging))
+            }
+            .context("Failed creating D3D11 staging readback texture")?;
 
             self.rt_tex = rt;
             self.staging_tex = staging;
@@ -1208,7 +1246,11 @@ fn run_mpv_session(
                 api.set_opt(mpv, "vo", "libmpv")?;
                 if d3d11_dev.is_some() {
                     #[cfg(target_os = "windows")]
-                    api.set_opt(mpv, "hwdec", &inbuilt_hwdec_option_for_d3d11(resolved_hwdec))?;
+                    api.set_opt(
+                        mpv,
+                        "hwdec",
+                        &inbuilt_hwdec_option_for_d3d11(resolved_hwdec),
+                    )?;
                     let _ = api.set_opt(mpv, "fbo-format", "rgba16f");
                 } else {
                     api.set_opt(mpv, "hwdec", &inbuilt_hwdec_option(resolved_hwdec))?;
@@ -1269,48 +1311,60 @@ fn run_mpv_session(
                 let _ = api.set_opt(mpv, "audio-spdif", "ac3,dts,eac3,truehd,dtshd");
             }
             if let Some(sec) = req.start_seconds
-                && sec > 0 {
-                    let _ = api.set_opt(mpv, "start", &sec.to_string());
-                }
+                && sec > 0
+            {
+                let _ = api.set_opt(mpv, "start", &sec.to_string());
+            }
             if let Some(aid) = req.audio_id.as_deref()
-                && !aid.trim().is_empty() {
-                    let _ = api.set_opt(mpv, "aid", aid.trim());
-                }
+                && !aid.trim().is_empty()
+            {
+                let _ = api.set_opt(mpv, "aid", aid.trim());
+            }
             if let Some(sid) = req.subtitle_id.as_deref()
-                && !sid.trim().is_empty() {
-                    let _ = api.set_opt(mpv, "sid", sid.trim());
-                }
+                && !sid.trim().is_empty()
+            {
+                let _ = api.set_opt(mpv, "sid", sid.trim());
+            }
             if req.subtitle_hidden {
                 let _ = api.set_opt(mpv, "sub-visibility", "no");
             }
             if let Some(alang) = req.audio_lang.as_deref()
-                && !alang.trim().is_empty() {
-                    let _ = api.set_opt(mpv, "alang", alang.trim());
-                }
+                && !alang.trim().is_empty()
+            {
+                let _ = api.set_opt(mpv, "alang", alang.trim());
+            }
             if let Some(slang) = req.subtitle_lang.as_deref()
-                && !slang.trim().is_empty() {
-                    let _ = api.set_opt(mpv, "slang", slang.trim());
-                }
-            let (sub_bstyle, sub_back, sub_bsize, sub_shadow) = req.subtitle_style.background.mpv_params();
-            let _ = api.set_opt(mpv, "sub-scale", &format!("{:.2}", req.subtitle_style.size.scale()));
+                && !slang.trim().is_empty()
+            {
+                let _ = api.set_opt(mpv, "slang", slang.trim());
+            }
+            let (sub_bstyle, sub_back, sub_bsize, sub_shadow) =
+                req.subtitle_style.background.mpv_params();
+            let _ = api.set_opt(
+                mpv,
+                "sub-scale",
+                &format!("{:.2}", req.subtitle_style.size.scale()),
+            );
             let _ = api.set_opt(mpv, "sub-color", req.subtitle_style.color.mpv_hex());
             let _ = api.set_opt(mpv, "sub-border-style", sub_bstyle);
             let _ = api.set_opt(mpv, "sub-back-color", sub_back);
             let _ = api.set_opt(mpv, "sub-border-size", sub_bsize);
             let _ = api.set_opt(mpv, "sub-shadow-offset", sub_shadow);
             if let Some(tok) = req.token.as_deref()
-                && let Some(headers) = build_mpv_http_header_fields(tok) {
-                    let _ = api.set_opt(mpv, "http-header-fields", &headers);
-                }
+                && let Some(headers) = build_mpv_http_header_fields(tok)
+            {
+                let _ = api.set_opt(mpv, "http-header-fields", &headers);
+            }
 
             let rc = (api.initialize)(mpv);
             if rc < 0 {
                 bail!("mpv_initialize failed: {}", api.err_msg(rc));
             }
             if req.audio_passthrough
-                && let Ok(lvl) = CString::new("v") {
-                    (api.request_log_messages)(mpv, lvl.as_ptr());
-                }
+                && let Ok(lvl) = CString::new("v")
+            {
+                (api.request_log_messages)(mpv, lvl.as_ptr());
+            }
 
             api.observe(mpv, 1, "time-pos", MPV_FORMAT_DOUBLE);
             api.observe(mpv, 2, "duration", MPV_FORMAT_DOUBLE);
@@ -1354,11 +1408,7 @@ fn run_mpv_session(
                     },
                 ];
                 let mut render_ctx: *mut MpvRenderContext = ptr::null_mut();
-                let rc_r = (api.render_context_create)(
-                    &mut render_ctx,
-                    mpv,
-                    params.as_mut_ptr(),
-                );
+                let rc_r = (api.render_context_create)(&mut render_ctx, mpv, params.as_mut_ptr());
                 if rc_r >= 0 && !render_ctx.is_null() {
                     return Ok((render_ctx, RenderBackend::D3d11(d3d11)));
                 }
@@ -1376,11 +1426,7 @@ fn run_mpv_session(
                 },
             ];
             let mut render_ctx: *mut MpvRenderContext = ptr::null_mut();
-            let rc_r = (api.render_context_create)(
-                &mut render_ctx,
-                mpv,
-                params.as_mut_ptr(),
-            );
+            let rc_r = (api.render_context_create)(&mut render_ctx, mpv, params.as_mut_ptr());
             if rc_r < 0 || render_ctx.is_null() {
                 bail!("mpv_render_context_create failed: {}", api.err_msg(rc_r));
             }
@@ -1432,7 +1478,10 @@ fn run_mpv_session(
     }
 
     // Load media URL
-    match (CString::new("loadfile"), CString::new(req.stream_url.as_str())) {
+    match (
+        CString::new("loadfile"),
+        CString::new(req.stream_url.as_str()),
+    ) {
         (Ok(cmd), Ok(url)) => {
             let args = [cmd.as_ptr(), url.as_ptr(), ptr::null()];
             let rc = unsafe { (api.command)(mpv, args.as_ptr()) };
@@ -1462,119 +1511,124 @@ fn run_mpv_session(
             thread::Builder::new()
                 .name("crustyfin-inbuilt-mpv-render".into())
                 .spawn(move || {
-            let ctx = send_ctx;
-            let ctx = ctx.0;
-            let fmt_c = CString::new("bgra").unwrap();
-            let mut last_rendered_size: (u32, u32) = (0, 0);
-            let mut has_rendered_any_frame = false;
-            let mut sw_scratch: Vec<u8> = Vec::new();
-            loop {
-                {
-                    let Ok(mut dirty) = sig_r.lock.lock() else {
-                        break;
-                    };
-                    while !*dirty && !stop_r.load(Ordering::Acquire) {
-                        match sig_r.cv.wait_timeout(dirty, Duration::from_millis(80)) {
-                            Ok((g, _)) => dirty = g,
-                            Err(_) => return,
-                        }
-                    }
-                    *dirty = false;
-                }
-                if stop_r.load(Ordering::Acquire) {
-                    break;
-                }
-
-                let flags = unsafe { (api_r.render_context_update)(ctx) };
-                let needs_frame = (flags & MPV_RENDER_UPDATE_FRAME) != 0;
-                let w = tw_r.load(Ordering::Acquire).max(320);
-                let h = th_r.load(Ordering::Acquire).max(180);
-                let (w, h) = if matches!(backend, RenderBackend::Sw) {
-                    clamp_render_dimensions(w, h, SW_RENDER_MAX)
-                } else {
-                    (w, h)
-                };
-                let size_changed = has_rendered_any_frame && (w, h) != last_rendered_size;
-                if !needs_frame && !size_changed {
-                    continue;
-                }
-
-                let rendered = match &mut backend {
-                    #[cfg(target_os = "windows")]
-                    RenderBackend::D3d11(d3d11) => d3d11.render_frame(&api_r, ctx, w, h),
-                    RenderBackend::Sw => {
-                        let row_bytes = (w as usize) * 4;
-                        let stride = sw_stride_for_width(w);
-                        let needed = stride * (h as usize);
-                        if sw_scratch.len() != needed {
-                            // `vec!` of zeros allocates already-zeroed pages, so this is cheap.
-                            sw_scratch = vec![0u8; needed];
-                        }
-                        let mut size = [w as c_int, h as c_int];
-                        let mut stride_c = stride;
-                        let mut block_flag: c_int = 0;
-                        let mut params = [
-                            MpvRenderParam {
-                                param_type: MPV_RENDER_PARAM_SW_SIZE,
-                                data: size.as_mut_ptr() as *mut c_void,
-                            },
-                            MpvRenderParam {
-                                param_type: MPV_RENDER_PARAM_SW_FORMAT,
-                                data: fmt_c.as_ptr() as *mut c_void,
-                            },
-                            MpvRenderParam {
-                                param_type: MPV_RENDER_PARAM_SW_STRIDE,
-                                data: (&mut stride_c as *mut usize) as *mut c_void,
-                            },
-                            MpvRenderParam {
-                                param_type: MPV_RENDER_PARAM_SW_POINTER,
-                                data: sw_scratch.as_mut_ptr() as *mut c_void,
-                            },
-                            MpvRenderParam {
-                                param_type: MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME,
-                                data: (&mut block_flag as *mut c_int) as *mut c_void,
-                            },
-                            MpvRenderParam {
-                                param_type: MPV_RENDER_PARAM_INVALID,
-                                data: ptr::null_mut(),
-                            },
-                        ];
-
-                        let rc = unsafe { (api_r.render_context_render)(ctx, params.as_mut_ptr()) };
-                        if rc >= 0 {
-                            let bgra = if stride == row_bytes {
-                                // Hand the buffer over instead of copying it; the next frame
-                                // allocates a fresh one.
-                                std::mem::take(&mut sw_scratch)
-                            } else {
-                                let mut packed = Vec::with_capacity(row_bytes * (h as usize));
-                                for y in 0..(h as usize) {
-                                    let src_off = y * stride;
-                                    packed.extend_from_slice(&sw_scratch[src_off..src_off + row_bytes]);
-                                }
-                                packed
+                    let ctx = send_ctx;
+                    let ctx = ctx.0;
+                    let fmt_c = CString::new("bgra").unwrap();
+                    let mut last_rendered_size: (u32, u32) = (0, 0);
+                    let mut has_rendered_any_frame = false;
+                    let mut sw_scratch: Vec<u8> = Vec::new();
+                    loop {
+                        {
+                            let Ok(mut dirty) = sig_r.lock.lock() else {
+                                break;
                             };
-                            Some(RawVideoFrame {
-                                width: w,
-                                height: h,
-                                bgra,
-                            })
+                            while !*dirty && !stop_r.load(Ordering::Acquire) {
+                                match sig_r.cv.wait_timeout(dirty, Duration::from_millis(80)) {
+                                    Ok((g, _)) => dirty = g,
+                                    Err(_) => return,
+                                }
+                            }
+                            *dirty = false;
+                        }
+                        if stop_r.load(Ordering::Acquire) {
+                            break;
+                        }
+
+                        let flags = unsafe { (api_r.render_context_update)(ctx) };
+                        let needs_frame = (flags & MPV_RENDER_UPDATE_FRAME) != 0;
+                        let w = tw_r.load(Ordering::Acquire).max(320);
+                        let h = th_r.load(Ordering::Acquire).max(180);
+                        let (w, h) = if matches!(backend, RenderBackend::Sw) {
+                            clamp_render_dimensions(w, h, SW_RENDER_MAX)
                         } else {
-                            None
+                            (w, h)
+                        };
+                        let size_changed = has_rendered_any_frame && (w, h) != last_rendered_size;
+                        if !needs_frame && !size_changed {
+                            continue;
+                        }
+
+                        let rendered = match &mut backend {
+                            #[cfg(target_os = "windows")]
+                            RenderBackend::D3d11(d3d11) => d3d11.render_frame(&api_r, ctx, w, h),
+                            RenderBackend::Sw => {
+                                let row_bytes = (w as usize) * 4;
+                                let stride = sw_stride_for_width(w);
+                                let needed = stride * (h as usize);
+                                if sw_scratch.len() != needed {
+                                    // `vec!` of zeros allocates already-zeroed pages, so this is cheap.
+                                    sw_scratch = vec![0u8; needed];
+                                }
+                                let mut size = [w as c_int, h as c_int];
+                                let mut stride_c = stride;
+                                let mut block_flag: c_int = 0;
+                                let mut params = [
+                                    MpvRenderParam {
+                                        param_type: MPV_RENDER_PARAM_SW_SIZE,
+                                        data: size.as_mut_ptr() as *mut c_void,
+                                    },
+                                    MpvRenderParam {
+                                        param_type: MPV_RENDER_PARAM_SW_FORMAT,
+                                        data: fmt_c.as_ptr() as *mut c_void,
+                                    },
+                                    MpvRenderParam {
+                                        param_type: MPV_RENDER_PARAM_SW_STRIDE,
+                                        data: (&mut stride_c as *mut usize) as *mut c_void,
+                                    },
+                                    MpvRenderParam {
+                                        param_type: MPV_RENDER_PARAM_SW_POINTER,
+                                        data: sw_scratch.as_mut_ptr() as *mut c_void,
+                                    },
+                                    MpvRenderParam {
+                                        param_type: MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME,
+                                        data: (&mut block_flag as *mut c_int) as *mut c_void,
+                                    },
+                                    MpvRenderParam {
+                                        param_type: MPV_RENDER_PARAM_INVALID,
+                                        data: ptr::null_mut(),
+                                    },
+                                ];
+
+                                let rc = unsafe {
+                                    (api_r.render_context_render)(ctx, params.as_mut_ptr())
+                                };
+                                if rc >= 0 {
+                                    let bgra = if stride == row_bytes {
+                                        // Hand the buffer over instead of copying it; the next frame
+                                        // allocates a fresh one.
+                                        std::mem::take(&mut sw_scratch)
+                                    } else {
+                                        let mut packed =
+                                            Vec::with_capacity(row_bytes * (h as usize));
+                                        for y in 0..(h as usize) {
+                                            let src_off = y * stride;
+                                            packed.extend_from_slice(
+                                                &sw_scratch[src_off..src_off + row_bytes],
+                                            );
+                                        }
+                                        packed
+                                    };
+                                    Some(RawVideoFrame {
+                                        width: w,
+                                        height: h,
+                                        bgra,
+                                    })
+                                } else {
+                                    None
+                                }
+                            }
+                        };
+
+                        if let Some(frame) = rendered {
+                            last_rendered_size = (w, h);
+                            has_rendered_any_frame = true;
+                            if let Ok(mut slot) = frame_r.lock() {
+                                *slot = Some(frame);
+                            }
+                            seq_r.publish();
                         }
                     }
-                };
-
-                if let Some(frame) = rendered {
-                    last_rendered_size = (w, h);
-                    has_rendered_any_frame = true;
-                    if let Ok(mut slot) = frame_r.lock() {
-                        *slot = Some(frame);
-                    }
-                    seq_r.publish();
-                }
-            }
-        }),
+                }),
         )
     } else {
         None
@@ -1639,7 +1693,11 @@ fn run_mpv_session(
                     }
                 }
                 PlayerCmd::FrameStep(forward) => {
-                    let name = if forward { "frame-step" } else { "frame-back-step" };
+                    let name = if forward {
+                        "frame-step"
+                    } else {
+                        "frame-back-step"
+                    };
                     if let Ok(c) = CString::new(name) {
                         let args = [c.as_ptr(), ptr::null()];
                         unsafe { (api.command)(mpv, args.as_ptr()) };
@@ -1793,10 +1851,7 @@ fn run_mpv_session(
                         if end.reason == MPV_END_FILE_REASON_EOF {
                             s.eof_reached = true;
                         } else if end.reason == MPV_END_FILE_REASON_ERROR {
-                            s.error = Some(format!(
-                                "Playback error: {}",
-                                api.err_msg(end.error)
-                            ));
+                            s.error = Some(format!("Playback error: {}", api.err_msg(end.error)));
                         }
                     }
                 }
@@ -1813,16 +1868,18 @@ fn run_mpv_session(
                     1 if prop.format == MPV_FORMAT_DOUBLE => {
                         let val = unsafe { *(prop.data as *const c_double) };
                         if val.is_finite()
-                            && let Ok(mut s) = snapshot.lock() {
-                                s.position_secs = val.max(0.0);
-                            }
+                            && let Ok(mut s) = snapshot.lock()
+                        {
+                            s.position_secs = val.max(0.0);
+                        }
                     }
                     2 if prop.format == MPV_FORMAT_DOUBLE => {
                         let val = unsafe { *(prop.data as *const c_double) };
                         if val.is_finite()
-                            && let Ok(mut s) = snapshot.lock() {
-                                s.duration_secs = val.max(0.0);
-                            }
+                            && let Ok(mut s) = snapshot.lock()
+                        {
+                            s.duration_secs = val.max(0.0);
+                        }
                     }
                     3 if prop.format == MPV_FORMAT_FLAG => {
                         let val = unsafe { *(prop.data as *const c_int) } != 0;
@@ -1833,9 +1890,10 @@ fn run_mpv_session(
                     4 if prop.format == MPV_FORMAT_DOUBLE => {
                         let val = unsafe { *(prop.data as *const c_double) };
                         if val.is_finite()
-                            && let Ok(mut s) = snapshot.lock() {
-                                s.volume = val;
-                            }
+                            && let Ok(mut s) = snapshot.lock()
+                        {
+                            s.volume = val;
+                        }
                     }
                     5 if prop.format == MPV_FORMAT_FLAG => {
                         let val = unsafe { *(prop.data as *const c_int) } != 0;
@@ -1852,9 +1910,10 @@ fn run_mpv_session(
                     7 if prop.format == MPV_FORMAT_DOUBLE => {
                         let val = unsafe { *(prop.data as *const c_double) };
                         if val.is_finite()
-                            && let Ok(mut s) = snapshot.lock() {
-                                s.speed = val;
-                            }
+                            && let Ok(mut s) = snapshot.lock()
+                        {
+                            s.speed = val;
+                        }
                     }
                     8 if prop.format == MPV_FORMAT_STRING => {
                         let cptr = unsafe { *(prop.data as *const *const c_char) };
@@ -1884,28 +1943,31 @@ fn run_mpv_session(
                     11 if prop.format == MPV_FORMAT_DOUBLE => {
                         let val = unsafe { *(prop.data as *const c_double) };
                         if val.is_finite()
-                            && let Ok(mut s) = snapshot.lock() {
-                                s.cache_duration_secs = val.max(0.0);
-                                let computed_end = s.position_secs + s.cache_duration_secs;
-                                if s.cache_end_secs < computed_end {
-                                    s.cache_end_secs = computed_end;
-                                }
+                            && let Ok(mut s) = snapshot.lock()
+                        {
+                            s.cache_duration_secs = val.max(0.0);
+                            let computed_end = s.position_secs + s.cache_duration_secs;
+                            if s.cache_end_secs < computed_end {
+                                s.cache_end_secs = computed_end;
                             }
+                        }
                     }
                     12 if prop.format == MPV_FORMAT_DOUBLE => {
                         let val = unsafe { *(prop.data as *const c_double) };
                         if val.is_finite()
-                            && let Ok(mut s) = snapshot.lock() {
-                                s.cache_end_secs = val.max(s.position_secs);
-                            }
+                            && let Ok(mut s) = snapshot.lock()
+                        {
+                            s.cache_end_secs = val.max(s.position_secs);
+                        }
                     }
                     13 if prop.format == MPV_FORMAT_FLAG => {
                         let val = unsafe { *(prop.data as *const c_int) } != 0;
                         if val
                             && let Ok(mut s) = snapshot.lock()
-                                && s.file_loaded {
-                                    s.eof_reached = true;
-                                }
+                            && s.file_loaded
+                        {
+                            s.eof_reached = true;
+                        }
                     }
                     14 if prop.format == MPV_FORMAT_DOUBLE => {
                         let val = unsafe { *(prop.data as *const c_double) };
@@ -1973,14 +2035,22 @@ fn add_external_subtitles(api: &LibMpvApi, mpv: *mut MpvHandle, subs: &[External
         let flag = if sub.select { "select" } else { "auto" };
         let lang = sub.lang.as_deref().unwrap_or("");
         let parts = ["sub-add", sub.url.as_str(), flag, sub.title.as_str(), lang];
-        let Ok(cstrs) = parts.iter().map(|p| CString::new(*p)).collect::<Result<Vec<_>, _>>() else {
+        let Ok(cstrs) = parts
+            .iter()
+            .map(|p| CString::new(*p))
+            .collect::<Result<Vec<_>, _>>()
+        else {
             continue;
         };
         let mut args: Vec<*const c_char> = cstrs.iter().map(|c| c.as_ptr()).collect();
         args.push(ptr::null());
         let rc = unsafe { (api.command)(mpv, args.as_ptr()) };
         if rc < 0 {
-            log::warn!("Could not load external subtitle '{}': {}", sub.title, api.err_msg(rc));
+            log::warn!(
+                "Could not load external subtitle '{}': {}",
+                sub.title,
+                api.err_msg(rc)
+            );
         }
     }
 }
@@ -1994,9 +2064,15 @@ fn add_external_subtitles(api: &LibMpvApi, mpv: *mut MpvHandle, subs: &[External
 pub fn build_mpv_http_header_fields(token: &str) -> Option<String> {
     let trimmed = token.trim();
     if trimmed.is_empty()
-        || trimmed
-            .chars()
-            .any(|c| c == '\r' || c == '\n' || c == '\0' || c == ',' || c == '"' || c == '\\' || c.is_control())
+        || trimmed.chars().any(|c| {
+            c == '\r'
+                || c == '\n'
+                || c == '\0'
+                || c == ','
+                || c == '"'
+                || c == '\\'
+                || c.is_control()
+        })
     {
         return None;
     }
@@ -2037,8 +2113,7 @@ fn refresh_tracks(api: &LibMpvApi, mpv: *mut MpvHandle, snapshot: &Arc<Mutex<Pla
         else {
             continue;
         };
-        let Some(id) = (unsafe { api.get_prop_i64(mpv, &format!("track-list/{}/id", i)) })
-        else {
+        let Some(id) = (unsafe { api.get_prop_i64(mpv, &format!("track-list/{}/id", i)) }) else {
             continue;
         };
         let title = unsafe { api.get_prop_str(mpv, &format!("track-list/{}/title", i)) }
@@ -2069,10 +2144,16 @@ fn refresh_stream_stats(
     let cache_time = unsafe { api.get_prop_f64(mpv, "demuxer-cache-time") };
     let stats = unsafe {
         PlayerStreamStats {
-            file_format: api.get_prop_str(mpv, "file-format").filter(|s| !s.is_empty()),
+            file_format: api
+                .get_prop_str(mpv, "file-format")
+                .filter(|s| !s.is_empty()),
             file_size_bytes: api.get_prop_i64(mpv, "file-size"),
-            video_codec: api.get_prop_str(mpv, "video-codec").filter(|s| !s.is_empty()),
-            video_format: api.get_prop_str(mpv, "video-format").filter(|s| !s.is_empty()),
+            video_codec: api
+                .get_prop_str(mpv, "video-codec")
+                .filter(|s| !s.is_empty()),
+            video_format: api
+                .get_prop_str(mpv, "video-format")
+                .filter(|s| !s.is_empty()),
             video_width: api.get_prop_i64(mpv, "video-params/w"),
             video_height: api.get_prop_i64(mpv, "video-params/h"),
             video_fps: api
@@ -2152,7 +2233,8 @@ mod tests {
                 waiting.recv_timeout(Duration::from_secs(3)).unwrap();
                 bail!("test engine failed")
             },
-        ).unwrap();
+        )
+        .unwrap();
         let snap = player.snapshot();
         assert!(snap.buffering && !snap.file_loaded && snap.error.is_none());
         player.set_paused(true);
@@ -2166,9 +2248,12 @@ mod tests {
     #[test]
     fn invalid_stream_never_loads_the_engine() {
         for url in ["file:///tmp/film", "https://example.invalid/\0bad", ""] {
-            assert!(InbuiltMpvPlayer::start_with_loader(video_request(url), || {
-                panic!("must reject before dispatch")
-            }).is_err());
+            assert!(
+                InbuiltMpvPlayer::start_with_loader(video_request(url), || {
+                    panic!("must reject before dispatch")
+                })
+                .is_err()
+            );
         }
     }
 
@@ -2263,13 +2348,16 @@ mod tests {
     #[tokio::test]
     async fn video_starts_from_an_authenticated_http_stream() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let Some(lib) = std::env::var_os("CRUSTYFIN_TEST_LIBMPV") else { return };
+        let Some(lib) = std::env::var_os("CRUSTYFIN_TEST_LIBMPV") else {
+            return;
+        };
         let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/video.y4m", server.local_addr().unwrap());
         let start = std::time::Instant::now();
         let player = InbuiltMpvPlayer::start_with_loader(video_request(&url), move || {
             LibMpvApi::load(Path::new(&lib))
-        }).unwrap();
+        })
+        .unwrap();
         let returned = start.elapsed();
         let timeout = Duration::from_secs(12);
         tokio::time::timeout(timeout, async {
@@ -2282,7 +2370,10 @@ mod tests {
             assert!(request.starts_with("GET /video.y4m HTTP/"));
             assert!(request.contains("Token=\"test-token\""));
             let data = test_y4m();
-            let header = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", data.len());
+            let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                data.len()
+            );
             stream.write_all(header.as_bytes()).await.unwrap();
             stream.write_all(&data).await.unwrap();
             drop(stream);
@@ -2294,8 +2385,13 @@ mod tests {
                 }
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
-        }).await.unwrap_or_else(|_| panic!("No first frame: {:?}", player.snapshot().error));
-        eprintln!("Returned in {returned:?}, first local frame in {:?}", start.elapsed());
+        })
+        .await
+        .unwrap_or_else(|_| panic!("No first frame: {:?}", player.snapshot().error));
+        eprintln!(
+            "Returned in {returned:?}, first local frame in {:?}",
+            start.elapsed()
+        );
         player.shutdown();
     }
 
@@ -2522,7 +2618,11 @@ mod tests {
             );
             // #FF2266CC in BGRA: B ≈ 0xCC (204), G ≈ 0x66 (102), R ≈ 0x22 (34), A = 0xFF (255)
             assert_eq!(a, 255, "alpha must be opaque");
-            assert!(b > 170 && r < 60 && g > 70 && g < 130, "unexpected BGRA: {:?}", (b, g, r, a));
+            assert!(
+                b > 170 && r < 60 && g > 70 && g < 130,
+                "unexpected BGRA: {:?}",
+                (b, g, r, a)
+            );
 
             (api.render_context_free)(render_ctx);
             (api.terminate_destroy)(mpv);
@@ -2541,7 +2641,10 @@ mod tests {
 
         // The software path re-clamps the GPU-sized target down to 1080p.
         assert_eq!(clamp_render_dimensions(w, h, SW_RENDER_MAX), (1920, 1080));
-        assert_eq!(clamp_render_dimensions(2880, 1800, SW_RENDER_MAX), (1728, 1080));
+        assert_eq!(
+            clamp_render_dimensions(2880, 1800, SW_RENDER_MAX),
+            (1728, 1080)
+        );
 
         let (lw, lh) = clamp_render_dimensions(1366, 768, SW_RENDER_MAX);
         assert_eq!((lw, lh), (1366, 768));
@@ -2608,8 +2711,15 @@ mod tests {
                     MPV_FORMAT_DOUBLE,
                     (&mut val as *mut f64) as *mut c_void,
                 );
-                assert!(rc >= 0, "sub-scale failed for {:?}: {}", size, api.err_msg(rc));
-                let got = api.get_prop_f64(mpv, "sub-scale").expect("sub-scale readable");
+                assert!(
+                    rc >= 0,
+                    "sub-scale failed for {:?}: {}",
+                    size,
+                    api.err_msg(rc)
+                );
+                let got = api
+                    .get_prop_f64(mpv, "sub-scale")
+                    .expect("sub-scale readable");
                 assert!((got - val).abs() < 0.01);
             }
 

@@ -1,10 +1,10 @@
 #![allow(dead_code)]
 
+use crate::ui::widgets::ellipsis_text::ellipsis;
 use gpui::{
-    AnimationExt, AppContext, Context, CursorStyle, Entity, Focusable, IntoElement, SharedString,
+    AnimationExt, AppContext, Context, CursorStyle, Entity, IntoElement, SharedString,
     Subscription, Window, div, linear_color_stop, linear_gradient, prelude::*, px,
 };
-use crate::ui::widgets::ellipsis_text::ellipsis;
 
 use crate::backend::{
     jellyfin::PublicServerInfo,
@@ -60,7 +60,7 @@ impl StartupWizardModal {
     pub fn new(app_state: Entity<CrustyFinState>, cx: &mut Context<Self>) -> Self {
         let url_input = cx.new(|cx| {
             TextInput::new(cx)
-                .with_placeholder("http://192.168.1.100:8096")
+                .with_initial_value(crate::backend::REQUIRED_JELLYFIN_URL)
                 .monospace(true)
                 .text_size(px(crate::ui::theme::ft(13.)))
         });
@@ -151,16 +151,14 @@ impl StartupWizardModal {
         }
     }
 
-    pub fn focus_initial(&self, window: &mut Window, cx: &gpui::App) {
-        self.url_input.read(cx).focus_handle(cx).focus(window);
-    }
+    pub fn focus_initial(&self, _window: &mut Window, _cx: &gpui::App) {}
 
     fn test_and_continue(&mut self, advance_if_ok: bool, cx: &mut Context<Self>) {
         if self.is_testing {
             return;
         }
-        let raw_primary = self.url_input.read(cx).text().trim().to_string();
-        let raw_remote = self.remote_url_input.read(cx).text().trim().to_string();
+        let raw_primary = crate::backend::REQUIRED_JELLYFIN_URL.to_string();
+        let raw_remote = String::new();
         let (local_ep, remote_ep) =
             match crate::backend::normalizer::validate_dual_endpoints(&raw_primary, &raw_remote) {
                 Ok(eps) => eps,
@@ -171,7 +169,7 @@ impl StartupWizardModal {
                 }
             };
 
-        let custom_name = self.name_input.read(cx).text().trim().to_string();
+        let custom_name = "Jadua Media".to_string();
         let jf = self.app_state.read(cx).jellyfin.clone();
 
         let cache = self.app_state.read(cx).cache.clone();
@@ -457,7 +455,7 @@ impl Render for StartupWizardModal {
                                                                     .text_size(px(crate::ui::theme::ft(16.)))
                                                                     .font_weight(gpui::FontWeight::BLACK)
                                                                     .text_color(colors::text_primary())
-                                                                    .child("CrustyFin Setup"),
+                                                                    .child("Jadua Media Setup"),
                                                             )
                                                             .child(
                                                                 div()
@@ -530,23 +528,23 @@ impl StartupWizardModal {
             // Heading + Subtitle matching Tauri wizard
             .child(
                 div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.))
-                    .child(
-                        div()
-                            .text_size(px(crate::ui::theme::ft(22.)))
-                            .font_weight(gpui::FontWeight::BLACK)
-                            .text_color(colors::text_primary())
-                            .child("Connect your Jellyfin Server"),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(crate::ui::theme::ft(13.)))
-                            .line_height(px(crate::ui::theme::flh(19.)))
-                            .text_color(colors::text_muted())
-                            .child("Enter the address you use to reach Jellyfin. If you reach it differently at home and away, add the other address too; CrustyFin uses the home one when it can."),
-                    ),
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .child(
+                div()
+                    .text_size(px(crate::ui::theme::ft(22.)))
+                    .font_weight(gpui::FontWeight::BLACK)
+                    .text_color(colors::text_primary())
+                    .child("Welcome to Jadua Media"),
+            )
+            .child(
+                div()
+                    .text_size(px(crate::ui::theme::ft(13.)))
+                    .line_height(px(crate::ui::theme::flh(19.)))
+                    .text_color(colors::text_muted())
+                    .child("Connect to the Jadua Studios Jellyfin server. This player is configured for the managed Jadua Media service."),
+            ),
             )
             .child(
                 div()
@@ -563,7 +561,7 @@ impl StartupWizardModal {
                             .font_weight(gpui::FontWeight::BOLD)
                             .text_color(colors::text_muted())
                             .child(icon(IconName::Wifi, 12., colors::emerald_light()))
-                            .child("SERVER ADDRESS"),
+                            .child("JELLYFIN SERVER"),
                     )
                     .child(
                         div()
@@ -581,7 +579,7 @@ impl StartupWizardModal {
                                     .border_color(colors::border_medium())
                                     .flex()
                                     .items_center()
-                                    .child(div().flex_1().h_full().flex().items_center().child(self.url_input.clone())),
+                                    .child(div().flex_1().h_full().flex().items_center().text_color(colors::text_primary()).child(crate::backend::REQUIRED_JELLYFIN_URL)),
                             )
                             .child(
                                 div()
@@ -624,7 +622,7 @@ impl StartupWizardModal {
                             .font_weight(gpui::FontWeight::BOLD)
                             .text_color(colors::text_muted())
                             .child(icon(IconName::ShieldCheck, 12., colors::emerald_light()))
-                            .child("OTHER ADDRESS (OPTIONAL)"),
+                            .child("SERVICE ADDRESS"),
                     )
                     .child(
                         div()
@@ -636,7 +634,7 @@ impl StartupWizardModal {
                             .border_color(colors::border_subtle())
                             .flex()
                             .items_center()
-                            .child(div().flex_1().h_full().flex().items_center().child(self.remote_url_input.clone())),
+                            .child(div().flex_1().h_full().flex().items_center().text_size(px(crate::ui::theme::ft(12.))).text_color(colors::text_muted()).child("Managed by Jadua Studios; alternate servers are disabled.")),
                     )
                     .when(
                         {
@@ -738,7 +736,7 @@ impl StartupWizardModal {
                             .text_size(px(crate::ui::theme::ft(11.)))
                             .font_weight(gpui::FontWeight::BOLD)
                             .text_color(colors::text_muted())
-                            .child("NAME (OPTIONAL)"),
+                            .child("SERVICE"),
                     )
                     .child(
                         div()
@@ -750,7 +748,7 @@ impl StartupWizardModal {
                             .border_color(colors::border_subtle())
                             .flex()
                             .items_center()
-                            .child(div().flex_1().h_full().flex().items_center().child(self.name_input.clone())),
+                            .child(div().flex_1().h_full().flex().items_center().text_color(colors::text_primary()).child("Jadua Media")),
                     ),
             )
             // Quick Tips box
@@ -769,11 +767,10 @@ impl StartupWizardModal {
                             .text_size(px(crate::ui::theme::ft(11.)))
                             .font_weight(gpui::FontWeight::BOLD)
                             .text_color(colors::text_primary())
-                            .child("Quick Tips:"),
+                            .child("Your Jadua Media account"),
                     )
-                    .child(tip_row("Running on same PC: use", "http://localhost:8096"))
-                    .child(tip_row("Local Home Network: use your server IP, like", "http://192.168.1.100:8096"))
-                    .child(tip_row("Remote access: enter your full domain, like", "https://jellyfin.example.com")),
+                    .child(tip_row("Use your existing Jadua Studios sign-in.", "Seerr requests use the same account"))
+                    .child(tip_row("Discover outside your library.", "Request new films and series")),
             )
             // Continue CTA
             .child(
@@ -904,7 +901,11 @@ impl StartupWizardModal {
                                     this.auth_error = None;
                                     cx.notify();
                                 }))
-                                .child(if is_man { "Choose a profile" } else { "Use username & password" }),
+                                .child(if is_man {
+                                    "Choose a profile"
+                                } else {
+                                    "Use username & password"
+                                }),
                         )
                     }),
             )
@@ -923,11 +924,11 @@ impl StartupWizardModal {
                         .gap(px(8.))
                         .text_size(px(crate::ui::theme::ft(12.)))
                         .text_color(colors::red_light())
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .child(icon(IconName::AlertCircle, 14., colors::red_light())),
-                        )
+                        .child(div().flex_shrink_0().child(icon(
+                            IconName::AlertCircle,
+                            14.,
+                            colors::red_light(),
+                        )))
                         .child(div().flex_1().min_w_0().child(err.clone())),
                 )
             })
@@ -950,7 +951,14 @@ impl StartupWizardModal {
                                     .items_center()
                                     .gap(px(10.))
                                     .child(icon(IconName::User, 14., colors::text_muted()))
-                                    .child(div().flex_1().h_full().flex().items_center().child(self.manual_user_input.clone())),
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .h_full()
+                                            .flex()
+                                            .items_center()
+                                            .child(self.manual_user_input.clone()),
+                                    ),
                             )
                             .child(
                                 div()
@@ -964,34 +972,41 @@ impl StartupWizardModal {
                                     .items_center()
                                     .gap(px(10.))
                                     .child(icon(IconName::Lock, 14., colors::text_muted()))
-                                    .child(div().flex_1().h_full().flex().items_center().child(self.manual_pass_input.clone())),
-                            )
-                            .child(
-                                div()
-                                    .pt(px(4.))
-                                    .flex()
-                                    .justify_end()
                                     .child(
                                         div()
-                                            .id("wiz-manual-signin")
-                                            .cursor(CursorStyle::PointingHand)
-                                            .h(px(42.))
-                                            .px(px(24.))
-                                            .rounded(radii::pill())
-                                            .bg(colors::accent())
-                                            .hover(|s| s.bg(colors::accent_hover()))
+                                            .flex_1()
+                                            .h_full()
                                             .flex()
                                             .items_center()
-                                            .gap(px(8.))
-                                            .text_size(px(crate::ui::theme::ft(13.)))
-                                            .font_weight(gpui::FontWeight::EXTRA_BOLD)
-                                            .text_color(colors::on_accent())
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.submit_manual_login(cx);
-                                            }))
-                                            .child(icon(IconName::LogIn, 14., colors::on_accent()))
-                                            .child(if self.is_logging_in { "Signing in..." } else { "Sign In" }),
+                                            .child(self.manual_pass_input.clone()),
                                     ),
+                            )
+                            .child(
+                                div().pt(px(4.)).flex().justify_end().child(
+                                    div()
+                                        .id("wiz-manual-signin")
+                                        .cursor(CursorStyle::PointingHand)
+                                        .h(px(42.))
+                                        .px(px(24.))
+                                        .rounded(radii::pill())
+                                        .bg(colors::accent())
+                                        .hover(|s| s.bg(colors::accent_hover()))
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.))
+                                        .text_size(px(crate::ui::theme::ft(13.)))
+                                        .font_weight(gpui::FontWeight::EXTRA_BOLD)
+                                        .text_color(colors::on_accent())
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.submit_manual_login(cx);
+                                        }))
+                                        .child(icon(IconName::LogIn, 14., colors::on_accent()))
+                                        .child(if self.is_logging_in {
+                                            "Signing in..."
+                                        } else {
+                                            "Sign In"
+                                        }),
+                                ),
                             ),
                     )
                 } else if let Some(sel) = self.selected_user.as_ref() {
@@ -1027,18 +1042,20 @@ impl StartupWizardModal {
                                             SharedString::from(format!("wiz-sel-av-{}", sel.id)),
                                             av,
                                         )
-                                        .with_fallback(move || {
-                                            div()
-                                                .size_full()
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .text_size(px(crate::ui::theme::ft(28.)))
-                                                .font_weight(gpui::FontWeight::BOLD)
-                                                .text_color(colors::text_primary())
-                                                .child(init.clone())
-                                                .into_any_element()
-                                        }),
+                                        .with_fallback(
+                                            move || {
+                                                div()
+                                                    .size_full()
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .text_size(px(crate::ui::theme::ft(28.)))
+                                                    .font_weight(gpui::FontWeight::BOLD)
+                                                    .text_color(colors::text_primary())
+                                                    .child(init.clone())
+                                                    .into_any_element()
+                                            },
+                                        ),
                                     ),
                             )
                             .child(
@@ -1059,7 +1076,14 @@ impl StartupWizardModal {
                                     .border_color(colors::border_medium())
                                     .flex()
                                     .items_center()
-                                    .child(div().flex_1().h_full().flex().items_center().child(self.unlock_pass_input.clone())),
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .h_full()
+                                            .flex()
+                                            .items_center()
+                                            .child(self.unlock_pass_input.clone()),
+                                    ),
                             )
                             .child(
                                 div()
@@ -1107,7 +1131,11 @@ impl StartupWizardModal {
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.submit_selected_user_login(cx);
                                             }))
-                                            .child(if self.is_logging_in { "Unlocking..." } else { "Unlock Profile" }),
+                                            .child(if self.is_logging_in {
+                                                "Unlocking..."
+                                            } else {
+                                                "Unlock Profile"
+                                            }),
                                     ),
                             ),
                     )
@@ -1153,11 +1181,16 @@ impl StartupWizardModal {
                                             });
                                             cx.notify();
                                         } else {
-                                            this.authenticate_user(u_click.name.clone(), String::new(), cx);
+                                            this.authenticate_user(
+                                                u_click.name.clone(),
+                                                String::new(),
+                                                cx,
+                                            );
                                         }
                                     }))
                                     .child({
-                                        let wiz_av_id: SharedString = format!("wiz-u-av-{}", u.id).into();
+                                        let wiz_av_id: SharedString =
+                                            format!("wiz-u-av-{}", u.id).into();
                                         div()
                                             .relative()
                                             .size(px(76.))
@@ -1171,20 +1204,25 @@ impl StartupWizardModal {
                                                     .hover(|s| s.border_color(colors::accent()))
                                                     .overflow_hidden()
                                                     .child(
-                                                        circle_avatar_img(wiz_av_id, av).with_fallback(
-                                                            move || {
+                                                        circle_avatar_img(wiz_av_id, av)
+                                                            .with_fallback(move || {
                                                                 div()
                                                                     .size_full()
                                                                     .flex()
                                                                     .items_center()
                                                                     .justify_center()
-                                                                    .text_size(px(crate::ui::theme::ft(26.)))
-                                                                    .font_weight(gpui::FontWeight::BOLD)
-                                                                    .text_color(colors::text_primary())
+                                                                    .text_size(px(
+                                                                        crate::ui::theme::ft(26.),
+                                                                    ))
+                                                                    .font_weight(
+                                                                        gpui::FontWeight::BOLD,
+                                                                    )
+                                                                    .text_color(
+                                                                        colors::text_primary(),
+                                                                    )
                                                                     .child(init.clone())
                                                                     .into_any_element()
-                                                            },
-                                                        ),
+                                                            }),
                                                     ),
                                             )
                                             .when(has_pw, |d| {
@@ -1201,7 +1239,11 @@ impl StartupWizardModal {
                                                         .flex()
                                                         .items_center()
                                                         .justify_center()
-                                                        .child(icon(IconName::Lock, 11., colors::text_secondary())),
+                                                        .child(icon(
+                                                            IconName::Lock,
+                                                            11.,
+                                                            colors::text_secondary(),
+                                                        )),
                                                 )
                                             })
                                     })
@@ -1315,7 +1357,7 @@ impl StartupWizardModal {
                         this.launch_crustyfin(cx);
                     }))
                     .child(icon(IconName::PlayFilled, 14., colors::on_accent()))
-                    .child("Launch CrustyFin"),
+                    .child("Launch Jadua Media"),
             )
     }
 }

@@ -51,9 +51,10 @@ pub fn load_bundled_fonts(cx: &mut gpui::App) {
         }
     }
     if !fonts.is_empty()
-        && let Err(err) = cx.text_system().add_fonts(fonts) {
-            log::warn!("Failed to register bundled fonts: {err:#}");
-        }
+        && let Err(err) = cx.text_system().add_fonts(fonts)
+    {
+        log::warn!("Failed to register bundled fonts: {err:#}");
+    }
 }
 
 #[cfg(test)]

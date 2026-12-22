@@ -271,7 +271,8 @@ impl EditableItemMetadata {
 
         let year = parse_optional_i32(&self.production_year, "Release year")?;
         let index_num = parse_optional_i32(&self.index_number, "Index number")?;
-        let parent_index_num = parse_optional_i32(&self.parent_index_number, "Parent season number")?;
+        let parent_index_num =
+            parse_optional_i32(&self.parent_index_number, "Parent season number")?;
         let comm_rating = parse_optional_f32(&self.community_rating, "Community rating")?;
         let crit_rating = parse_optional_f32(&self.critic_rating, "Critic rating")?;
 
@@ -487,7 +488,10 @@ pub fn truncate_text_at_word(text: &str, max_chars: usize) -> String {
         Some(idx) if idx > cutoff.len() / 2 => cutoff[..idx].trim_end(),
         _ => cutoff.trim_end(),
     };
-    format!("{}…", clean.trim_end_matches(['.', ',', ';', ':', '-', ' ']))
+    format!(
+        "{}…",
+        clean.trim_end_matches(['.', ',', ';', ':', '-', ' '])
+    )
 }
 
 pub fn parse_remote_search_results(arr: &[Value]) -> Vec<RemoteMetadataSearchResult> {
@@ -497,9 +501,10 @@ pub fn parse_remote_search_results(arr: &[Value]) -> Vec<RemoteMetadataSearchRes
             if let Some(obj) = v.get("ProviderIds").and_then(|p| p.as_object()) {
                 for (k, val) in obj {
                     if let Some(s) = val.as_str()
-                        && !s.trim().is_empty() {
-                            provider_ids.insert(k.clone(), s.to_string());
-                        }
+                        && !s.trim().is_empty()
+                    {
+                        provider_ids.insert(k.clone(), s.to_string());
+                    }
                 }
             }
             RemoteMetadataSearchResult {
@@ -564,7 +569,18 @@ fn normalize_search_text(s: &str) -> String {
 fn is_minor_query_word(word: &str) -> bool {
     matches!(
         word,
-        "the" | "a" | "an" | "of" | "and" | "in" | "on" | "at" | "to" | "for" | "by" | "with"
+        "the"
+            | "a"
+            | "an"
+            | "of"
+            | "and"
+            | "in"
+            | "on"
+            | "at"
+            | "to"
+            | "for"
+            | "by"
+            | "with"
             | "from"
     )
 }
@@ -578,9 +594,9 @@ fn matches_provider_id(
     if needle.is_empty() {
         return false;
     }
-    provider_ids.iter().any(|(k, v)| {
-        k.eq_ignore_ascii_case(key_name) && v.trim().eq_ignore_ascii_case(needle)
-    })
+    provider_ids
+        .iter()
+        .any(|(k, v)| k.eq_ignore_ascii_case(key_name) && v.trim().eq_ignore_ascii_case(needle))
 }
 
 /// Scores, ranks, and filters Jellyfin remote search results against the user's query.
@@ -598,10 +614,7 @@ pub fn rank_and_filter_remote_search_results(
     }
 
     let q_norm = normalize_search_text(&query.name);
-    let q_tokens: Vec<String> = q_norm
-        .split_whitespace()
-        .map(str::to_string)
-        .collect();
+    let q_tokens: Vec<String> = q_norm.split_whitespace().map(str::to_string).collect();
     let meaningful_q: Vec<String> = {
         let filtered: Vec<String> = q_tokens
             .iter()
@@ -635,10 +648,7 @@ pub fn rank_and_filter_remote_search_results(
                 || matches_provider_id(&r.provider_ids, "Tvdb", &query.tvdb_id);
 
             let r_norm = normalize_search_text(&r.name);
-            let r_tokens: Vec<String> = r_norm
-                .split_whitespace()
-                .map(str::to_string)
-                .collect();
+            let r_tokens: Vec<String> = r_norm.split_whitespace().map(str::to_string).collect();
 
             let mut whole_hits = 0usize;
             let mut meaningful_whole_hits = 0usize;
@@ -654,8 +664,8 @@ pub fn rank_and_filter_remote_search_results(
                 if r_tokens.iter().any(|rt| rt == qt) {
                     meaningful_whole_hits += 1;
                 } else {
-                    let allow_prefix = qt.chars().count() >= 4
-                        || (q_tokens.len() == 1 && qt.chars().count() >= 3);
+                    let allow_prefix =
+                        qt.chars().count() >= 4 || (q_tokens.len() == 1 && qt.chars().count() >= 3);
                     if allow_prefix && r_tokens.iter().any(|rt| rt.starts_with(qt.as_str())) {
                         meaningful_prefix_hits += 1;
                     }
@@ -663,10 +673,10 @@ pub fn rank_and_filter_remote_search_results(
             }
 
             let exact_title = has_query_name && r_norm == q_norm;
-            let starts_phrase = has_query_name
-                && (exact_title || r_norm.starts_with(&format!("{} ", q_norm)));
-            let contains_phrase = has_query_name
-                && format!(" {} ", r_norm).contains(&format!(" {} ", q_norm));
+            let starts_phrase =
+                has_query_name && (exact_title || r_norm.starts_with(&format!("{} ", q_norm)));
+            let contains_phrase =
+                has_query_name && format!(" {} ", r_norm).contains(&format!(" {} ", q_norm));
 
             let meaningful_hits = meaningful_whole_hits + meaningful_prefix_hits;
             let is_relevant = id_match || (has_query_name && meaningful_hits > 0);
@@ -832,7 +842,10 @@ pub fn season_to_media_item(season: &SeasonItem, series: &MediaItem) -> MediaIte
 
 pub fn artist_to_media_item(artist: &MusicArtist) -> MediaItem {
     let poster = artist.poster_url.clone().unwrap_or_default();
-    let backdrop = artist.backdrop_url.clone().unwrap_or_else(|| poster.clone());
+    let backdrop = artist
+        .backdrop_url
+        .clone()
+        .unwrap_or_else(|| poster.clone());
     MediaItem {
         origin_user_id: None,
         id: artist.id.clone(),
@@ -965,7 +978,8 @@ mod tests {
     #[test]
     fn truncate_text_at_word_keeps_complete_words() {
         assert_eq!(truncate_text_at_word("Short text.", 40), "Short text.");
-        let s = "Easy Company is introduced to Captain Sobel, who has the group undergo hard training.";
+        let s =
+            "Easy Company is introduced to Captain Sobel, who has the group undergo hard training.";
         let out = truncate_text_at_word(s, 46);
         assert!(out.ends_with('…'));
         assert!(!out.contains("underg"));
@@ -1012,8 +1026,20 @@ mod tests {
         };
 
         let raw = vec![
-            make_search_result("Mrs. Pepperpot", Some(1983), "AniDB", &[("AniDB", "2738")], true),
-            make_search_result("Nomad: Megalobox 2", Some(2021), "AniDB", &[("AniDB", "15271")], true),
+            make_search_result(
+                "Mrs. Pepperpot",
+                Some(1983),
+                "AniDB",
+                &[("AniDB", "2738")],
+                true,
+            ),
+            make_search_result(
+                "Nomad: Megalobox 2",
+                Some(2021),
+                "AniDB",
+                &[("AniDB", "15271")],
+                true,
+            ),
             make_search_result(
                 "An Archdemon's Dilemma: How to Love Your Elf Bride",
                 Some(2024),
@@ -1021,15 +1047,31 @@ mod tests {
                 &[("AniDB", "17686")],
                 true,
             ),
-            make_search_result("Man Made", Some(2006), "TheTVDB", &[("Tvdb", "85188")], true),
+            make_search_result(
+                "Man Made",
+                Some(2006),
+                "TheTVDB",
+                &[("Tvdb", "85188")],
+                true,
+            ),
             make_search_result(
                 "Danske Mad Men",
                 Some(2011),
                 "TheTVDB",
-                &[("Imdb", "tt2094263"), ("Tmdb", "211241"), ("Tvdb", "253258")],
+                &[
+                    ("Imdb", "tt2094263"),
+                    ("Tmdb", "211241"),
+                    ("Tvdb", "253258"),
+                ],
                 true,
             ),
-            make_search_result("Mad Men", Some(2015), "TheMovieDb", &[("Tmdb", "342193")], true),
+            make_search_result(
+                "Mad Men",
+                Some(2015),
+                "TheMovieDb",
+                &[("Tmdb", "342193")],
+                true,
+            ),
             make_search_result(
                 "Mad Men",
                 Some(2007),
@@ -1069,7 +1111,13 @@ mod tests {
         };
         let raw_id = vec![
             make_search_result("Unrelated", Some(2020), "AniDB", &[("AniDB", "1")], true),
-            make_search_result("Mad Men", Some(2007), "TheTVDB", &[("Imdb", "tt0804503")], true),
+            make_search_result(
+                "Mad Men",
+                Some(2007),
+                "TheTVDB",
+                &[("Imdb", "tt0804503")],
+                true,
+            ),
         ];
         let ranked_id = rank_and_filter_remote_search_results(raw_id, &id_query);
         assert_eq!(ranked_id.len(), 1);
@@ -1086,8 +1134,20 @@ mod tests {
             tvdb_id: String::new(),
         };
         let raw_partial = vec![
-            make_search_result("Mrs. Pepperpot", Some(1983), "AniDB", &[("AniDB", "2738")], true),
-            make_search_result("Breaking Bad", Some(2008), "TheTVDB", &[("Tvdb", "81189")], true),
+            make_search_result(
+                "Mrs. Pepperpot",
+                Some(1983),
+                "AniDB",
+                &[("AniDB", "2738")],
+                true,
+            ),
+            make_search_result(
+                "Breaking Bad",
+                Some(2008),
+                "TheTVDB",
+                &[("Tvdb", "81189")],
+                true,
+            ),
         ];
         let ranked_partial = rank_and_filter_remote_search_results(raw_partial, &partial_query);
         assert_eq!(ranked_partial.len(), 1);

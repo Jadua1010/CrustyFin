@@ -1,5 +1,8 @@
-use gpui::{AnimationExt, ClipboardItem, Context, CursorStyle, Entity, IntoElement, Window, div, prelude::*, px};
 use crate::ui::widgets::ellipsis_text::ellipsis;
+use gpui::{
+    AnimationExt, ClipboardItem, Context, CursorStyle, Entity, IntoElement, Window, div,
+    prelude::*, px,
+};
 
 use crate::backend::models::MediaItem;
 use crate::ui::app_state::CrustyFinState;
@@ -47,7 +50,11 @@ impl MediaInfoModal {
     }
 
     fn fetch_details(&mut self, cx: &mut Context<Self>) {
-        let Some(sess) = self.app_state.read(cx).session_for_origin(self.origin.as_deref()) else {
+        let Some(sess) = self
+            .app_state
+            .read(cx)
+            .session_for_origin(self.origin.as_deref())
+        else {
             self.loading = false;
             return;
         };
@@ -69,7 +76,10 @@ impl MediaInfoModal {
                         this.error_msg = None;
                     }
                     Err(e) => {
-                        this.error_msg = Some(format!("Failed loading media info: {}", crate::backend::jellyfin::user_facing_error(&e)));
+                        this.error_msg = Some(format!(
+                            "Failed loading media info: {}",
+                            crate::backend::jellyfin::user_facing_error(&e)
+                        ));
                     }
                 }
                 cx.notify();

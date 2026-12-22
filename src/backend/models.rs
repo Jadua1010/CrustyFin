@@ -90,9 +90,10 @@ impl JellyfinServer {
         }
 
         if let (Some(l), Some(r)) = (&local, &remote)
-            && super::normalizer::server_urls_equal(l, r) {
-                remote = None;
-            }
+            && super::normalizer::server_urls_equal(l, r)
+        {
+            remote = None;
+        }
 
         (local, remote)
     }
@@ -624,7 +625,10 @@ impl LiveTvProgram {
     pub fn time_range_label(&self) -> Option<String> {
         let fmt = |t: chrono::DateTime<chrono::Utc>| {
             let local = t.with_timezone(&chrono::Local);
-            (local.format("%-I:%M").to_string(), local.format("%P").to_string())
+            (
+                local.format("%-I:%M").to_string(),
+                local.format("%P").to_string(),
+            )
         };
         let ((s, s_ampm), (e, e_ampm)) = (fmt(self.start?), fmt(self.end?));
         Some(if s_ampm == e_ampm {
@@ -745,7 +749,11 @@ pub struct FederationMember {
 /// A version's label with the server it is on, for pickers that list several servers' files.
 pub fn federated_source_label(src: &MediaSourceItem, show_server: bool) -> String {
     let label = source_label(src);
-    match src.origin_server_name.as_deref().filter(|n| show_server && !n.is_empty()) {
+    match src
+        .origin_server_name
+        .as_deref()
+        .filter(|n| show_server && !n.is_empty())
+    {
         Some(server) => format!("{server} • {label}"),
         None => label,
     }
@@ -763,17 +771,13 @@ pub fn federated_source_labels(
         .iter()
         .map(|src| {
             let raw = source_label(src);
-            let label = match src
-                .origin_item_title
-                .as_deref()
-                .map(str::trim)
-                .filter(|t| {
-                    !t.is_empty()
-                        && (card_norm.is_empty() || !t.eq_ignore_ascii_case(card_norm))
-                }) {
+            let label = match src.origin_item_title.as_deref().map(str::trim).filter(|t| {
+                !t.is_empty() && (card_norm.is_empty() || !t.eq_ignore_ascii_case(card_norm))
+            }) {
                 Some(t)
                     if src.name.trim().is_empty()
-                        || (!card_norm.is_empty() && src.name.trim().eq_ignore_ascii_case(card_norm)) =>
+                        || (!card_norm.is_empty()
+                            && src.name.trim().eq_ignore_ascii_case(card_norm)) =>
                 {
                     t.to_string()
                 }
@@ -808,9 +812,15 @@ fn disambiguate_labels(
         *counts.entry(l.to_ascii_lowercase()).or_insert(0) += 1;
     }
     for (label, src) in labels.iter_mut().zip(sources.iter()) {
-        if counts.get(&label.to_ascii_lowercase()).copied().unwrap_or(0) > 1
+        if counts
+            .get(&label.to_ascii_lowercase())
+            .copied()
+            .unwrap_or(0)
+            > 1
             && let Some(tag) = tag_fn(src)
-            && !label.to_ascii_lowercase().contains(&tag.to_ascii_lowercase())
+            && !label
+                .to_ascii_lowercase()
+                .contains(&tag.to_ascii_lowercase())
         {
             label.push_str(&format!(" · {tag}"));
         }
@@ -1257,7 +1267,9 @@ impl PipPlacement {
     /// Whether it could describe a real window: finite numbers, and a size between a pixel and
     /// 16384 each way.
     pub fn is_usable(&self) -> bool {
-        [self.x, self.y].iter().all(|v| v.is_finite() && v.abs() < 1.0e6)
+        [self.x, self.y]
+            .iter()
+            .all(|v| v.is_finite() && v.abs() < 1.0e6)
             && [self.width, self.height]
                 .iter()
                 .all(|v| v.is_finite() && (1.0..=16384.0).contains(v))
@@ -1481,7 +1493,7 @@ impl HwdecCapabilities {
 #[cfg(target_os = "windows")]
 fn probe_system_hwdec_capabilities() -> HwdecCapabilities {
     use windows::Win32::Graphics::Dxgi::{
-        CreateDXGIFactory1, IDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_ERROR_NOT_FOUND,
+        CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_ERROR_NOT_FOUND, IDXGIFactory1,
     };
 
     const NVIDIA_VENDOR_ID: u32 = 0x10DE;
@@ -1564,8 +1576,7 @@ fn has_non_nvidia_drm_render_node() -> bool {
 fn probe_system_hwdec_capabilities() -> HwdecCapabilities {
     use std::path::Path;
 
-    let has_nvidia_dev =
-        Path::new("/dev/nvidiactl").exists() || Path::new("/dev/nvidia0").exists();
+    let has_nvidia_dev = Path::new("/dev/nvidiactl").exists() || Path::new("/dev/nvidia0").exists();
     let has_libcuda = [
         "/usr/lib/libcuda.so.1",
         "/usr/lib64/libcuda.so.1",
@@ -1759,7 +1770,9 @@ impl RemoteImageItem {
     /// How many people endorsed the image: TheMovieDb votes, or Fanart likes.
     pub fn votes(&self) -> i64 {
         if self.is_likes() {
-            self.community_rating.map(|r| r.max(0.0).round() as i64).unwrap_or(0)
+            self.community_rating
+                .map(|r| r.max(0.0).round() as i64)
+                .unwrap_or(0)
         } else {
             i64::from(self.vote_count.unwrap_or(0).max(0))
         }
@@ -1776,11 +1789,12 @@ impl RemoteImageItem {
 
     /// The vote line Jellyfin's web client shows, e.g. "7.3 • 12 votes" or "4 likes".
     pub fn rating_label(&self) -> Option<String> {
-        let plural = |n: i64, one: &str, many: &str| {
-            format!("{} {}", n, if n == 1 { one } else { many })
-        };
+        let plural =
+            |n: i64, one: &str, many: &str| format!("{} {}", n, if n == 1 { one } else { many });
         if self.is_likes() {
-            return self.community_rating.map(|_| plural(self.votes(), "like", "likes"));
+            return self
+                .community_rating
+                .map(|_| plural(self.votes(), "like", "likes"));
         }
         let votes = self.votes();
         match (self.score(), votes) {
@@ -1793,7 +1807,11 @@ impl RemoteImageItem {
 
     /// URL to draw in the picker grid; downloads still use the full-size `url`.
     pub fn preview_url(&self) -> String {
-        if let Some(thumb) = self.thumbnail_url.as_deref().filter(|t| !t.trim().is_empty()) {
+        if let Some(thumb) = self
+            .thumbnail_url
+            .as_deref()
+            .filter(|t| !t.trim().is_empty())
+        {
             return thumb.to_string();
         }
         // TheMovieDb serves every image at fixed widths; "original" can be 4K+.
@@ -2108,7 +2126,10 @@ impl UserHomePreferences {
     pub fn normalized(&self) -> Self {
         let mut sections = Vec::new();
         for existing in &self.sections {
-            if !sections.iter().any(|s: &HomeSectionConfig| s.kind == existing.kind) {
+            if !sections
+                .iter()
+                .any(|s: &HomeSectionConfig| s.kind == existing.kind)
+            {
                 sections.push(existing.clone());
             }
         }
@@ -2230,7 +2251,13 @@ pub enum SubtitleColorPreset {
 
 impl SubtitleColorPreset {
     pub fn all() -> [Self; 5] {
-        [Self::White, Self::Cream, Self::Yellow, Self::Cyan, Self::Green]
+        [
+            Self::White,
+            Self::Cream,
+            Self::Yellow,
+            Self::Cyan,
+            Self::Green,
+        ]
     }
 
     pub fn label(self) -> &'static str {
@@ -2378,7 +2405,7 @@ pub fn built_in_theme_presets() -> &'static [ThemePresetDef] {
     &[
         ThemePresetDef {
             id: "crustyfin",
-            name: "CrustyFin",
+            name: "Jadua Media",
             is_monochrome_default: true,
             dark_canvas_rgb: 0x0D0D0F,
             dark_surface_rgb: 0x17171A,
@@ -2558,7 +2585,9 @@ impl ThemePreferences {
         }
         out.custom_themes = deduped;
 
-        let valid_builtin = built_in_theme_presets().iter().any(|p| p.id == out.theme_id);
+        let valid_builtin = built_in_theme_presets()
+            .iter()
+            .any(|p| p.id == out.theme_id);
         let valid_custom = out.custom_themes.iter().any(|c| c.id == out.theme_id);
         if !valid_builtin && !valid_custom {
             out.theme_id = default_theme_id();
@@ -2772,9 +2801,21 @@ mod tests {
         assert_eq!(
             segs,
             vec![
-                MediaSegment { kind: MediaSegmentKind::Recap, start_secs: 0.0, end_secs: 45.0 },
-                MediaSegment { kind: MediaSegmentKind::Intro, start_secs: 60.0, end_secs: 150.0 },
-                MediaSegment { kind: MediaSegmentKind::Outro, start_secs: 2500.0, end_secs: 2620.0 },
+                MediaSegment {
+                    kind: MediaSegmentKind::Recap,
+                    start_secs: 0.0,
+                    end_secs: 45.0
+                },
+                MediaSegment {
+                    kind: MediaSegmentKind::Intro,
+                    start_secs: 60.0,
+                    end_secs: 150.0
+                },
+                MediaSegment {
+                    kind: MediaSegmentKind::Outro,
+                    start_secs: 2500.0,
+                    end_secs: 2620.0
+                },
             ]
         );
         assert!(parse_media_segments(&serde_json::json!({ "Items": [] })).is_empty());
@@ -2826,10 +2867,22 @@ mod tests {
         assert_eq!(no_display.screen_px, None);
         assert!(no_display.is_usable());
         for bad in [
-            PipPlacement { width: 0.0, ..p.clone() },
-            PipPlacement { height: f32::NAN, ..p.clone() },
-            PipPlacement { width: 1.0e9, ..p.clone() },
-            PipPlacement { x: f32::INFINITY, ..p.clone() },
+            PipPlacement {
+                width: 0.0,
+                ..p.clone()
+            },
+            PipPlacement {
+                height: f32::NAN,
+                ..p.clone()
+            },
+            PipPlacement {
+                width: 1.0e9,
+                ..p.clone()
+            },
+            PipPlacement {
+                x: f32::INFINITY,
+                ..p.clone()
+            },
         ] {
             assert!(!bad.is_usable(), "{bad:?}");
         }
@@ -2837,7 +2890,11 @@ mod tests {
 
     #[test]
     fn up_next_counts_down_over_the_credits_or_the_last_seconds() {
-        let seg = |kind, start_secs, end_secs| MediaSegment { kind, start_secs, end_secs };
+        let seg = |kind, start_secs, end_secs| MediaSegment {
+            kind,
+            start_secs,
+            end_secs,
+        };
         // Credits known: show when they start, play next 15 s into them.
         let segs = vec![
             seg(MediaSegmentKind::Intro, 60.0, 120.0),
@@ -2870,7 +2927,10 @@ mod tests {
         assert_eq!(prog.progress_at(at(19, 0)), Some(0.0));
         assert_eq!(prog.progress_at(at(22, 0)), Some(1.0));
         assert!(prog.time_range_label().is_some_and(|l| l.contains('–')));
-        let unknown = LiveTvProgram { start: None, ..prog };
+        let unknown = LiveTvProgram {
+            start: None,
+            ..prog
+        };
         assert_eq!(unknown.progress_at(at(20, 15)), None);
         assert_eq!(unknown.time_range_label(), None);
     }
@@ -2907,13 +2967,25 @@ mod tests {
         let next = [src("a", "1080p", None), src("b", "4K", None)];
         assert_eq!(matching_source_id(&src("x", "4k", None), &next), Some("b"));
         // Names carry the episode title; the tag after " - " still lines up.
-        let next = [src("a", "Show S01E02 - 1080p", None), src("b", "Show S01E02 - 2160p", None)];
-        assert_eq!(matching_source_id(&src("x", "Show S01E01 - 2160p", None), &next), Some("b"));
+        let next = [
+            src("a", "Show S01E02 - 1080p", None),
+            src("b", "Show S01E02 - 2160p", None),
+        ];
+        assert_eq!(
+            matching_source_id(&src("x", "Show S01E01 - 2160p", None), &next),
+            Some("b")
+        );
         // No usable name: fall back to the picture height.
         let next = [src("a", "", Some(1080)), src("b", "", Some(2160))];
-        assert_eq!(matching_source_id(&src("x", "", Some(2160)), &next), Some("b"));
+        assert_eq!(
+            matching_source_id(&src("x", "", Some(2160)), &next),
+            Some("b")
+        );
         // Nothing lines up, or only one version: keep the default.
-        assert_eq!(matching_source_id(&src("x", "Director's Cut", Some(720)), &next), None);
+        assert_eq!(
+            matching_source_id(&src("x", "Director's Cut", Some(720)), &next),
+            None
+        );
         assert_eq!(matching_source_id(&src("x", "4K", None), &next[..1]), None);
         assert_eq!(source_label(&src("a", "  ", None)), "MKV");
     }
@@ -2929,10 +3001,12 @@ mod tests {
             size: Some(size),
             bitrate: None,
             video_type: None,
-            media_streams: vec![serde_json::from_value(serde_json::json!({
-                "index": 0, "streamType": "Video", "codec": "hevc", "height": h
-            }))
-            .unwrap()],
+            media_streams: vec![
+                serde_json::from_value(serde_json::json!({
+                    "index": 0, "streamType": "Video", "codec": "hevc", "height": h
+                }))
+                .unwrap(),
+            ],
             origin_server_id: Some("srv-a".into()),
             origin_server_name: Some("Home NAS".into()),
             origin_item_id: Some(id.into()),
@@ -2967,8 +3041,20 @@ mod tests {
         );
         // Different edition titles on generic source names stay distinguishable.
         let cuts = [
-            make("1", "Blade Runner", Some("Blade Runner"), 1080, 8_000_000_000),
-            make("2", "Blade Runner", Some("Blade Runner (The Final Cut)"), 2160, 20_000_000_000),
+            make(
+                "1",
+                "Blade Runner",
+                Some("Blade Runner"),
+                1080,
+                8_000_000_000,
+            ),
+            make(
+                "2",
+                "Blade Runner",
+                Some("Blade Runner (The Final Cut)"),
+                2160,
+                20_000_000_000,
+            ),
         ];
         assert_eq!(
             federated_source_labels(&cuts, false, "Blade Runner"),
@@ -2984,14 +3070,34 @@ mod tests {
         );
         assert_eq!(item.server_count(), 1);
         item.merged_origins = vec![
-            FederatedItemRef { user_id: None, state: Default::default(), server_id: "nas".into(), server_name: "NAS".into(), item_id: "a1".into(), series_id: None, season_id: None },
-            FederatedItemRef { user_id: None, state: Default::default(), server_id: "nas".into(), server_name: "NAS".into(), item_id: "a2".into(), series_id: None, season_id: None },
+            FederatedItemRef {
+                user_id: None,
+                state: Default::default(),
+                server_id: "nas".into(),
+                server_name: "NAS".into(),
+                item_id: "a1".into(),
+                series_id: None,
+                season_id: None,
+            },
+            FederatedItemRef {
+                user_id: None,
+                state: Default::default(),
+                server_id: "nas".into(),
+                server_name: "NAS".into(),
+                item_id: "a2".into(),
+                series_id: None,
+                season_id: None,
+            },
         ];
         assert_eq!(item.server_count(), 1);
         item.merged_origins.push(FederatedItemRef {
             user_id: None,
             state: Default::default(),
-            server_id: "cloud".into(), server_name: "Cloud".into(), item_id: "b1".into(), series_id: None, season_id: None,
+            server_id: "cloud".into(),
+            server_name: "Cloud".into(),
+            item_id: "b1".into(),
+            series_id: None,
+            season_id: None,
         });
         assert_eq!(item.server_count(), 2);
     }
@@ -3022,11 +3128,25 @@ mod tests {
             });
             item
         };
-        let s1 = vec![ep("e1", true), ep("e2", false), ep("e3", true), ep("e4", true)];
+        let s1 = vec![
+            ep("e1", true),
+            ep("e2", false),
+            ep("e3", true),
+            ep("e4", true),
+        ];
         let s2 = vec![ep("s2e1", false), ep("s2e2", true)];
-        assert_eq!(next_episode_after(None, "e1", &s1, Some(&s2)).map(|e| e.id.as_str()), Some("e3"));
-        assert_eq!(next_episode_after(None, "e3", &s1, Some(&s2)).map(|e| e.id.as_str()), Some("e4"));
-        assert_eq!(next_episode_after(None, "e4", &s1, Some(&s2)).map(|e| e.id.as_str()), Some("s2e2"));
+        assert_eq!(
+            next_episode_after(None, "e1", &s1, Some(&s2)).map(|e| e.id.as_str()),
+            Some("e3")
+        );
+        assert_eq!(
+            next_episode_after(None, "e3", &s1, Some(&s2)).map(|e| e.id.as_str()),
+            Some("e4")
+        );
+        assert_eq!(
+            next_episode_after(None, "e4", &s1, Some(&s2)).map(|e| e.id.as_str()),
+            Some("s2e2")
+        );
         assert!(next_episode_after(None, "e4", &s1, None).is_none());
         assert!(next_episode_after(None, "nope", &s1, Some(&s2)).is_none());
     }
@@ -3034,9 +3154,16 @@ mod tests {
     #[test]
     fn per_show_intro_choice_overrides_the_global_setting() {
         let mut prefs = UserMediaPreferences::default();
-        let choice = |auto_skip| SeriesIntroChoice { series_name: "Show".into(), auto_skip };
-        prefs.series_intro_choices.insert("always".into(), choice(true));
-        prefs.series_intro_choices.insert("never".into(), choice(false));
+        let choice = |auto_skip| SeriesIntroChoice {
+            series_name: "Show".into(),
+            auto_skip,
+        };
+        prefs
+            .series_intro_choices
+            .insert("always".into(), choice(true));
+        prefs
+            .series_intro_choices
+            .insert("never".into(), choice(false));
 
         assert!(prefs.auto_skip_intros_for(Some("always")));
         assert!(!prefs.auto_skip_intros_for(Some("never")));
@@ -3059,8 +3186,16 @@ mod tests {
     #[test]
     fn skip_prompt_covers_the_segment_until_its_last_second() {
         let segs = [
-            MediaSegment { kind: MediaSegmentKind::Recap, start_secs: 0.0, end_secs: 45.0 },
-            MediaSegment { kind: MediaSegmentKind::Intro, start_secs: 60.0, end_secs: 150.0 },
+            MediaSegment {
+                kind: MediaSegmentKind::Recap,
+                start_secs: 0.0,
+                end_secs: 45.0,
+            },
+            MediaSegment {
+                kind: MediaSegmentKind::Intro,
+                start_secs: 60.0,
+                end_secs: 150.0,
+            },
         ];
         assert_eq!(active_skip_segment(&segs, 0.0), Some(0));
         assert_eq!(active_skip_segment(&segs, 43.9), Some(0));
@@ -3072,7 +3207,14 @@ mod tests {
         assert_eq!(active_skip_segment(&[], 10.0), None);
     }
 
-    fn remote(url: &str, w: i32, h: i32, rating: Option<f32>, votes: Option<i32>, kind: Option<&str>) -> RemoteImageItem {
+    fn remote(
+        url: &str,
+        w: i32,
+        h: i32,
+        rating: Option<f32>,
+        votes: Option<i32>,
+        kind: Option<&str>,
+    ) -> RemoteImageItem {
         RemoteImageItem {
             provider_name: Some("TheMovieDb".into()),
             url: url.into(),
@@ -3113,7 +3255,10 @@ mod tests {
 
         let score = remote("t", 1000, 1500, Some(5.318), Some(1), Some("Score"));
         assert_eq!(score.rating_label().as_deref(), Some("5.3 • 1 vote"));
-        assert_eq!(remote("u", 1, 1, Some(0.0), Some(0), None).rating_label(), None);
+        assert_eq!(
+            remote("u", 1, 1, Some(0.0), Some(0), None).rating_label(),
+            None
+        );
     }
 
     #[test]
@@ -3126,7 +3271,10 @@ mod tests {
         ];
         assert_eq!(preview_aspect_ratio(&posters, "Primary"), 2.0 / 3.0);
 
-        let stills = vec![remote("e", 1920, 1080, None, None, None), remote("f", 1280, 720, None, None, None)];
+        let stills = vec![
+            remote("e", 1920, 1080, None, None, None),
+            remote("f", 1280, 720, None, None, None),
+        ];
         assert_eq!(preview_aspect_ratio(&stills, "Primary"), 16.0 / 9.0);
 
         let banners = vec![remote("g", 1000, 185, None, None, None)];
@@ -3138,11 +3286,31 @@ mod tests {
 
     #[test]
     fn tmdb_previews_use_a_smaller_size() {
-        let item = remote("https://image.tmdb.org/t/p/original/abc.jpg", 2000, 3000, None, None, None);
-        assert_eq!(item.preview_url(), "https://image.tmdb.org/t/p/w500/abc.jpg");
-        let other = remote("https://assets.fanart.tv/fanart/movies/1/a.jpg", 1000, 1426, None, None, None);
+        let item = remote(
+            "https://image.tmdb.org/t/p/original/abc.jpg",
+            2000,
+            3000,
+            None,
+            None,
+            None,
+        );
+        assert_eq!(
+            item.preview_url(),
+            "https://image.tmdb.org/t/p/w500/abc.jpg"
+        );
+        let other = remote(
+            "https://assets.fanart.tv/fanart/movies/1/a.jpg",
+            1000,
+            1426,
+            None,
+            None,
+            None,
+        );
         assert_eq!(other.preview_url(), other.url);
-        let thumbed = RemoteImageItem { thumbnail_url: Some("https://x/preview.jpg".into()), ..other };
+        let thumbed = RemoteImageItem {
+            thumbnail_url: Some("https://x/preview.jpg".into()),
+            ..other
+        };
         assert_eq!(thumbed.preview_url(), "https://x/preview.jpg");
     }
 
@@ -3461,12 +3629,7 @@ mod tests {
                 "view-b".into(),
                 "view-a".into(),
             ],
-            nav_view_order: vec![
-                "v1".into(),
-                "  ".into(),
-                "v1".into(),
-                "v2".into(),
-            ],
+            nav_view_order: vec!["v1".into(), "  ".into(), "v1".into(), "v2".into()],
         };
         let norm = dirty.normalized();
         assert_eq!(norm.hidden_nav_views, vec!["view-b", "view-a"]);

@@ -1,13 +1,15 @@
+use crate::ui::widgets::ellipsis_text::ellipsis;
 use gpui::{
     CursorStyle, Entity, IntoElement, MouseButton, ScrollHandle, SharedString, div,
     linear_color_stop, linear_gradient, prelude::*, px,
 };
-use crate::ui::widgets::ellipsis_text::ellipsis;
 
 use crate::backend::models::MediaItem;
 use crate::ui::app_state::{ContextMenuState, CrustyFinState, HomeRow};
 use crate::ui::icons::{IconName, icon};
-use crate::ui::theme::{DisplayMetrics, colors, hover_glow, hover_pill_layer, lerp_f32, lerp_hsla, radii};
+use crate::ui::theme::{
+    DisplayMetrics, colors, hover_glow, hover_pill_layer, lerp_f32, lerp_hsla, radii,
+};
 use crate::ui::transitions;
 use crate::ui::widgets::cover_image::cover_img;
 use crate::ui::widgets::scroll_controls::horizontal_scroll_arrows;
@@ -18,11 +20,9 @@ use crate::ui::widgets::scroll_controls::horizontal_scroll_arrows;
 /// (the series vertical poster) from normalization; prefer `backdrop_url` when available so
 /// landscape cards avoid cropping a vertical series poster.
 pub(crate) fn landscape_thumbnail_urls(item: &MediaItem) -> (String, String) {
-    let primary_thumb = item
-        .thumb_url
-        .as_deref()
-        .map(str::trim)
-        .filter(|u| !u.is_empty() && (*u != item.poster_url.trim() || item.backdrop_url.trim().is_empty()));
+    let primary_thumb = item.thumb_url.as_deref().map(str::trim).filter(|u| {
+        !u.is_empty() && (*u != item.poster_url.trim() || item.backdrop_url.trim().is_empty())
+    });
     let primary = primary_thumb
         .or_else(|| {
             let bd = item.backdrop_url.trim();

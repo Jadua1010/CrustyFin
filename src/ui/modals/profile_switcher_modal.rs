@@ -40,7 +40,11 @@ enum ProfileViewMode {
 #[derive(Debug, Clone)]
 enum ServerPingState {
     Checking,
-    Online { ms: u64, version: String, is_local: bool },
+    Online {
+        ms: u64,
+        version: String,
+        is_local: bool,
+    },
     Offline,
 }
 
@@ -102,7 +106,9 @@ fn user_of(profile: &JellyfinSession) -> JellyfinPublicUser {
 /// Whether an address sends passwords unencrypted over the internet.
 fn is_plain_http_off_lan(raw: &str) -> bool {
     let url = normalize_server_url(raw.trim());
-    !url.is_empty() && url.to_ascii_lowercase().starts_with("http://") && !is_probable_local_url(&url)
+    !url.is_empty()
+        && url.to_ascii_lowercase().starts_with("http://")
+        && !is_probable_local_url(&url)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -115,7 +121,12 @@ enum Btn {
 
 fn button(id: impl Into<ElementId>, kind: Btn) -> Stateful<Div> {
     let (bg, hover, border, fg) = match kind {
-        Btn::Primary => (colors::accent(), colors::accent_hover(), colors::accent(), colors::on_accent()),
+        Btn::Primary => (
+            colors::accent(),
+            colors::accent_hover(),
+            colors::accent(),
+            colors::on_accent(),
+        ),
         Btn::Plain => (
             colors::pill_surface(),
             colors::pill_hover(),
@@ -211,7 +222,11 @@ fn switch(id: &'static str, on: bool) -> Stateful<Div> {
             div()
                 .text_size(px(ft(12.)))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(if on { colors::emerald_light() } else { colors::text_muted() })
+                .text_color(if on {
+                    colors::emerald_light()
+                } else {
+                    colors::text_muted()
+                })
                 .child(if on { "On" } else { "Off" }),
         )
         .child(
@@ -220,7 +235,11 @@ fn switch(id: &'static str, on: bool) -> Stateful<Div> {
                 .h(px(22.))
                 .p(px(3.))
                 .rounded(radii::pill())
-                .bg(if on { colors::emerald() } else { colors::border_medium() })
+                .bg(if on {
+                    colors::emerald()
+                } else {
+                    colors::border_medium()
+                })
                 .flex()
                 .items_center()
                 .when(on, |track| track.justify_end())
@@ -351,7 +370,7 @@ impl ProfileSwitcherModal {
         });
         let srv_addr_input = cx.new(|cx| {
             TextInput::new(cx)
-                .with_placeholder("http://192.168.1.100:8096 or https://jellyfin.example.com")
+                .with_placeholder(crate::backend::REQUIRED_JELLYFIN_URL)
                 .monospace(true)
                 .text_size(px(ft(13.)))
         });
@@ -399,10 +418,9 @@ impl ProfileSwitcherModal {
                 .cloned()
         });
         // A sign-in the server rejected opens straight on that profile's password.
-        let reauth = state
-            .active_session
-            .clone()
-            .filter(|_| state.session_auth_failed && requested.is_none() && active_server.is_some());
+        let reauth = state.active_session.clone().filter(|_| {
+            state.session_auth_failed && requested.is_none() && active_server.is_some()
+        });
 
         let mut modal = Self {
             app_state,
@@ -608,7 +626,9 @@ impl ProfileSwitcherModal {
 
     fn back(&mut self, cx: &mut Context<Self>) {
         match self.mode {
-            ProfileViewMode::Password | ProfileViewMode::ManualLogin | ProfileViewMode::QuickConnect
+            ProfileViewMode::Password
+            | ProfileViewMode::ManualLogin
+            | ProfileViewMode::QuickConnect
                 if !self.is_logging_in =>
             {
                 self.qc_epoch = self.qc_epoch.wrapping_add(1);
@@ -676,7 +696,12 @@ impl ProfileSwitcherModal {
     }
 
     /// Ask for the password of a saved profile whose sign-in no longer works.
-    fn reauthenticate(&mut self, profile: &JellyfinSession, cx: &mut Context<Self>, window: &mut Window) {
+    fn reauthenticate(
+        &mut self,
+        profile: &JellyfinSession,
+        cx: &mut Context<Self>,
+        window: &mut Window,
+    ) {
         let server = self
             .app_state
             .read(cx)
@@ -698,7 +723,12 @@ impl ProfileSwitcherModal {
         cx.notify();
     }
 
-    fn open_server_form(&mut self, edit: Option<JellyfinServer>, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_server_form(
+        &mut self,
+        edit: Option<JellyfinServer>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (addr, alt, name) = match edit.as_ref() {
             Some(srv) => {
                 let (l, r) = srv.normalized_endpoints();
@@ -707,7 +737,11 @@ impl ProfileSwitcherModal {
                     None => (r, None, srv.name.clone()),
                 }
             }
-            None => (None, None, String::new()),
+            None => (
+                Some(crate::backend::REQUIRED_JELLYFIN_URL.to_string()),
+                None,
+                "Jadua Media".to_string(),
+            ),
         };
         let set = |input: &Entity<TextInput>, text: Option<String>, cx: &mut Context<Self>| {
             input.update(cx, |i, cx| match text {
@@ -717,7 +751,11 @@ impl ProfileSwitcherModal {
         };
         set(&self.srv_addr_input, addr, cx);
         set(&self.srv_alt_input, alt, cx);
-        set(&self.srv_name_input, Some(name).filter(|n| !n.is_empty()), cx);
+        set(
+            &self.srv_name_input,
+            Some(name).filter(|n| !n.is_empty()),
+            cx,
+        );
         self.srv_addr_input.update(cx, |i, _| i.focus(window));
         self.error_msg = None;
         self.delete_confirm_server_id = None;
@@ -1027,6 +1065,18 @@ impl ProfileSwitcherModal {
         let raw_addr = self.srv_addr_input.read(cx).text().trim().to_string();
         let raw_alt = self.srv_alt_input.read(cx).text().trim().to_string();
         let name = self.srv_name_input.read(cx).text().trim().to_string();
+        if !crate::backend::normalizer::server_urls_equal(
+            &raw_addr,
+            crate::backend::REQUIRED_JELLYFIN_URL,
+        ) || !raw_alt.is_empty()
+        {
+            self.error_msg = Some(format!(
+                "Jadua Media only connects to {}.",
+                crate::backend::REQUIRED_JELLYFIN_URL
+            ));
+            cx.notify();
+            return;
+        }
         let (local_ep, remote_ep) =
             match crate::backend::normalizer::validate_dual_endpoints(&raw_addr, &raw_alt) {
                 Ok(eps) => eps,
@@ -1314,8 +1364,12 @@ impl Render for ProfileSwitcherModal {
                             .gap(px(14.))
                             .when(!on_home, |r| {
                                 r.child(
-                                    icon_button("pm-back", IconName::ArrowLeft, colors::text_primary())
-                                        .on_click(cx.listener(|this, _, _, cx| this.back(cx))),
+                                    icon_button(
+                                        "pm-back",
+                                        IconName::ArrowLeft,
+                                        colors::text_primary(),
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| this.back(cx))),
                                 )
                             })
                             .when(on_home, |r| {
@@ -1358,13 +1412,19 @@ impl Render for ProfileSwitcherModal {
                             )
                             .when(has_session, |r| {
                                 r.child(
-                                    icon_button("pm-close-btn", IconName::X, colors::text_secondary())
-                                        .on_click(cx.listener(|this, _, _, cx| {
+                                    icon_button(
+                                        "pm-close-btn",
+                                        IconName::X,
+                                        colors::text_secondary(),
+                                    )
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
                                             this.app_state.update(cx, |s, cx| {
                                                 s.active_modal = None;
                                                 cx.notify();
                                             });
-                                        })),
+                                        },
+                                    )),
                                 )
                             }),
                     )
@@ -1647,7 +1707,12 @@ impl ProfileSwitcherModal {
                     .saved_profiles
                     .iter()
                     .any(|p| srv.matches_url(&p.server_url) && !p.token.is_empty());
-                (srv.clone(), st.server_display_label(srv), is_active, signed_in)
+                (
+                    srv.clone(),
+                    st.server_display_label(srv),
+                    is_active,
+                    signed_in,
+                )
             })
             .collect();
         // The server in use first, as the profile list puts the signed-in profile first.
@@ -1658,16 +1723,7 @@ impl ProfileSwitcherModal {
             .flex()
             .flex_col()
             .gap(px(8.))
-            .child(
-                section_header("SERVERS").child(
-                    button("pm-add-server-btn", Btn::Plain)
-                        .child(icon(IconName::Plus, 13., colors::text_primary()))
-                        .child("Add server")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_server_form(None, window, cx);
-                        })),
-                ),
-            )
+            .child(section_header("JADUA SERVER"))
             .children(rows.into_iter().map(|(srv, label, is_active, signed_in)| {
                 let (local_ep, remote_ep) = srv.normalized_endpoints();
                 let addresses = [local_ep, remote_ep]
@@ -1679,14 +1735,20 @@ impl ProfileSwitcherModal {
                     Some(ServerPingState::Online { ms, is_local, .. }) => (
                         format!(
                             "Online · {ms} ms · {}",
-                            if *is_local { "home network" } else { "internet" }
+                            if *is_local {
+                                "home network"
+                            } else {
+                                "internet"
+                            }
                         ),
                         colors::emerald_light(),
                         colors::emerald_tint(),
                     ),
-                    Some(ServerPingState::Offline) => {
-                        ("Offline".to_string(), colors::red_light(), colors::red_tint())
-                    }
+                    Some(ServerPingState::Offline) => (
+                        "Offline".to_string(),
+                        colors::red_light(),
+                        colors::red_tint(),
+                    ),
                     _ => (
                         "Checking…".to_string(),
                         colors::text_muted(),
@@ -1784,11 +1846,16 @@ impl ProfileSwitcherModal {
                     })
                     .when(!signed_in, |r| {
                         r.child(
-                            button(SharedString::from(format!("srv-signin-{sid}")), Btn::Primary)
-                                .child("Sign in")
-                                .on_click(cx.listener(move |this, _, _, cx| {
+                            button(
+                                SharedString::from(format!("srv-signin-{sid}")),
+                                Btn::Primary,
+                            )
+                            .child("Sign in")
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
                                     this.select_target_server(sign_in_srv.clone(), true, cx);
-                                })),
+                                },
+                            )),
                         )
                     })
                     .child(
@@ -1797,9 +1864,11 @@ impl ProfileSwitcherModal {
                             IconName::Edit3,
                             colors::text_secondary(),
                         )
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.open_server_form(Some(edit_srv.clone()), window, cx);
-                        })),
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.open_server_form(Some(edit_srv.clone()), window, cx);
+                            },
+                        )),
                     )
             }))
     }
@@ -2043,7 +2112,11 @@ impl ProfileSwitcherModal {
         let saved_here: Vec<JellyfinSession> = st
             .saved_profiles
             .iter()
-            .filter(|p| target.as_ref().is_some_and(|s| s.matches_url(&p.server_url)))
+            .filter(|p| {
+                target
+                    .as_ref()
+                    .is_some_and(|s| s.matches_url(&p.server_url))
+            })
             .cloned()
             .collect();
         let mut people = self.public_users.clone();
@@ -2063,7 +2136,10 @@ impl ProfileSwitcherModal {
             .into_iter()
             .map(|u| {
                 let is_cur = active.as_ref().is_some_and(|a| {
-                    a.user_id == u.id && target.as_ref().is_some_and(|s| s.matches_url(&a.server_url))
+                    a.user_id == u.id
+                        && target
+                            .as_ref()
+                            .is_some_and(|s| s.matches_url(&a.server_url))
                 });
                 let saved = saved_here
                     .iter()
@@ -2427,12 +2503,23 @@ impl ProfileSwitcherModal {
                     .border_color(colors::border_medium())
                     .flex()
                     .items_center()
-                    .child(div().flex_1().h_full().flex().items_center().child(self.pass_input.clone())),
+                    .child(
+                        div()
+                            .flex_1()
+                            .h_full()
+                            .flex()
+                            .items_center()
+                            .child(self.pass_input.clone()),
+                    ),
             )
             .child(
                 button("pm-pw-submit", Btn::Primary)
                     .px(px(28.))
-                    .child(if self.is_logging_in { "Signing in…" } else { "Sign in" })
+                    .child(if self.is_logging_in {
+                        "Signing in…"
+                    } else {
+                        "Sign in"
+                    })
                     .on_click(cx.listener(|this, _, _, cx| this.submit_password_login(cx))),
             )
             .into_any_element()
@@ -2451,7 +2538,11 @@ impl ProfileSwitcherModal {
                 div().flex().justify_end().child(
                     button("pm-man-go", Btn::Primary)
                         .px(px(24.))
-                        .child(if self.is_logging_in { "Signing in…" } else { "Sign in" })
+                        .child(if self.is_logging_in {
+                            "Signing in…"
+                        } else {
+                            "Sign in"
+                        })
                         .on_click(cx.listener(|this, _, _, cx| this.submit_manual_login(cx))),
                 ),
             )
@@ -2469,16 +2560,20 @@ impl ProfileSwitcherModal {
             .flex_col()
             .gap(px(16.))
             .when_some(self.error_msg.clone(), |col, err| col.child(error_box(err)))
-            .child(field("Server address", self.srv_addr_input.clone(), None))
+            .child(field(
+                "Jadua Media server address",
+                self.srv_addr_input.clone(),
+                Some("This player is locked to the Jadua Media Jellyfin server."),
+            ))
             .child(field(
                 "Name",
                 self.srv_name_input.clone(),
-                Some("Optional. How the server appears in CrustyFin."),
+                Some("Optional display name for this service."),
             ))
             .child(field(
                 "Other address",
                 self.srv_alt_input.clone(),
-                Some("Optional. If you reach this server differently at home and away (say 192.168.1.20 and jellyfin.example.com), add the other one. CrustyFin uses the home address when it can."),
+                Some("Alternate server addresses are not supported."),
             ))
             .when(insecure, |col| {
                 col.child(

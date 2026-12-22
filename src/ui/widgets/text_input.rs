@@ -1,12 +1,11 @@
 #![allow(dead_code)]
 
 use gpui::{
-    App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler,
-    Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId,
-    Hsla, IntoElement, KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, PaintQuad, Pixels, Point, Render, ShapedLine, SharedString, Style,
-    TextRun, UTF16Selection, Window, actions, div, fill, point, prelude::*, px, relative,
-    rgba, size,
+    App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler, Entity,
+    EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, Hsla, IntoElement,
+    KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad,
+    Pixels, Point, Render, ShapedLine, SharedString, Style, TextRun, UTF16Selection, Window,
+    actions, div, fill, point, prelude::*, px, relative, rgba, size,
 };
 use std::ops::Range;
 use std::rc::Rc;
@@ -461,7 +460,12 @@ impl TextInput {
         self.replace_text_in_range(None, "", window, cx);
     }
 
-    fn delete_word_left(&mut self, _: &DeleteWordLeft, window: &mut Window, cx: &mut Context<Self>) {
+    fn delete_word_left(
+        &mut self,
+        _: &DeleteWordLeft,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.selected_range.is_empty() {
             let target = if self.is_password {
                 0
@@ -473,7 +477,12 @@ impl TextInput {
         self.replace_text_in_range(None, "", window, cx);
     }
 
-    fn delete_word_right(&mut self, _: &DeleteWordRight, window: &mut Window, cx: &mut Context<Self>) {
+    fn delete_word_right(
+        &mut self,
+        _: &DeleteWordRight,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.selected_range.is_empty() {
             let target = if self.is_password {
                 self.content.len()
@@ -572,12 +581,7 @@ impl TextInput {
         self.is_selecting = false;
     }
 
-    fn on_mouse_move(
-        &mut self,
-        event: &MouseMoveEvent,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn on_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
         if self.is_selecting {
             self.select_to(self.index_for_mouse_position(event.position), cx);
         }
@@ -694,8 +698,16 @@ impl EntityInputHandler for TextInput {
             .unwrap_or(self.selected_range.clone());
         let start = raw_range.start.min(raw_range.end).min(self.content.len());
         let end = raw_range.start.max(raw_range.end).min(self.content.len());
-        let start = if self.content.is_char_boundary(start) { start } else { 0 };
-        let end = if self.content.is_char_boundary(end) { end } else { self.content.len() };
+        let start = if self.content.is_char_boundary(start) {
+            start
+        } else {
+            0
+        };
+        let end = if self.content.is_char_boundary(end) {
+            end
+        } else {
+            self.content.len()
+        };
         let range = start.min(end)..start.max(end);
 
         let clean_insert = new_text.replace(['\r', '\n'], "");
@@ -728,8 +740,16 @@ impl EntityInputHandler for TextInput {
             .unwrap_or(self.selected_range.clone());
         let start = raw_range.start.min(raw_range.end).min(self.content.len());
         let end = raw_range.start.max(raw_range.end).min(self.content.len());
-        let start = if self.content.is_char_boundary(start) { start } else { 0 };
-        let end = if self.content.is_char_boundary(end) { end } else { self.content.len() };
+        let start = if self.content.is_char_boundary(start) {
+            start
+        } else {
+            0
+        };
+        let end = if self.content.is_char_boundary(end) {
+            end
+        } else {
+            self.content.len()
+        };
         let range = start.min(end)..start.max(end);
 
         let clean_insert = new_text.replace(['\r', '\n'], "");
@@ -770,7 +790,8 @@ impl EntityInputHandler for TextInput {
     ) -> Option<Bounds<Pixels>> {
         let line = self.last_layout.as_ref()?;
         let range = self.range_from_utf16(&range_utf16);
-        let d_start = content_offset_to_display_offset(&self.content, range.start, self.is_password);
+        let d_start =
+            content_offset_to_display_offset(&self.content, range.start, self.is_password);
         let d_end = content_offset_to_display_offset(&self.content, range.end, self.is_password);
         let origin_x = self.text_origin_x(&bounds, line);
         let start_x = line.x_for_index(d_start);
@@ -1020,10 +1041,7 @@ impl Element for TextInputCanvas {
             let ex = origin_x + line.x_for_index(d_sel_end);
             (
                 Some(fill(
-                    Bounds::from_corners(
-                        point(sx, bounds.top()),
-                        point(ex, bounds.bottom()),
-                    ),
+                    Bounds::from_corners(point(sx, bounds.top()), point(ex, bounds.bottom())),
                     theme::colors::input_selection(),
                 )),
                 None,
@@ -1085,9 +1103,10 @@ impl Element for TextInputCanvas {
         let _ = line.paint(line_origin, line_height, window, cx);
 
         if let Some(cursor) = prepaint.cursor.take()
-            && (!is_empty || is_focused) {
-                window.paint_quad(cursor);
-            }
+            && (!is_empty || is_focused)
+        {
+            window.paint_quad(cursor);
+        }
 
         self.entity.update(cx, |this, _| {
             this.last_layout = Some(line);
@@ -1101,7 +1120,11 @@ pub fn build_masked_text(content: &str) -> String {
     "•".repeat(count)
 }
 
-pub fn content_offset_to_display_offset(content: &str, content_offset: usize, is_password: bool) -> usize {
+pub fn content_offset_to_display_offset(
+    content: &str,
+    content_offset: usize,
+    is_password: bool,
+) -> usize {
     let mut clamped = content_offset.min(content.len());
     // Never slice inside a multi-byte character (a stale offset after an edit would panic).
     while clamped > 0 && !content.is_char_boundary(clamped) {
@@ -1114,7 +1137,11 @@ pub fn content_offset_to_display_offset(content: &str, content_offset: usize, is
     prefix.graphemes(true).count() * '•'.len_utf8()
 }
 
-pub fn display_offset_to_content_offset(content: &str, display_offset: usize, is_password: bool) -> usize {
+pub fn display_offset_to_content_offset(
+    content: &str,
+    display_offset: usize,
+    is_password: bool,
+) -> usize {
     if !is_password {
         let mut idx = display_offset.min(content.len());
         while idx > 0 && !content.is_char_boundary(idx) {
@@ -1231,12 +1258,14 @@ pub fn word_range_at(content: &str, offset: usize) -> Range<usize> {
     };
     let mut ch_at = content[anchor_idx..].chars().next().unwrap_or(' ');
     let mut start = anchor_idx;
-    if ch_at.is_whitespace() && anchor_idx > 0
+    if ch_at.is_whitespace()
+        && anchor_idx > 0
         && let Some((prev_i, prev_ch)) = content[..anchor_idx].char_indices().next_back()
-            && !prev_ch.is_whitespace() {
-                start = prev_i;
-                ch_at = prev_ch;
-            }
+        && !prev_ch.is_whitespace()
+    {
+        start = prev_i;
+        ch_at = prev_ch;
+    }
     if ch_at.is_whitespace() {
         while start > 0 {
             let Some((pi, pch)) = content[..start].char_indices().next_back() else {
@@ -1301,7 +1330,10 @@ mod tests {
             let roundtrip = utf16_offset_to_utf8(text, u16_pos);
             assert_eq!(roundtrip, byte_idx);
         }
-        assert_eq!(utf16_offset_to_utf8(text, utf8_offset_to_utf16(text, text.len())), text.len());
+        assert_eq!(
+            utf16_offset_to_utf8(text, utf8_offset_to_utf16(text, text.len())),
+            text.len()
+        );
     }
 
     #[test]
@@ -1309,9 +1341,18 @@ mod tests {
         let secret = "p@ssword123";
         let masked = build_masked_text(secret);
         assert_eq!(masked, "•••••••••••");
-        assert_eq!(content_offset_to_display_offset(secret, 4, true), 4 * '•'.len_utf8());
-        assert_eq!(display_offset_to_content_offset(secret, 4 * '•'.len_utf8(), true), 4);
-        assert_eq!(display_offset_to_content_offset(secret, masked.len(), true), secret.len());
+        assert_eq!(
+            content_offset_to_display_offset(secret, 4, true),
+            4 * '•'.len_utf8()
+        );
+        assert_eq!(
+            display_offset_to_content_offset(secret, 4 * '•'.len_utf8(), true),
+            4
+        );
+        assert_eq!(
+            display_offset_to_content_offset(secret, masked.len(), true),
+            secret.len()
+        );
     }
 
     #[test]

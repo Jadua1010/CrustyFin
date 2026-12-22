@@ -25,7 +25,8 @@ struct TransitionStore {
     frame: u64,
 }
 
-static STORE: LazyLock<Mutex<TransitionStore>> = LazyLock::new(|| Mutex::new(TransitionStore::default()));
+static STORE: LazyLock<Mutex<TransitionStore>> =
+    LazyLock::new(|| Mutex::new(TransitionStore::default()));
 
 fn ease_out_quint(t: f32) -> f32 {
     let u = 1.0 - t.clamp(0.0, 1.0);
@@ -137,8 +138,8 @@ pub fn set_target(key: &str, target: f32, duration_ms: u64, window: &mut Window,
                                 } else {
                                     (elapsed / entry.duration_ms as f32).clamp(0.0, 1.0)
                                 };
-                                entry.current =
-                                    entry.start + (entry.target - entry.start) * ease_out_quint(raw_t);
+                                entry.current = entry.start
+                                    + (entry.target - entry.start) * ease_out_quint(raw_t);
                                 if raw_t >= 1.0 {
                                     entry.current = entry.target;
                                 } else {
@@ -147,7 +148,9 @@ pub fn set_target(key: &str, target: f32, duration_ms: u64, window: &mut Window,
                             }
                         }
                         if !moving {
-                            store.entries.retain(|_, e| e.target > 0.001 || e.current > 0.001);
+                            store
+                                .entries
+                                .retain(|_, e| e.target > 0.001 || e.current > 0.001);
                             store.ticker_active = false;
                         }
                         moving
@@ -341,9 +344,10 @@ pub fn animate_horizontal_scroll(
                 if raw_t >= 1.0 {
                     let mut store = HSCROLL_STORE.lock().unwrap_or_else(|e| e.into_inner());
                     if let Some(e) = store.get_mut(&key_owned)
-                        && e.generation == my_gen {
-                            e.duration_ms = 0;
-                        }
+                        && e.generation == my_gen
+                    {
+                        e.duration_ms = 0;
+                    }
                     let _ = cx.update(|w, _| w.refresh());
                     break;
                 }
@@ -403,7 +407,10 @@ mod tests {
     #[test]
     fn horizontal_scroll_target_clamps_and_accumulates() {
         // Nothing scrollable
-        assert_eq!(compute_horizontal_scroll_target(0.0, None, 400.0, 0.0), None);
+        assert_eq!(
+            compute_horizontal_scroll_target(0.0, None, 400.0, 0.0),
+            None
+        );
         // At start scrolling left -> no-op
         assert_eq!(
             compute_horizontal_scroll_target(0.0, None, -400.0, 1200.0),

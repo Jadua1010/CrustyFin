@@ -1,5 +1,5 @@
 #!/bin/sh
-# Installs CrustyFin for the current user: the `crustyfin` command, an app menu entry and the
+# Installs Jadua Media for the current user: the `crustyfin` command, an app menu entry and the
 # dock icon. Run it from the extracted release folder. `./install.sh --uninstall` removes them.
 set -eu
 
@@ -20,7 +20,7 @@ refresh_menus() {
 if [ "${1:-}" = "--uninstall" ]; then
 	rm -f "$bin" "$icon" "$app_id_icon" "$launcher"
 	refresh_menus
-	echo "CrustyFin removed. Your settings and sign-ins were kept."
+	echo "Jadua Media removed. Your settings and sign-ins were kept."
 	exit 0
 fi
 
@@ -37,4 +37,4 @@ sed -e "s|^Exec=.*|Exec=\"$(escape "$bin")\"|" \
 chmod 644 "$launcher"
 refresh_menus
 
-echo "CrustyFin installed. Open it from your app menu, or run: $bin"
+echo "Jadua Media installed. Open it from your app menu, or run: $bin"

@@ -80,7 +80,10 @@ fn find_managed_mpv_binary() -> Option<String> {
     let candidates = [dir.join("mpv.exe")];
     #[cfg(target_os = "macos")]
     let candidates = [
-        dir.join("mpv.app").join("Contents").join("MacOS").join("mpv"),
+        dir.join("mpv.app")
+            .join("Contents")
+            .join("MacOS")
+            .join("mpv"),
         dir.join("mpv"),
     ];
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
@@ -193,9 +196,10 @@ fn find_system_mpv_binary() -> Option<String> {
     cmd.arg("--version");
     configure_hidden_command(&mut cmd);
     if let Ok(output) = cmd.output()
-        && output.status.success() {
-            return Some("mpv".to_string());
-        }
+        && output.status.success()
+    {
+        return Some("mpv".to_string());
+    }
 
     None
 }
@@ -481,7 +485,11 @@ fn parse_mpv_version_line(stdout: &str) -> Option<String> {
     }
     for tok in first.split_whitespace() {
         let cleaned = tok.trim_start_matches(['v', 'V']);
-        if cleaned.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false)
+        if cleaned
+            .chars()
+            .next()
+            .map(|c| c.is_ascii_digit())
+            .unwrap_or(false)
             && cleaned.contains('.')
         {
             return Some(format!("v{}", cleaned));
@@ -620,7 +628,10 @@ pub async fn check_latest_libmpv_release() -> Result<MpvReleaseInfo> {
         .context("Failed reaching mpv-player/mpv on GitHub")?;
 
     if !resp.status().is_success() {
-        bail!("GitHub libmpv release check failed (HTTP {})", resp.status());
+        bail!(
+            "GitHub libmpv release check failed (HTTP {})",
+            resp.status()
+        );
     }
 
     let release: GhReleaseResponse = resp
@@ -657,7 +668,10 @@ fn pick_libmpv_windows_asset(assets: &[GhReleaseAsset]) -> Option<&GhReleaseAsse
         .iter()
         .find(|a| {
             let l = a.name.to_ascii_lowercase();
-            l.starts_with("libmpv-") && l.contains(arch) && l.contains("-lgpl") && l.ends_with(".zip")
+            l.starts_with("libmpv-")
+                && l.contains(arch)
+                && l.contains("-lgpl")
+                && l.ends_with(".zip")
         })
         .or_else(|| {
             assets.iter().find(|a| {
@@ -724,7 +738,10 @@ fn replace_file_atomically(staged: &Path, dest: &Path) -> Result<()> {
     let _ = std::fs::remove_file(&old);
     if dest.exists() {
         std::fs::rename(dest, &old).with_context(|| {
-            format!("Failed replacing {} (close any player using it and retry)", dest.display())
+            format!(
+                "Failed replacing {} (close any player using it and retry)",
+                dest.display()
+            )
         })?;
     }
     if let Err(e) = std::fs::rename(staged, dest) {
@@ -797,7 +814,9 @@ pub async fn install_or_update_libmpv(release: &MpvReleaseInfo) -> Result<Inbuil
             .unwrap_or_else(|| "brew".to_string());
         let brew_clone = brew.clone();
         let out = tokio::task::spawn_blocking(move || {
-            let res = Command::new(&brew_clone).args(["install", "mpv"]).output()?;
+            let res = Command::new(&brew_clone)
+                .args(["install", "mpv"])
+                .output()?;
             if !res.status.success() {
                 let _ = Command::new(&brew_clone).args(["upgrade", "mpv"]).output();
             }
@@ -1037,7 +1056,9 @@ fn install_macos_mpv_zip(zip_path: &Path, tmp_dir: &Path) -> Result<()> {
         .arg(&staged_app)
         .status();
     if !verify_status.map(|s| s.success()).unwrap_or(false) {
-        log::warn!("Downloaded macOS mpv.app is unsigned or failed strict codesign check; leaving quarantine intact");
+        log::warn!(
+            "Downloaded macOS mpv.app is unsigned or failed strict codesign check; leaving quarantine intact"
+        );
     }
 
     let target_dir = managed_mpv_dir();
@@ -1118,7 +1139,11 @@ pub fn parse_mpv_ipc_response_line(line: &str, out: &mut ExternalMpvIpcState) ->
     if ok {
         match req_id {
             1 => {
-                if let Some(pos) = v.get("data").and_then(|d| d.as_f64()).filter(|p| p.is_finite()) {
+                if let Some(pos) = v
+                    .get("data")
+                    .and_then(|d| d.as_f64())
+                    .filter(|p| p.is_finite())
+                {
                     out.position_secs = Some(pos.max(0.0));
                 }
             }
@@ -1128,7 +1153,11 @@ pub fn parse_mpv_ipc_response_line(line: &str, out: &mut ExternalMpvIpcState) ->
                 }
             }
             3 => {
-                if let Some(dur) = v.get("data").and_then(|d| d.as_f64()).filter(|d| d.is_finite()) {
+                if let Some(dur) = v
+                    .get("data")
+                    .and_then(|d| d.as_f64())
+                    .filter(|d| d.is_finite())
+                {
                     out.duration_secs = Some(dur.max(0.0));
                 }
             }
@@ -1407,8 +1436,8 @@ pub fn parse_potplayer_wm_values(
 fn query_potplayer_wm_state(child_pid: u32) -> std::io::Result<ExternalMpvIpcState> {
     use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
     use windows::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetClassNameW, GetWindowThreadProcessId, SMTO_ABORTIFHUNG, SendMessageTimeoutW,
-        WM_USER,
+        EnumWindows, GetClassNameW, GetWindowThreadProcessId, SMTO_ABORTIFHUNG,
+        SendMessageTimeoutW, WM_USER,
     };
     use windows::core::BOOL;
 
@@ -1438,7 +1467,12 @@ fn query_potplayer_wm_state(child_pid: u32) -> std::io::Result<ExternalMpvIpcSta
         pid: child_pid,
         found: None,
     };
-    let _ = unsafe { EnumWindows(Some(enum_proc), LPARAM((&mut search as *mut Search) as isize)) };
+    let _ = unsafe {
+        EnumWindows(
+            Some(enum_proc),
+            LPARAM((&mut search as *mut Search) as isize),
+        )
+    };
     let hwnd = search.found.ok_or_else(|| {
         std::io::Error::new(
             std::io::ErrorKind::NotFound,
@@ -1504,9 +1538,7 @@ pub fn map_mpris_properties(
         position_secs: position_us
             .filter(|&v| v >= 0)
             .map(|v| v as f64 / 1_000_000.0),
-        duration_secs: length_us
-            .filter(|&v| v > 0)
-            .map(|v| v as f64 / 1_000_000.0),
+        duration_secs: length_us.filter(|&v| v > 0).map(|v| v as f64 / 1_000_000.0),
         paused,
         eof_reached: false,
         stopped: false,
@@ -1583,7 +1615,8 @@ fn find_mpris_service(
 
     let mut chosen: Option<String> = None;
     for name in &mpris_names {
-        if let Ok(pid) = dbus_proxy.call::<_, _, u32>("GetConnectionUnixProcessID", &(name.as_str(),))
+        if let Ok(pid) =
+            dbus_proxy.call::<_, _, u32>("GetConnectionUnixProcessID", &(name.as_str(),))
             && pid == child_pid
         {
             chosen = Some(name.clone());
@@ -1633,9 +1666,11 @@ fn read_mpris_player_state(
         .ok()
         .and_then(|meta| {
             meta.get("mpris:length").and_then(|val| {
-                val.downcast_ref::<i64>()
-                    .ok()
-                    .or_else(|| val.downcast_ref::<u64>().ok().and_then(|u| i64::try_from(u).ok()))
+                val.downcast_ref::<i64>().ok().or_else(|| {
+                    val.downcast_ref::<u64>()
+                        .ok()
+                        .and_then(|u| i64::try_from(u).ok())
+                })
             })
         });
 
@@ -1676,9 +1711,7 @@ pub fn poll_external_player_state(
             let _ = (elapsed_secs, mpris_fallback_hint);
             res
         }
-        ExternalPlayerMonitor::VlcHttp { port, password } => {
-            query_vlc_http_state(*port, password)
-        }
+        ExternalPlayerMonitor::VlcHttp { port, password } => query_vlc_http_state(*port, password),
         ExternalPlayerMonitor::MpcHcHttp { port } => query_mpc_hc_http_state(*port),
         ExternalPlayerMonitor::PotPlayerWm => query_potplayer_wm_state(child_pid),
         ExternalPlayerMonitor::Mpris { player_hint } => query_mpris_state(child_pid, player_hint),
@@ -1770,7 +1803,12 @@ fn read_mpc_hc_registry_dword(subkey: &str, name: &str) -> Option<u32> {
 
 fn read_mpc_hc_web_config(exe_path: &str) -> MpcHcWebConfig {
     if let Some(dir) = Path::new(exe_path).parent() {
-        for ini_name in ["mpc-hc64.ini", "mpc-hc.ini", "mplayerc64.ini", "mplayerc.ini"] {
+        for ini_name in [
+            "mpc-hc64.ini",
+            "mpc-hc.ini",
+            "mplayerc64.ini",
+            "mplayerc.ini",
+        ] {
             let candidate = dir.join(ini_name);
             if let Ok(text) = std::fs::read_to_string(&candidate) {
                 let parsed = parse_mpc_hc_ini_str(&text);
@@ -2139,7 +2177,10 @@ pub fn spawn_external_player(
     if pref.eq_ignore_ascii_case("custom") {
         let custom = settings.custom_player_path.trim();
         if custom.is_empty() {
-            return Err("Custom external player path is empty. Set it in Settings -> MPV Engine.".to_string());
+            return Err(
+                "Custom external player path is empty. Set it in Settings -> MPV Engine."
+                    .to_string(),
+            );
         }
         let clean = custom.trim().trim_matches('"').trim_matches('\'');
         if !std::path::Path::new(clean).is_file() {
@@ -2149,7 +2190,11 @@ pub fn spawn_external_player(
             ));
         }
         let inferred_id = infer_player_id_from_path(clean).unwrap_or("custom");
-        let name = if inferred_id == "custom" { clean } else { inferred_id };
+        let name = if inferred_id == "custom" {
+            clean
+        } else {
+            inferred_id
+        };
         return spawn_player_by_id(
             inferred_id,
             name,
@@ -2256,20 +2301,24 @@ fn spawn_mpv_at(
     }
 
     if let Some(sec) = start_seconds
-        && sec > 0 {
-            cmd.arg(format!("--start={}", sec));
-        }
+        && sec > 0
+    {
+        cmd.arg(format!("--start={}", sec));
+    }
 
     if let Some(aid) = audio_id
-        && !aid.trim().is_empty() {
-            cmd.arg(format!("--aid={}", aid.trim()));
-        }
+        && !aid.trim().is_empty()
+    {
+        cmd.arg(format!("--aid={}", aid.trim()));
+    }
 
     // Subtitle files stored next to the video come from the server separately; mpv numbers them
     // after the stream's own subtitle tracks, which is the id the request computed.
     let mut subtitle_id = subtitle_id.map(str::to_string);
     for sub in external_subtitles {
-        let Ok(u) = url::Url::parse(&sub.url) else { continue };
+        let Ok(u) = url::Url::parse(&sub.url) else {
+            continue;
+        };
         if !matches!(u.scheme(), "http" | "https") {
             continue;
         }
@@ -2280,19 +2329,22 @@ fn spawn_mpv_at(
     }
 
     if let Some(sid) = subtitle_id.as_deref()
-        && !sid.trim().is_empty() {
-            cmd.arg(format!("--sid={}", sid.trim()));
-        }
+        && !sid.trim().is_empty()
+    {
+        cmd.arg(format!("--sid={}", sid.trim()));
+    }
 
     if let Some(alang) = audio_lang
-        && !alang.trim().is_empty() {
-            cmd.arg(format!("--alang={}", alang.trim()));
-        }
+        && !alang.trim().is_empty()
+    {
+        cmd.arg(format!("--alang={}", alang.trim()));
+    }
 
     if let Some(slang) = subtitle_lang
-        && !slang.trim().is_empty() {
-            cmd.arg(format!("--slang={}", slang.trim()));
-        }
+        && !slang.trim().is_empty()
+    {
+        cmd.arg(format!("--slang={}", slang.trim()));
+    }
 
     if let Some(hdr) = header_field {
         cmd.arg(format!("--http-header-fields={}", hdr));
@@ -2446,7 +2498,10 @@ mod tests {
         assert!(!is_pe_dll_image(&[]));
         let mut bad_offset = fake_pe(0x2022);
         bad_offset[0x3C..0x40].copy_from_slice(&u32::MAX.to_le_bytes());
-        assert!(!is_pe_dll_image(&bad_offset), "e_lfanew past the buffer must not panic");
+        assert!(
+            !is_pe_dll_image(&bad_offset),
+            "e_lfanew past the buffer must not panic"
+        );
         let mut truncated = fake_pe(0x2022);
         truncated.truncate(0x90);
         assert!(!is_pe_dll_image(&truncated));
@@ -2474,7 +2529,10 @@ mod tests {
 
     #[test]
     fn mpv_downloads_refuse_untrusted_hosts() {
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
         for url in [
             "http://github.com/mpv-player/mpv/releases/download/v1/mpv.zip",
             "https://evil.example/mpv.zip",
@@ -2489,7 +2547,10 @@ mod tests {
             let err = rt
                 .block_on(download_release_archive(&release, "MPV archive"))
                 .expect_err(url);
-            assert!(!format!("{err:#}").contains("HTTP"), "{url} must be refused before any request: {err:#}");
+            assert!(
+                !format!("{err:#}").contains("HTTP"),
+                "{url} must be refused before any request: {err:#}"
+            );
         }
     }
 
@@ -2731,19 +2792,35 @@ mod tests {
         assert_eq!(pot.paused, Some(false));
         assert_eq!(pot.position_secs, Some(95.0));
         assert_eq!(pot.duration_secs, Some(3600.0));
-        assert!(parse_potplayer_wm_values(Some(0), Some(0), Some(0)).unwrap().stopped);
+        assert!(
+            parse_potplayer_wm_values(Some(0), Some(0), Some(0))
+                .unwrap()
+                .stopped
+        );
     }
 
     #[test]
     fn infers_external_player_ids_for_custom_paths() {
-        assert_eq!(infer_player_id_from_path(r"C:\Program Files\VideoLAN\VLC\vlc.exe"), Some("vlc"));
+        assert_eq!(
+            infer_player_id_from_path(r"C:\Program Files\VideoLAN\VLC\vlc.exe"),
+            Some("vlc")
+        );
         assert_eq!(
             infer_player_id_from_path("/Applications/IINA.app/Contents/MacOS/iina-cli"),
             Some("iina")
         );
-        assert_eq!(infer_player_id_from_path("/usr/bin/celluloid"), Some("celluloid"));
-        assert_eq!(infer_player_id_from_path(r"C:\Program Files\MPC-HC\mpc-hc64.exe"), Some("mpc-hc"));
-        assert_eq!(infer_player_id_from_path(r"C:\Program Files\DAUM\PotPlayer\PotPlayerMini64.exe"), Some("potplayer"));
+        assert_eq!(
+            infer_player_id_from_path("/usr/bin/celluloid"),
+            Some("celluloid")
+        );
+        assert_eq!(
+            infer_player_id_from_path(r"C:\Program Files\MPC-HC\mpc-hc64.exe"),
+            Some("mpc-hc")
+        );
+        assert_eq!(
+            infer_player_id_from_path(r"C:\Program Files\DAUM\PotPlayer\PotPlayerMini64.exe"),
+            Some("potplayer")
+        );
         assert_eq!(infer_player_id_from_path("/usr/bin/custom-player"), None);
     }
 }

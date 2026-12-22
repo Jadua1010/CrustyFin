@@ -107,16 +107,11 @@ pub fn render_hero_loading_skeleton(
         .flex_shrink_0()
         .overflow_hidden()
         // Subtle dark theater ambient gradient fading seamlessly into canvas
-        .child(
-            div()
-                .absolute()
-                .inset_0()
-                .bg(linear_gradient(
-                    135.0,
-                    linear_color_stop(colors::surface(), 0.0),
-                    linear_color_stop(colors::canvas(), 0.78),
-                )),
-        )
+        .child(div().absolute().inset_0().bg(linear_gradient(
+            135.0,
+            linear_color_stop(colors::surface(), 0.0),
+            linear_color_stop(colors::canvas(), 0.78),
+        )))
         .child(
             div()
                 .absolute()
@@ -316,10 +311,7 @@ pub fn render_hero_loading_skeleton(
 }
 
 /// Full-page cinematic Home loading screen (Hero skeleton + Continue Watching + Poster shelf skeletons).
-pub fn render_home_loading_screen(
-    state: &CrustyFinState,
-    metrics: &DisplayMetrics,
-) -> AnyElement {
+pub fn render_home_loading_screen(state: &CrustyFinState, metrics: &DisplayMetrics) -> AnyElement {
     let s = metrics.scale;
     let pad_x = metrics.page_pad_x;
     let hero_h = (metrics.hero_height - metrics.s(28.0)).max(metrics.s(290.0));
