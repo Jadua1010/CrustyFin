@@ -311,7 +311,8 @@ jobs:
             libxcb-shape0-dev \
             libxcb-xfixes0-dev \
             libxkbcommon-dev \
-            libxkbcommon-x11-dev
+            libxkbcommon-x11-dev \
+            dbus
 
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch
         with:
@@ -332,6 +333,15 @@ jobs:
           out=$(CRUSTYFIN_TEST_LIBMPV="$LIB" cargo test --locked -- a_named_libmpv_plays_audio_and_renders_video 2>&1) || { echo "$out"; exit 1; }
           echo "$out"
           # A renamed test would match nothing and pass; require that it ran.
+          echo "$out" | grep "test result: ok. 1 passed"
+
+      # The desktop's media controls talk to CrustyFin over D-Bus; the test runs a bus of its own.
+      - name: Answer the desktop's media controls (MPRIS)
+        run: |
+          out=$(cargo test --locked -- mpris_shows_what_plays --nocapture 2>&1) || { echo "$out"; exit 1; }
+          echo "$out"
+          # Without dbus-daemon the test skips itself and passes; require that it ran.
+          if echo "$out" | grep -q "SKIPPED"; then exit 1; fi
           echo "$out" | grep "test result: ok. 1 passed"
 
       - name: Build Linux release binary

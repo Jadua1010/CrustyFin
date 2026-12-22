@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+use crate::i18n::tr;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -623,6 +624,13 @@ impl LiveTvProgram {
 
     /// "9:00 – 10:30 pm" in local time, when both times are known.
     pub fn time_range_label(&self) -> Option<String> {
+        // French reads times on a 24-hour clock: "21:00 – 22:30".
+        if crate::i18n::language() == crate::i18n::Language::French {
+            let hm = |t: chrono::DateTime<chrono::Utc>| {
+                t.with_timezone(&chrono::Local).format("%H:%M").to_string()
+            };
+            return Some(format!("{} – {}", hm(self.start?), hm(self.end?)));
+        }
         let fmt = |t: chrono::DateTime<chrono::Utc>| {
             let local = t.with_timezone(&chrono::Local);
             (
@@ -721,6 +729,14 @@ pub struct FederationSettings {
     /// Keep the previous default for people who want one favorites list.
     #[serde(default = "default_true")]
     pub sync_favorites: bool,
+    /// Every movie library is one tab, and every show library one tab, whatever their names
+    /// and servers. Otherwise only libraries of the same kind and name share a tab.
+    #[serde(default)]
+    pub combine_libraries_by_type: bool,
+    /// A title with copies of different quality offers only its best: the highest resolution,
+    /// then the highest bitrate. Otherwise every copy is a version to pick, best first.
+    #[serde(default)]
+    pub best_copy_only: bool,
 }
 
 impl Default for FederationSettings {
@@ -730,6 +746,8 @@ impl Default for FederationSettings {
             members: Vec::new(),
             sync_watched: true,
             sync_favorites: true,
+            combine_libraries_by_type: false,
+            best_copy_only: false,
         }
     }
 }
@@ -1120,6 +1138,13 @@ impl MediaItem {
             "{:?}:{:?}:{}",
             self.origin_server_id, self.origin_user_id, self.id
         )
+    }
+
+    /// A person's page (an actor's or a director's), opened from a title's credits.
+    pub fn is_person(&self) -> bool {
+        self.media_type
+            .as_deref()
+            .is_some_and(|t| t.eq_ignore_ascii_case("Person"))
     }
 
     pub fn has_origin(&self, server: Option<&str>, id: &str) -> bool {
@@ -1942,23 +1967,23 @@ impl HomeSectionKind {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::HeroSpotlight => "Hero Spotlight Banner",
-            Self::ContinueWatching => "Continue Watching",
-            Self::RecentlyAddedMovies => "Recently Added Movies",
-            Self::RecentlyAddedShows => "Recently Added Shows",
-            Self::RecentlyAddedAll => "Recently Added (Combined)",
-            Self::NextUpEpisodes => "Next Up Episodes",
+            Self::HeroSpotlight => tr("Hero Spotlight Banner"),
+            Self::ContinueWatching => tr("Continue Watching"),
+            Self::RecentlyAddedMovies => tr("Recently Added Movies"),
+            Self::RecentlyAddedShows => tr("Recently Added Shows"),
+            Self::RecentlyAddedAll => tr("Recently Added (Combined)"),
+            Self::NextUpEpisodes => tr("Next Up Episodes"),
         }
     }
 
     pub fn description(self) -> &'static str {
         match self {
-            Self::HeroSpotlight => "Full-bleed featured showcase carousel at the top of Home",
-            Self::ContinueWatching => "Resume in-progress movies and episodes with progress bars",
-            Self::RecentlyAddedMovies => "Latest movies added to your Jellyfin library",
-            Self::RecentlyAddedShows => "Latest TV series added or updated in your library",
-            Self::RecentlyAddedAll => "Combined feed mixing recently added movies and shows",
-            Self::NextUpEpisodes => "Upcoming unwatched TV episodes in active series",
+            Self::HeroSpotlight => tr("Full-bleed featured showcase carousel at the top of Home"),
+            Self::ContinueWatching => tr("Resume in-progress movies and episodes with progress bars"),
+            Self::RecentlyAddedMovies => tr("Latest movies added to your Jellyfin library"),
+            Self::RecentlyAddedShows => tr("Latest TV series added or updated in your library"),
+            Self::RecentlyAddedAll => tr("Combined feed mixing recently added movies and shows"),
+            Self::NextUpEpisodes => tr("Upcoming unwatched TV episodes in active series"),
         }
     }
 
@@ -2004,7 +2029,7 @@ impl UiScaleMode {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Auto => "Auto (Display)",
+            Self::Auto => tr("Auto (Display)"),
             Self::Compact => "85%",
             Self::Standard => "100%",
             Self::Large => "120%",
@@ -2041,6 +2066,23 @@ fn default_hero_height_pct() -> u8 {
     HERO_HEIGHT_PCT_DEFAULT
 }
 
+/// How big Home's row cards are, as a percentage of their usual size.
+pub const HOME_CARD_PCT_MIN: u8 = 50;
+pub const HOME_CARD_PCT_MAX: u8 = 130;
+pub const HOME_CARD_PCT_DEFAULT: u8 = 100;
+
+fn default_home_card_pct() -> u8 {
+    HOME_CARD_PCT_DEFAULT
+}
+
+pub fn normalize_home_card_pct(pct: u8) -> u8 {
+    if pct == 0 {
+        HOME_CARD_PCT_DEFAULT
+    } else {
+        pct.clamp(HOME_CARD_PCT_MIN, HOME_CARD_PCT_MAX)
+    }
+}
+
 fn normalize_hero_height_pct(pct: u8) -> u8 {
     if pct == 0 {
         HERO_HEIGHT_PCT_DEFAULT
@@ -2066,10 +2108,10 @@ impl FontScaleMode {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Default => "Default (100%)",
-            Self::Medium => "Medium (112%)",
-            Self::Large => "Large (125%)",
-            Self::ExtraLarge => "Extra Large (140%)",
+            Self::Default => tr("Default (100%)"),
+            Self::Medium => tr("Medium (112%)"),
+            Self::Large => tr("Large (125%)"),
+            Self::ExtraLarge => tr("Extra Large (140%)"),
         }
     }
 
@@ -2099,6 +2141,15 @@ pub struct UserHomePreferences {
     pub hidden_nav_views: Vec<String>,
     #[serde(default)]
     pub nav_view_order: Vec<String>,
+    /// Next Up above the shows on the Shows tab. The Home section has its own switch.
+    #[serde(default = "default_true")]
+    pub shows_next_up: bool,
+    /// Size of the cards in Home's rows, in percent; smaller fits more on screen.
+    #[serde(default = "default_home_card_pct")]
+    pub home_card_size_pct: u8,
+    /// Resting the pointer on a Home card shows its synopsis and languages.
+    #[serde(default)]
+    pub home_hover_info: bool,
 }
 
 impl Default for UserHomePreferences {
@@ -2118,6 +2169,9 @@ impl Default for UserHomePreferences {
             details_hero_height_pct: HERO_HEIGHT_PCT_DEFAULT,
             hidden_nav_views: Vec::new(),
             nav_view_order: Vec::new(),
+            shows_next_up: true,
+            home_card_size_pct: HOME_CARD_PCT_DEFAULT,
+            home_hover_info: false,
         }
     }
 }
@@ -2165,6 +2219,9 @@ impl UserHomePreferences {
             details_hero_height_pct: normalize_hero_height_pct(self.details_hero_height_pct),
             hidden_nav_views,
             nav_view_order,
+            shows_next_up: self.shows_next_up,
+            home_card_size_pct: normalize_home_card_pct(self.home_card_size_pct),
+            home_hover_info: self.home_hover_info,
         }
     }
 }
@@ -2186,9 +2243,9 @@ impl SubtitleSizePreset {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Small => "Small",
-            Self::Medium => "Default",
-            Self::Large => "Large",
+            Self::Small => tr("Small"),
+            Self::Medium => tr("Default"),
+            Self::Large => tr("Large"),
             Self::XLarge => "XL",
         }
     }
@@ -2220,10 +2277,10 @@ impl SubtitleBgStyle {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Outline => "Outline",
-            Self::Shadow => "Shadow",
-            Self::SoftBox => "Soft Box",
-            Self::DarkBox => "Dark Box",
+            Self::Outline => tr("Outline"),
+            Self::Shadow => tr("Shadow"),
+            Self::SoftBox => tr("Soft Box"),
+            Self::DarkBox => tr("Dark Box"),
         }
     }
 
@@ -2262,11 +2319,11 @@ impl SubtitleColorPreset {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::White => "White",
-            Self::Cream => "Warm",
-            Self::Yellow => "Yellow",
-            Self::Cyan => "Cyan",
-            Self::Green => "Mint",
+            Self::White => tr("White"),
+            Self::Cream => tr("Warm"),
+            Self::Yellow => tr("Yellow"),
+            Self::Cyan => tr("Cyan"),
+            Self::Green => tr("Mint"),
         }
     }
 
@@ -2318,9 +2375,9 @@ impl ColorSchemeMode {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::System => "System",
-            Self::Light => "Light",
-            Self::Dark => "Dark",
+            Self::System => tr("System"),
+            Self::Light => tr("Light"),
+            Self::Dark => tr("Dark"),
         }
     }
 }
@@ -2341,8 +2398,8 @@ impl InterfaceFontMode {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Outfit => "Outfit (Default)",
-            Self::SystemSans => "System Sans",
+            Self::Outfit => tr("Outfit (Default)"),
+            Self::SystemSans => tr("System Sans"),
             Self::JetBrainsMono => "JetBrains Mono",
         }
     }
@@ -3616,6 +3673,12 @@ mod tests {
         assert_eq!(legacy.ui_scale, UiScaleMode::Compact);
         assert_eq!(legacy.home_hero_height_pct, 100);
         assert_eq!(legacy.details_hero_height_pct, 100);
+        assert!(legacy.shows_next_up, "Next Up stays on the Shows tab until hidden");
+        let hidden: UserHomePreferences =
+            serde_json::from_str(r#"{"sections":[],"showsNextUp":false}"#).expect("parses");
+        assert!(!hidden.normalized().shows_next_up);
+        assert_eq!(legacy.home_card_size_pct, 100, "Home cards keep their size until changed");
+        assert!(!legacy.home_hover_info, "info on hover is off until turned on");
 
         let dirty = UserHomePreferences {
             sections: Vec::new(),
@@ -3629,9 +3692,25 @@ mod tests {
                 "view-b".into(),
                 "view-a".into(),
             ],
-            nav_view_order: vec!["v1".into(), "  ".into(), "v1".into(), "v2".into()],
+            nav_view_order: vec![
+                "v1".into(),
+                "  ".into(),
+                "v1".into(),
+                "v2".into(),
+            ],
+            shows_next_up: true,
+            home_card_size_pct: 20,
+            home_hover_info: true,
         };
         let norm = dirty.normalized();
+        assert_eq!(norm.home_card_size_pct, HOME_CARD_PCT_MIN);
+        assert!(norm.home_hover_info);
+        assert_eq!(
+            UserHomePreferences { home_card_size_pct: 250, ..UserHomePreferences::default() }
+                .normalized()
+                .home_card_size_pct,
+            HOME_CARD_PCT_MAX
+        );
         assert_eq!(norm.hidden_nav_views, vec!["view-b", "view-a"]);
         assert_eq!(norm.nav_view_order, vec!["v1", "v2"]);
         assert_eq!(norm.home_hero_height_pct, 45);

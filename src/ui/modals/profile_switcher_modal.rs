@@ -2,6 +2,7 @@
 //! and the Unified Library; signing in, adding a server and editing one open as sub-pages with a
 //! Back button.
 
+use crate::i18n::{tr, trf};
 use gpui::{
     AnimationExt, AppContext, Context, CursorStyle, Div, ElementId, Entity, Focusable, Hsla,
     IntoElement, SharedString, Stateful, Subscription, Window, div, prelude::*, px,
@@ -222,12 +223,8 @@ fn switch(id: &'static str, on: bool) -> Stateful<Div> {
             div()
                 .text_size(px(ft(12.)))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(if on {
-                    colors::emerald_light()
-                } else {
-                    colors::text_muted()
-                })
-                .child(if on { "On" } else { "Off" }),
+.text_color(if on { colors::emerald_light() } else { colors::text_muted() })
+                .child(if on { tr("On") } else { tr("Off") }),
         )
         .child(
             div()
@@ -347,36 +344,36 @@ impl ProfileSwitcherModal {
     ) -> Self {
         let pass_input = cx.new(|cx| {
             TextInput::new(cx)
-                .with_placeholder("Password")
+                .with_placeholder(tr("Password"))
                 .password(true)
                 .centered(true)
                 .text_size(px(ft(14.)))
         });
         let manual_user_input = cx.new(|cx| {
             TextInput::new(cx)
-                .with_placeholder("Username")
+                .with_placeholder(tr("Username"))
                 .text_size(px(ft(13.)))
         });
         let manual_pass_input = cx.new(|cx| {
             TextInput::new(cx)
-                .with_placeholder("Password")
+                .with_placeholder(tr("Password"))
                 .password(true)
                 .text_size(px(ft(13.)))
         });
         let srv_name_input = cx.new(|cx| {
             TextInput::new(cx)
-                .with_placeholder("Uses the server's own name")
+                .with_placeholder(tr("Uses the server's own name"))
                 .text_size(px(ft(13.)))
         });
         let srv_addr_input = cx.new(|cx| {
             TextInput::new(cx)
-                .with_placeholder(crate::backend::REQUIRED_JELLYFIN_URL)
+.with_placeholder(tr("http://192.168.1.100:8096 or https://jellyfin.example.com"))
                 .monospace(true)
                 .text_size(px(ft(13.)))
         });
         let srv_alt_input = cx.new(|cx| {
             TextInput::new(cx)
-                .with_placeholder("Optional")
+                .with_placeholder(tr("Optional"))
                 .monospace(true)
                 .text_size(px(ft(13.)))
         });
@@ -523,7 +520,7 @@ impl ProfileSwitcherModal {
         let jf = self.app_state.read(cx).jellyfin.clone();
         let (local_ep, remote_ep) = srv.normalized_endpoints();
         let Ok(expected) = self.app_state.read(cx).cache.jellyfin_id(&srv) else {
-            self.error_msg = Some("Could not read the saved server identity".into());
+            self.error_msg = Some(tr("Could not read the saved server identity").into());
             cx.notify();
             return;
         };
@@ -561,9 +558,9 @@ impl ProfileSwitcherModal {
                     }
                     Err(e) => {
                         this.public_users.clear();
-                        this.error_msg = Some(format!(
+                        this.error_msg = Some(trf(
                             "Could not load this server's profiles: {}",
-                            crate::backend::jellyfin::user_facing_error(&e)
+                            &[&crate::backend::jellyfin::user_facing_error(&e)],
                         ));
                     }
                 }
@@ -687,7 +684,7 @@ impl ProfileSwitcherModal {
         let (url, uid) = (profile.server_url.clone(), profile.user_id.clone());
         self.app_state.update(cx, |s, cx| {
             if s.cache.delete_profile(Some(&url), &uid).is_err() {
-                s.show_toast("Could not remove this profile", true, cx);
+                s.show_toast(tr("Could not remove this profile"), true, cx);
                 return;
             }
             s.saved_accounts_changed(false, cx);
@@ -785,7 +782,7 @@ impl ProfileSwitcherModal {
         let jf = self.app_state.read(cx).jellyfin.clone();
         let (local_ep, remote_ep) = srv.normalized_endpoints();
         let Ok(expected) = self.app_state.read(cx).cache.jellyfin_id(&srv) else {
-            self.error_msg = Some("Could not read the saved server identity".into());
+            self.error_msg = Some(tr("Could not read the saved server identity").into());
             cx.notify();
             return;
         };
@@ -909,7 +906,7 @@ impl ProfileSwitcherModal {
         let jf = self.app_state.read(cx).jellyfin.clone();
         let (local_ep, remote_ep) = srv.normalized_endpoints();
         let Ok(expected) = self.app_state.read(cx).cache.jellyfin_id(&srv) else {
-            self.error_msg = Some("Could not read the saved server identity".into());
+            self.error_msg = Some(tr("Could not read the saved server identity").into());
             cx.notify();
             return;
         };
@@ -918,7 +915,7 @@ impl ProfileSwitcherModal {
         let generation = self.app_state.read(cx).content_generation;
         self.mode = ProfileViewMode::QuickConnect;
         self.qc_code = None;
-        self.qc_status = Some("Getting a code…".into());
+        self.qc_status = Some(tr("Getting a code…").into());
         self.error_msg = None;
         cx.notify();
 
@@ -954,7 +951,7 @@ impl ProfileSwitcherModal {
                         return false;
                     }
                     this.qc_code = Some(qc.code.clone());
-                    this.qc_status = Some("Waiting for approval…".into());
+                    this.qc_status = Some(tr("Waiting for approval…").into());
                     cx.notify();
                     true
                 })
@@ -1030,7 +1027,7 @@ impl ProfileSwitcherModal {
                     this.qc_code = None;
                     this.qc_status = None;
                     this.error_msg =
-                        Some("The Quick Connect code expired. Start again for a new one.".into());
+                        Some(tr("The Quick Connect code expired. Start again for a new one.").into());
                     cx.notify();
                 }
             });
@@ -1051,7 +1048,7 @@ impl ProfileSwitcherModal {
         let pass = self.manual_pass_input.read(cx).text().to_string();
         self.manual_pass_input.update(cx, |i, cx| i.clear(cx));
         if user.is_empty() {
-            self.error_msg = Some("Enter a username".into());
+            self.error_msg = Some(tr("Enter a username").into());
             cx.notify();
             return;
         }
@@ -1102,7 +1099,7 @@ impl ProfileSwitcherModal {
         {
             Ok(v) => v,
             Err(_) => {
-                self.error_msg = Some("Could not read the saved server identity".into());
+                self.error_msg = Some(tr("Could not read the saved server identity").into());
                 cx.notify();
                 return;
             }
@@ -1149,7 +1146,7 @@ impl ProfileSwitcherModal {
                             cache.upsert_server_endpoints(&candidate, Some(&ep.info.id), false)
                         };
                         let Ok(saved_srv) = saved_res else {
-                            this.error_msg = Some("Could not save this server. Check for duplicate addresses or a different server identity.".into());
+                            this.error_msg = Some(tr("Could not save this server. Check for duplicate addresses or a different server identity.").into());
                             cx.notify();
                             return;
                         };
@@ -1205,7 +1202,7 @@ impl ProfileSwitcherModal {
         };
         self.app_state.update(cx, |st, cx| {
             if st.cache.remove_server(&s.id).is_err() {
-                st.show_toast("Could not remove server", true, cx);
+                st.show_toast(tr("Could not remove server"), true, cx);
                 return;
             }
             let removed_active = st
@@ -1218,6 +1215,7 @@ impl ProfileSwitcherModal {
                 let _ = st.cache.set_active_session(None);
                 st.active_session = None;
                 st.federation_settings = Default::default();
+                st.apply_copy_choice();
                 st.session_auth_failed = false;
                 st.server_ping_ms = None;
                 st.server_version = None;
@@ -1243,17 +1241,17 @@ impl ProfileSwitcherModal {
         self.target_server
             .as_ref()
             .map(|s| self.app_state.read(cx).server_display_label(s))
-            .unwrap_or_else(|| "this server".to_string())
+            .unwrap_or_else(|| tr("this server").to_string())
     }
 
     fn heading(&self, cx: &Context<Self>) -> (IconName, String, String) {
         let st = self.app_state.read(cx);
         let target = self.target_label(cx);
-        let signing_in = format!("Sign in to {target}");
+        let signing_in = trf("Sign in to {}", &[&target]);
         // Pages after the profile picker keep saying where this sign-in lands.
         let purpose = |how: String| {
             if self.adding_to_unified {
-                format!("{how}, for your Unified Library")
+                trf("{}, for your Unified Library", &[&how])
             } else {
                 how
             }
@@ -1261,28 +1259,26 @@ impl ProfileSwitcherModal {
         match self.mode {
             ProfileViewMode::Home => (
                 IconName::Users,
-                "Profiles & Servers".into(),
+                tr("Profiles & Servers").into(),
                 match st.active_session.as_ref() {
-                    Some(a) if st.session_auth_failed => format!(
+                    Some(a) if st.session_auth_failed => trf(
                         "{} on {} needs to sign in again",
-                        a.username,
-                        st.active_server_display_label()
+                        &[&a.username, &st.active_server_display_label()],
                     ),
-                    Some(a) => format!(
+                    Some(a) => trf(
                         "Signed in as {} on {}",
-                        a.username,
-                        st.active_server_display_label()
+                        &[&a.username, &st.active_server_display_label()],
                     ),
-                    None => "Choose a profile to continue".into(),
+                    None => tr("Choose a profile to continue").into(),
                 },
             ),
             ProfileViewMode::SignIn => (
                 IconName::LogIn,
                 signing_in,
                 if self.adding_to_unified {
-                    "Choose the profile to use in your Unified Library".into()
+                    tr("Choose the profile to use in your Unified Library").into()
                 } else {
-                    "Choose who's signing in".into()
+                    tr("Choose who's signing in").into()
                 },
             ),
             ProfileViewMode::Password => (
@@ -1291,29 +1287,29 @@ impl ProfileSwitcherModal {
                 purpose(
                     self.selected_user
                         .as_ref()
-                        .map(|u| format!("As {}", u.name))
+                        .map(|u| trf("As {}", &[&u.name]))
                         .unwrap_or_default(),
                 ),
             ),
             ProfileViewMode::ManualLogin => (
                 IconName::LogIn,
                 signing_in,
-                purpose("With a username and password".into()),
+                purpose(tr("With a username and password").into()),
             ),
             ProfileViewMode::QuickConnect => (
                 IconName::LogIn,
                 signing_in,
-                purpose("With Quick Connect".into()),
+                purpose(tr("With Quick Connect").into()),
             ),
             ProfileViewMode::AddServer => (
                 IconName::Server,
-                "Add a server".into(),
-                "Enter the address you use to reach Jellyfin".into(),
+                tr("Add a server").into(),
+                tr("Enter the address you use to reach Jellyfin").into(),
             ),
             ProfileViewMode::EditServer => (
                 IconName::Server,
-                format!("Edit {target}"),
-                "Its name and addresses on this device".into(),
+                trf("Edit {}", &[&target]),
+                tr("Its name and addresses on this device").into(),
             ),
         }
     }
@@ -1509,11 +1505,11 @@ impl ProfileSwitcherModal {
             .flex()
             .flex_col()
             .gap(px(8.))
-            .child(section_header("PROFILES").when_some(add_target, |h, srv| {
+            .child(section_header(tr("PROFILES")).when_some(add_target, |h, srv| {
                 h.child(
                     button("pm-add-profile", Btn::Plain)
                         .child(icon(IconName::Plus, 13., colors::text_primary()))
-                        .child("Add profile")
+                        .child(tr("Add profile"))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.select_target_server(srv.clone(), true, cx);
                             this.adding_to_unified = false;
@@ -1526,7 +1522,7 @@ impl ProfileSwitcherModal {
                         .py(px(6.))
                         .text_size(px(ft(13.)))
                         .text_color(colors::text_muted())
-                        .child("No one is signed in on this device yet. Add a profile to start watching."),
+                        .child(tr("No one is signed in on this device yet. Add a profile to start watching.")),
                 )
             })
             .children(rows.into_iter().map(|(p, server_label, current)| {
@@ -1598,10 +1594,10 @@ impl ProfileSwitcherModal {
                                             .child(ellipsis(p.username.clone())),
                                     )
                                     .when(current && !needs_sign_in, |r| {
-                                        r.child(tag("Signed in", colors::emerald_light(), colors::emerald_tint()))
+                                        r.child(tag(tr("Signed in"), colors::emerald_light(), colors::emerald_tint()))
                                     })
                                     .when(needs_sign_in, |r| {
-                                        r.child(tag("Signed out", colors::amber_light(), colors::amber_tint()))
+                                        r.child(tag(tr("Signed out"), colors::amber_light(), colors::amber_tint()))
                                     }),
                             )
                             .child(
@@ -1626,7 +1622,7 @@ impl ProfileSwitcherModal {
                             if needs_sign_in {
                                 row.child(
                                     button(SharedString::from(format!("pm-reauth-{key}")), Btn::Primary)
-                                        .child("Sign in again")
+                                        .child(tr("Sign in again"))
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             cx.stop_propagation();
                                             this.reauthenticate(&action, cx, window);
@@ -1643,7 +1639,7 @@ impl ProfileSwitcherModal {
                                         13.,
                                         if armed { colors::white() } else { colors::red_light() },
                                     ))
-                                    .child(if armed { "Click again to sign out" } else { "Sign out" })
+                                    .child(if armed { tr("Click again to sign out") } else { tr("Sign out") })
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         cx.stop_propagation();
                                         if this.armed_profile.as_deref() == Some(action_key.as_str()) {
@@ -1658,7 +1654,7 @@ impl ProfileSwitcherModal {
                             } else {
                                 row.child(
                                     button(SharedString::from(format!("pm-switch-{key}")), Btn::Plain)
-                                        .child(if has_session { "Switch" } else { "Continue" })
+                                        .child(if has_session { tr("Switch") } else { tr("Continue") })
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             cx.stop_propagation();
                                             this.switch_to_profile(action.clone(), cx);
@@ -1669,7 +1665,7 @@ impl ProfileSwitcherModal {
                         .when(!current, |row| {
                             row.child(if armed {
                                 button(SharedString::from(format!("pm-forget-{key}")), Btn::DangerArmed)
-                                    .child("Forget")
+                                    .child(tr("Forget"))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         cx.stop_propagation();
                                         this.forget_profile(&forget, cx);
@@ -1723,7 +1719,16 @@ impl ProfileSwitcherModal {
             .flex()
             .flex_col()
             .gap(px(8.))
-            .child(section_header("JADUA SERVER"))
+.child(
+                section_header(tr("SERVERS")).child(
+                    button("pm-add-server-btn", Btn::Plain)
+                        .child(icon(IconName::Plus, 13., colors::text_primary()))
+                        .child(tr("Add server"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_server_form(None, window, cx);
+                        })),
+                ),
+            )
             .children(rows.into_iter().map(|(srv, label, is_active, signed_in)| {
                 let (local_ep, remote_ep) = srv.normalized_endpoints();
                 let addresses = [local_ep, remote_ep]
@@ -1733,24 +1738,18 @@ impl ProfileSwitcherModal {
                     .join("  ·  ");
                 let (status, fg, bg) = match self.ping_states.get(&srv.id) {
                     Some(ServerPingState::Online { ms, is_local, .. }) => (
-                        format!(
-                            "Online · {ms} ms · {}",
-                            if *is_local {
-                                "home network"
-                            } else {
-                                "internet"
-                            }
+trf(
+                            "Online · {} ms · {}",
+                            &[ms, &if *is_local { tr("home network") } else { tr("internet") }],
                         ),
                         colors::emerald_light(),
                         colors::emerald_tint(),
                     ),
-                    Some(ServerPingState::Offline) => (
-                        "Offline".to_string(),
-                        colors::red_light(),
-                        colors::red_tint(),
-                    ),
+Some(ServerPingState::Offline) => {
+                        (tr("Offline").to_string(), colors::red_light(), colors::red_tint())
+                    }
                     _ => (
-                        "Checking…".to_string(),
+                        tr("Checking…").to_string(),
                         colors::text_muted(),
                         colors::pill_surface(),
                     ),
@@ -1835,7 +1834,7 @@ impl ProfileSwitcherModal {
                         r.child(
                             button(SharedString::from(format!("srv-dash-{sid}")), Btn::Plain)
                                 .child(icon(IconName::Activity, 13., colors::text_primary()))
-                                .child("Dashboard")
+                                .child(tr("Dashboard"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.app_state.update(cx, |s, cx| {
                                         s.active_modal = Some(ActiveModal::ServerDashboard);
@@ -1846,13 +1845,9 @@ impl ProfileSwitcherModal {
                     })
                     .when(!signed_in, |r| {
                         r.child(
-                            button(
-                                SharedString::from(format!("srv-signin-{sid}")),
-                                Btn::Primary,
-                            )
-                            .child("Sign in")
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
+button(SharedString::from(format!("srv-signin-{sid}")), Btn::Primary)
+                                .child(tr("Sign in"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
                                     this.select_target_server(sign_in_srv.clone(), true, cx);
                                 },
                             )),
@@ -1935,7 +1930,7 @@ impl ProfileSwitcherModal {
             .flex_col()
             .gap(px(8.))
             .child(
-                section_header("UNIFIED LIBRARY").child(
+                section_header(tr("UNIFIED LIBRARY")).child(
                     switch("pm-unified-toggle", enabled)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.app_state
@@ -1959,7 +1954,7 @@ impl ProfileSwitcherModal {
                         div()
                             .text_size(px(ft(12.)))
                             .text_color(colors::text_secondary())
-                            .child("Browse the ticked servers' titles together as one library, each through the profile shown."),
+                            .child(tr("Browse the ticked servers' titles together as one library, each through the profile shown.")),
                     )
                     .children(rows.into_iter().map(|row| {
                         let Row { srv, is_primary, included, label, user, expired, health } = row;
@@ -2023,7 +2018,7 @@ impl ProfileSwitcherModal {
                             .when_some(health.filter(|_| included && !expired), |r, (online, ms, err)| {
                                 r.child(if online {
                                     tag(
-                                        ms.map(|m| format!("{m} ms")).unwrap_or_else(|| "Online".into()),
+                                        ms.map(|m| format!("{m} ms")).unwrap_or_else(|| tr("Online").into()),
                                         colors::emerald_light(),
                                         colors::emerald_tint(),
                                     )
@@ -2043,22 +2038,22 @@ impl ProfileSwitcherModal {
                                                     .child(ellipsis(e)),
                                             )
                                         })
-                                        .child(tag("Offline", colors::red_light(), colors::red_tint()))
+                                        .child(tag(tr("Offline"), colors::red_light(), colors::red_tint()))
                                         .into_any_element()
                                 })
                             })
                             .map(|r| {
                                 if is_primary {
-                                    r.child(tag("Signed in here", colors::emerald_light(), colors::emerald_tint()))
+                                    r.child(tag(tr("Signed in here"), colors::emerald_light(), colors::emerald_tint()))
                                 } else {
                                     r.child(
                                         button(SharedString::from(format!("pm-choose-{}", srv.id)), Btn::Plain)
                                             .child(if expired {
-                                                "Sign in again"
+                                                tr("Sign in again")
                                             } else if included {
-                                                "Change profile"
+                                                tr("Change profile")
                                             } else {
-                                                "Choose profile"
+                                                tr("Choose profile")
                                             })
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 cx.stop_propagation();
@@ -2076,8 +2071,9 @@ impl ProfileSwitcherModal {
                         div()
                             .text_size(px(ft(11.)))
                             .text_color(colors::text_subtle())
-                            .child(format!(
-                                "Home layout, preferences and the dashboard follow {primary_name}. Pick which server's copy plays under Video Versions on a title's page."
+                            .child(trf(
+                                "Home layout, preferences and the dashboard follow {}. Pick which server's copy plays under Video Versions on a title's page.",
+                                &[&primary_name],
                             )),
                     ),
             )
@@ -2190,16 +2186,16 @@ impl ProfileSwitcherModal {
                 let (text, flip) = if linking {
                     (
                         if library_on {
-                            format!("You stay signed in to {active_label}, and {target_label}'s titles join your Unified Library.")
+                            trf("You stay signed in to {}, and the titles on {} join your Unified Library.", &[&active_label, &target_label])
                         } else {
-                            format!("You stay signed in to {active_label}. {target_label} is added to your Unified Library, which is off; turn it on to see its titles.")
+                            trf("You stay signed in to {}. {} is added to your Unified Library, which is off; turn it on to see its titles.", &[&active_label, &target_label])
                         },
-                        format!("Switch to {target_label} instead"),
+                        trf("Switch to {} instead", &[&target_label]),
                     )
                 } else {
                     (
-                        format!("Signing in switches CrustyFin to {target_label}."),
-                        format!("Combine it with {active_label} instead"),
+                        trf("Signing in switches CrustyFin to {}.", &[&target_label]),
+                        trf("Combine it with {} instead", &[&active_label]),
                     )
                 };
                 col.child(
@@ -2247,7 +2243,7 @@ impl ProfileSwitcherModal {
                         .justify_center()
                         .child(status_loading_pill(
                             "pm-profiles-loading",
-                            "Loading this server's profiles…".into(),
+                            tr("Loading this server's profiles…").into(),
                             1.0,
                         )),
                 )
@@ -2364,11 +2360,11 @@ impl ProfileSwitcherModal {
                                     .text_size(px(ft(11.)))
                                     .text_color(if has_saved { colors::emerald_light() } else { colors::text_muted() })
                                     .child(if is_cur && has_saved {
-                                        "Signed in"
+                                        tr("Signed in")
                                     } else if has_saved {
-                                        "Saved"
+                                        tr("Saved")
                                     } else {
-                                        "Password"
+                                        tr("Password")
                                     }),
                             )
                     })),
@@ -2382,7 +2378,7 @@ impl ProfileSwitcherModal {
                     .child(
                         button("pm-open-manual", Btn::Plain)
                             .child(icon(IconName::User, 13., colors::text_secondary()))
-                            .child("Use a username and password")
+                            .child(tr("Use a username and password"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.error_msg = None;
                                 this.mode = ProfileViewMode::ManualLogin;
@@ -2396,7 +2392,7 @@ impl ProfileSwitcherModal {
                     .child(
                         button("pm-open-quick-connect", Btn::Plain)
                             .child(icon(IconName::Smartphone, 13., colors::text_secondary()))
-                            .child("Use Quick Connect")
+                            .child(tr("Use Quick Connect"))
                             .on_click(cx.listener(|this, _, _, cx| this.start_quick_connect(cx))),
                     ),
             )
@@ -2438,7 +2434,7 @@ impl ProfileSwitcherModal {
                         .max_w(px(460.))
                         .text_size(px(ft(12.)))
                         .text_color(colors::text_muted())
-                        .child("On a phone, browser or TV already signed in to this server as you, open your profile's Quick Connect page and enter this code. No password is sent from this device."),
+                        .child(tr("On a phone, browser or TV already signed in to this server as you, open your profile's Quick Connect page and enter this code. No password is sent from this device.")),
                 )
             })
             .when_some(self.qc_status.clone(), |col, status| {
@@ -2453,7 +2449,7 @@ impl ProfileSwitcherModal {
             .when(self.qc_code.is_none() && self.qc_status.is_none(), |col| {
                 col.child(
                     button("pm-qc-retry", Btn::Primary)
-                        .child("Get a new code")
+                        .child(tr("Get a new code"))
                         .on_click(cx.listener(|this, _, _, cx| this.start_quick_connect(cx))),
                 )
             })
@@ -2515,11 +2511,7 @@ impl ProfileSwitcherModal {
             .child(
                 button("pm-pw-submit", Btn::Primary)
                     .px(px(28.))
-                    .child(if self.is_logging_in {
-                        "Signing in…"
-                    } else {
-                        "Sign in"
-                    })
+.child(if self.is_logging_in { tr("Signing in…") } else { tr("Sign in") })
                     .on_click(cx.listener(|this, _, _, cx| this.submit_password_login(cx))),
             )
             .into_any_element()
@@ -2532,17 +2524,13 @@ impl ProfileSwitcherModal {
             .flex_col()
             .gap(px(14.))
             .when_some(self.error_msg.clone(), |col, err| col.child(error_box(err)))
-            .child(field("Username", self.manual_user_input.clone(), None))
-            .child(field("Password", self.manual_pass_input.clone(), None))
+            .child(field(tr("Username"), self.manual_user_input.clone(), None))
+            .child(field(tr("Password"), self.manual_pass_input.clone(), None))
             .child(
                 div().flex().justify_end().child(
                     button("pm-man-go", Btn::Primary)
                         .px(px(24.))
-                        .child(if self.is_logging_in {
-                            "Signing in…"
-                        } else {
-                            "Sign in"
-                        })
+.child(if self.is_logging_in { tr("Signing in…") } else { tr("Sign in") })
                         .on_click(cx.listener(|this, _, _, cx| this.submit_manual_login(cx))),
                 ),
             )
@@ -2560,20 +2548,16 @@ impl ProfileSwitcherModal {
             .flex_col()
             .gap(px(16.))
             .when_some(self.error_msg.clone(), |col, err| col.child(error_box(err)))
+.child(field(tr("Server address"), self.srv_addr_input.clone(), None))
             .child(field(
-                "Jadua Media server address",
-                self.srv_addr_input.clone(),
-                Some("This player is locked to the Jadua Media Jellyfin server."),
-            ))
-            .child(field(
-                "Name",
+                tr("Name"),
                 self.srv_name_input.clone(),
-                Some("Optional display name for this service."),
+Some(tr("Optional. How the server appears in CrustyFin.")),
             ))
             .child(field(
-                "Other address",
+                tr("Other address"),
                 self.srv_alt_input.clone(),
-                Some("Alternate server addresses are not supported."),
+Some(tr("Optional. If you reach this server differently at home and away (say 192.168.1.20 and jellyfin.example.com), add the other one. CrustyFin uses the home address when it can.")),
             ))
             .when(insecure, |col| {
                 col.child(
@@ -2586,7 +2570,7 @@ impl ProfileSwitcherModal {
                         .border_color(colors::amber_border())
                         .text_size(px(ft(12.)))
                         .text_color(colors::amber_light())
-                        .child("An address outside your home network starts with http://, so passwords would travel unencrypted. Use https:// if your server has it."),
+                        .child(tr("An address outside your home network starts with http://, so passwords would travel unencrypted. Use https:// if your server has it.")),
                 )
             })
             .child(
@@ -2599,14 +2583,14 @@ impl ProfileSwitcherModal {
                         if confirming_del {
                             d.child(
                                 button("pm-confirm-del-srv", Btn::DangerArmed)
-                                    .child("Click again to remove")
+                                    .child(tr("Click again to remove"))
                                     .on_click(cx.listener(|this, _, _, cx| this.remove_target_server(cx))),
                             )
                         } else {
                             d.child(
                                 button("pm-del-srv", Btn::Danger)
                                     .child(icon(IconName::Trash2, 13., colors::red_light()))
-                                    .child("Remove server")
+                                    .child(tr("Remove server"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.delete_confirm_server_id =
                                             this.target_server.as_ref().map(|s| s.id.clone());
@@ -2619,11 +2603,11 @@ impl ProfileSwitcherModal {
                         button("pm-srv-save", Btn::Primary)
                             .px(px(22.))
                             .child(if self.is_logging_in {
-                                "Checking…"
+                                tr("Checking…")
                             } else if is_edit {
-                                "Save"
+                                tr("Save")
                             } else {
-                                "Add server"
+                                tr("Add server")
                             })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.save_new_or_edited_server(is_edit, cx);

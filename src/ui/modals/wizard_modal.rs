@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+use crate::i18n::{tr, trf};
 use crate::ui::widgets::ellipsis_text::ellipsis;
 use gpui::{
     AnimationExt, AppContext, Context, CursorStyle, Entity, IntoElement, SharedString,
@@ -66,29 +67,29 @@ impl StartupWizardModal {
         });
         let remote_url_input = cx.new(|cx| {
             TextInput::new(cx)
-                .with_placeholder("https://jellyfin.example.com (optional)")
+                .with_placeholder(tr("https://jellyfin.example.com (optional)"))
                 .monospace(true)
                 .text_size(px(crate::ui::theme::ft(13.)))
         });
         let name_input = cx.new(|cx| {
             TextInput::new(cx)
-                .with_placeholder("Home Media Server (optional)")
+                .with_placeholder(tr("Home Media Server (optional)"))
                 .text_size(px(crate::ui::theme::ft(13.)))
         });
         let manual_user_input = cx.new(|cx| {
             TextInput::new(cx)
-                .with_placeholder("Username")
+                .with_placeholder(tr("Username"))
                 .text_size(px(crate::ui::theme::ft(13.)))
         });
         let manual_pass_input = cx.new(|cx| {
             TextInput::new(cx)
-                .with_placeholder("Password")
+                .with_placeholder(tr("Password"))
                 .password(true)
                 .text_size(px(crate::ui::theme::ft(13.)))
         });
         let unlock_pass_input = cx.new(|cx| {
             TextInput::new(cx)
-                .with_placeholder("Enter password...")
+                .with_placeholder(tr("Enter password..."))
                 .password(true)
                 .centered(true)
                 .text_size(px(crate::ui::theme::ft(14.)))
@@ -258,7 +259,7 @@ impl StartupWizardModal {
             let expected = server_info.as_ref().map(|s| s.id.clone());
             let res = crate::tokio_rt::run_tokio(async move {
                 let identity =
-                    expected.ok_or_else(|| anyhow::anyhow!("Test the server before signing in"))?;
+                    expected.ok_or_else(|| anyhow::anyhow!(tr("Test the server before signing in")))?;
                 jf.resolve_verified_endpoint(None, Some(&url_c), Some(&identity))
                     .await?;
                 jf.authenticate(&url_c, &username, &password).await
@@ -300,7 +301,7 @@ impl StartupWizardModal {
                             false,
                         ) {
                             this.auth_error = Some(
-                                "Could not save the verified server. Check its addresses.".into(),
+                                tr("Could not save the verified server. Check its addresses.").into(),
                             );
                             cx.notify();
                             return;
@@ -346,7 +347,7 @@ impl StartupWizardModal {
         let pass = self.manual_pass_input.read(cx).text().to_string();
         self.manual_pass_input.update(cx, |i, cx| i.clear(cx));
         if user.is_empty() {
-            self.auth_error = Some("Username is required".to_string());
+            self.auth_error = Some(tr("Username is required").to_string());
             cx.notify();
             return;
         }
@@ -455,7 +456,7 @@ impl Render for StartupWizardModal {
                                                                     .text_size(px(crate::ui::theme::ft(16.)))
                                                                     .font_weight(gpui::FontWeight::BLACK)
                                                                     .text_color(colors::text_primary())
-                                                                    .child("Jadua Media Setup"),
+.child(tr("CrustyFin Setup")),
                                                             )
                                                             .child(
                                                                 div()
@@ -469,14 +470,14 @@ impl Render for StartupWizardModal {
                                                                     .text_size(px(crate::ui::theme::ft(9.)))
                                                                     .font_weight(gpui::FontWeight::BOLD)
                                                                     .text_color(colors::emerald_light())
-                                                                    .child("WIZARD"),
+                                                                    .child(tr("WIZARD")),
                                                             ),
                                                     )
                                                     .child(
                                                         div()
                                                             .text_size(px(crate::ui::theme::ft(11.)))
                                                             .text_color(colors::text_muted())
-                                                            .child("First-time configuration & profile setup"),
+                                                            .child(tr("First-time configuration & profile setup")),
                                                     ),
                                             ),
                                     )
@@ -485,11 +486,11 @@ impl Render for StartupWizardModal {
                                             .flex()
                                             .items_center()
                                             .gap(px(6.))
-                                            .child(step_pill(1, "Server", self.step))
+                                            .child(step_pill(1, tr("Server"), self.step))
                                             .child(div().w(px(10.)).h(px(1.)).bg(colors::border_subtle()))
-                                            .child(step_pill(2, "Profile", self.step))
+                                            .child(step_pill(2, tr("Profile"), self.step))
                                             .child(div().w(px(10.)).h(px(1.)).bg(colors::border_subtle()))
-                                            .child(step_pill(3, "Ready", self.step)),
+                                            .child(step_pill(3, tr("Ready"), self.step)),
                                     ),
                             )
                             // Body per step
@@ -528,23 +529,23 @@ impl StartupWizardModal {
             // Heading + Subtitle matching Tauri wizard
             .child(
                 div()
-            .flex()
-            .flex_col()
-            .gap(px(4.))
-            .child(
-                div()
-                    .text_size(px(crate::ui::theme::ft(22.)))
-                    .font_weight(gpui::FontWeight::BLACK)
-                    .text_color(colors::text_primary())
-                    .child("Welcome to Jadua Media"),
-            )
-            .child(
-                div()
-                    .text_size(px(crate::ui::theme::ft(13.)))
-                    .line_height(px(crate::ui::theme::flh(19.)))
-                    .text_color(colors::text_muted())
-                    .child("Connect to the Jadua Studios Jellyfin server. This player is configured for the managed Jadua Media service."),
-            ),
+.flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .text_size(px(crate::ui::theme::ft(22.)))
+                            .font_weight(gpui::FontWeight::BLACK)
+                            .text_color(colors::text_primary())
+                            .child(tr("Connect your Jellyfin Server")),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(crate::ui::theme::ft(13.)))
+                            .line_height(px(crate::ui::theme::flh(19.)))
+                            .text_color(colors::text_muted())
+                            .child(tr("Enter the address you use to reach Jellyfin. If you reach it differently at home and away, add the other address too; CrustyFin uses the home one when it can.")),
+                    ),
             )
             .child(
                 div()
@@ -561,7 +562,7 @@ impl StartupWizardModal {
                             .font_weight(gpui::FontWeight::BOLD)
                             .text_color(colors::text_muted())
                             .child(icon(IconName::Wifi, 12., colors::emerald_light()))
-                            .child("JELLYFIN SERVER"),
+.child(tr("SERVER ADDRESS")),
                     )
                     .child(
                         div()
@@ -608,7 +609,7 @@ impl StartupWizardModal {
                                         icon(IconName::Wifi, 14., colors::emerald_light())
                                             .into_any_element()
                                     })
-                                    .child(if self.is_testing { "Testing..." } else { "Test" }),
+                                    .child(if self.is_testing { tr("Testing...") } else { tr("Test") }),
                             ),
                     )
                     .child(
@@ -622,7 +623,7 @@ impl StartupWizardModal {
                             .font_weight(gpui::FontWeight::BOLD)
                             .text_color(colors::text_muted())
                             .child(icon(IconName::ShieldCheck, 12., colors::emerald_light()))
-                            .child("SERVICE ADDRESS"),
+.child(tr("OTHER ADDRESS (OPTIONAL)")),
                     )
                     .child(
                         div()
@@ -662,7 +663,7 @@ impl StartupWizardModal {
                                     .border_color(colors::amber_border())
                                     .text_size(px(crate::ui::theme::ft(11.)))
                                     .text_color(colors::amber_light())
-                                    .child("An address outside your home network starts with http://, so passwords would travel unencrypted. Use https:// if your server has it."),
+                                    .child(tr("An address outside your home network starts with http://, so passwords would travel unencrypted. Use https:// if your server has it.")),
                             )
                         },
                     ),
@@ -689,7 +690,7 @@ impl StartupWizardModal {
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .text_color(colors::emerald_light())
                                 .child(icon(IconName::CheckCircle2, 15., colors::emerald_light()))
-                                .child(format!("Connected: {} (v{})", info.server_name, info.version)),
+                                .child(trf("Connected: {} (v{})", &[&info.server_name, &info.version])),
                         )
                         .when_some(self.test_ping_ms, |r, ms| {
                             r.child(
@@ -736,7 +737,7 @@ impl StartupWizardModal {
                             .text_size(px(crate::ui::theme::ft(11.)))
                             .font_weight(gpui::FontWeight::BOLD)
                             .text_color(colors::text_muted())
-                            .child("SERVICE"),
+.child(tr("NAME (OPTIONAL)")),
                     )
                     .child(
                         div()
@@ -767,10 +768,11 @@ impl StartupWizardModal {
                             .text_size(px(crate::ui::theme::ft(11.)))
                             .font_weight(gpui::FontWeight::BOLD)
                             .text_color(colors::text_primary())
-                            .child("Your Jadua Media account"),
+.child(tr("Quick Tips:")),
                     )
-                    .child(tip_row("Use your existing Jadua Studios sign-in.", "Seerr requests use the same account"))
-                    .child(tip_row("Discover outside your library.", "Request new films and series")),
+                    .child(tip_row(tr("Running on same PC: use"), "http://localhost:8096"))
+                    .child(tip_row(tr("Local Home Network: use your server IP, like"), "http://192.168.1.100:8096"))
+                    .child(tip_row(tr("Remote access: enter your full domain, like"), "https://jellyfin.example.com")),
             )
             // Continue CTA
             .child(
@@ -810,9 +812,9 @@ impl StartupWizardModal {
                                 }
                             }))
                             .child(if self.is_testing {
-                                "CONNECTING..."
+                                tr("CONNECTING...")
                             } else {
-                                "CONTINUE TO PROFILES"
+                                tr("CONTINUE TO PROFILES")
                             })
                             .child(icon(IconName::ArrowRight, 14., colors::on_accent())),
                     ),
@@ -868,7 +870,7 @@ impl StartupWizardModal {
                                             .text_size(px(crate::ui::theme::ft(16.)))
                                             .font_weight(gpui::FontWeight::BOLD)
                                             .text_color(colors::text_primary())
-                                            .child(format!("Sign in to {}", self.server_name)),
+                                            .child(trf("Sign in to {}", &[&self.server_name])),
                                     )
                                     .child(
                                         div()
@@ -901,11 +903,7 @@ impl StartupWizardModal {
                                     this.auth_error = None;
                                     cx.notify();
                                 }))
-                                .child(if is_man {
-                                    "Choose a profile"
-                                } else {
-                                    "Use username & password"
-                                }),
+.child(if is_man { tr("Choose a profile") } else { tr("Use username & password") }),
                         )
                     }),
             )
@@ -978,7 +976,15 @@ impl StartupWizardModal {
                                             .h_full()
                                             .flex()
                                             .items_center()
-                                            .child(self.manual_pass_input.clone()),
+.gap(px(8.))
+                                            .text_size(px(crate::ui::theme::ft(13.)))
+                                            .font_weight(gpui::FontWeight::EXTRA_BOLD)
+                                            .text_color(colors::on_accent())
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.submit_manual_login(cx);
+                                            }))
+                                            .child(icon(IconName::LogIn, 14., colors::on_accent()))
+                                            .child(if self.is_logging_in { tr("Signing in...") } else { tr("Sign In") }),
                                     ),
                             )
                             .child(
@@ -1111,7 +1117,7 @@ impl StartupWizardModal {
                                                 this.auth_error = None;
                                                 cx.notify();
                                             }))
-                                            .child("Back"),
+                                            .child(tr("Back")),
                                     )
                                     .child(
                                         div()
@@ -1131,11 +1137,7 @@ impl StartupWizardModal {
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.submit_selected_user_login(cx);
                                             }))
-                                            .child(if self.is_logging_in {
-                                                "Unlocking..."
-                                            } else {
-                                                "Unlock Profile"
-                                            }),
+.child(if self.is_logging_in { tr("Unlocking...") } else { tr("Unlock Profile") }),
                                     ),
                             ),
                     )
@@ -1291,7 +1293,7 @@ impl StartupWizardModal {
                     .text_size(px(crate::ui::theme::ft(22.)))
                     .font_weight(gpui::FontWeight::BLACK)
                     .text_color(colors::text_primary())
-                    .child("You're All Set!"),
+                    .child(tr("You're All Set!")),
             )
             .child(
                 div()
@@ -1357,7 +1359,7 @@ impl StartupWizardModal {
                         this.launch_crustyfin(cx);
                     }))
                     .child(icon(IconName::PlayFilled, 14., colors::on_accent()))
-                    .child("Launch Jadua Media"),
+.child(tr("Launch CrustyFin")),
             )
     }
 }

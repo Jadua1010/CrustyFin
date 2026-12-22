@@ -576,6 +576,15 @@ impl SendTracked for reqwest::RequestBuilder {
     }
 }
 
+/// How a filmography query names its person.
+#[derive(Debug, Clone, Copy)]
+pub enum PersonFilter<'a> {
+    /// The person's id on this server.
+    Id(&'a str),
+    /// The person's name, for a server whose ids differ.
+    Name(&'a str),
+}
+
 pub struct JellyfinService {
     client: reqwest::Client,
 }
@@ -2401,6 +2410,54 @@ impl JellyfinService {
             .send_tracked()
             .await?;
         let res: serde_json::Value = Self::send_json(resp, "Fetch child items").await?;
+        Ok(res["Items"]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .map(|v| normalize_jellyfin_item(v, &clean))
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+
+    /// The movies and shows `person` worked on, newest first. On the server the person came from,
+    /// pass their id; other servers know them by name only.
+    pub async fn fetch_person_filmography(
+        &self,
+        server_url: &str,
+        user_id: &str,
+        token: &str,
+        person: PersonFilter<'_>,
+        limit: u32,
+    ) -> Result<Vec<MediaItem>> {
+        let clean = normalize_server_url(server_url);
+        let limit_str = limit.to_string();
+        let mut query: Vec<(&str, &str)> = vec![
+            ("Recursive", "true"),
+            ("IncludeItemTypes", "Movie,Series"),
+            ("Limit", &limit_str),
+            ("Fields", Self::RICH_FIELDS),
+            ("SortBy", "ProductionYear,PremiereDate,SortName"),
+            ("SortOrder", "Descending,Descending,Ascending"),
+        ];
+        match person {
+            PersonFilter::Id(id) => query.push(("PersonIds", id)),
+            PersonFilter::Name(name) => query.push(("Person", name)),
+        }
+        let url = format!(
+            "{}/Users/{}/Items",
+            clean,
+            crate::backend::normalizer::encode_path_segment(user_id)
+        );
+        let resp = self
+            .client
+            .get(&url)
+            .timeout(Duration::from_secs(45))
+            .query(&query)
+            .headers(Self::auth_headers(server_url, Some(token)))
+            .send_tracked()
+            .await?;
+        let res: serde_json::Value = Self::send_json(resp, "Fetch filmography").await?;
         Ok(res["Items"]
             .as_array()
             .map(|arr| {

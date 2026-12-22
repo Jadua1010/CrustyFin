@@ -5,6 +5,7 @@
 //! Jellyfin app. Jellyfin can't hide a show from Next Up, so that is remembered on this device
 //! for the account (`HiddenNextUp`) until Next Up offers another episode of the show.
 
+use crate::i18n::{tr, trf};
 use std::sync::Arc;
 
 use futures::future::join_all;
@@ -28,8 +29,8 @@ pub enum HomeRow {
 impl HomeRow {
     pub fn name(self) -> &'static str {
         match self {
-            Self::ContinueWatching => "Continue Watching",
-            Self::NextUp => "Next Up",
+            Self::ContinueWatching => tr("Continue Watching"),
+            Self::NextUp => tr("Next Up"),
         }
     }
 }
@@ -161,7 +162,7 @@ impl CrustyFinState {
             })
             .collect();
         if entries.is_empty() {
-            self.show_toast("This show can't be taken off Next Up", true, cx);
+            self.show_toast(tr("This show can't be taken off Next Up"), true, cx);
             return;
         }
         for entry in &entries {
@@ -230,8 +231,9 @@ impl CrustyFinState {
                         if let Some((w, err)) = first_failure(&results) {
                             let place = state.on_server(&w.server_id);
                             state.show_toast(
-                                format!(
-                                    "Couldn't put {title} back on Continue Watching{place}: {err}"
+                                trf(
+                                    "Couldn't put {} back on Continue Watching{}: {}",
+                                    &[&title, &place, &err],
                                 ),
                                 true,
                                 cx,
@@ -272,10 +274,9 @@ impl CrustyFinState {
             return;
         };
         // A copy that kept its resume point keeps the title on the row.
-        let message = format!(
-            "Couldn't remove {} from Continue Watching{}: {err}",
-            removal.title,
-            self.on_server(&w.server_id)
+        let message = trf(
+            "Couldn't remove {} from Continue Watching{}: {}",
+            &[&removal.title, &self.on_server(&w.server_id), &err],
         );
         self.put_back(removal.row, removal.taken);
         for (w, outcome) in &results {
@@ -306,7 +307,7 @@ impl CrustyFinState {
     }
 
     fn offer_undo(&mut self, removal: RowRemoval, cx: &mut Context<Self>) {
-        let message = format!("Removed {} from {}", removal.title, removal.row.name());
+        let message = trf("Removed {} from {}", &[&removal.title, &removal.row.name()]);
         let action = ToastAction::UndoRemoval(removal.id);
         self.row_removal = Some(removal);
         self.show_toast_with_action(message, action, cx);
@@ -319,7 +320,7 @@ impl CrustyFinState {
         }
         self.pool_view()
             .get(Some(server_id))
-            .map(|(tag, _)| format!(" on {}", tag.server_name))
+            .map(|(tag, _)| trf(" on {}", &[&tag.server_name]))
             .unwrap_or_default()
     }
 
@@ -403,7 +404,7 @@ async fn send_positions(
                     .set_resume_position(&s.server_url, &s.user_id, &w.item_id, w.ticks, &s.token)
                     .await
                     .map_err(|e| user_facing_error(&e)),
-                None => Err("the server isn't connected".to_string()),
+                None => Err(tr("the server isn't connected").to_string()),
             };
             (w, outcome)
         }

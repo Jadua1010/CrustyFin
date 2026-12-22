@@ -1,3 +1,4 @@
+use crate::i18n::{tr, trf};
 use crate::ui::widgets::ellipsis_text::ellipsis;
 use std::sync::Arc;
 
@@ -44,7 +45,7 @@ pub fn render_music_catalog(
     let q = state.music_search.trim().to_lowercase();
 
     let st_refresh = entity.clone();
-    let music_title = state.active_view_title("Music");
+    let music_title = state.active_view_title(tr("Music"));
 
     div()
         .w_full()
@@ -228,11 +229,15 @@ pub fn render_music_catalog(
                         .flex()
                         .flex_col()
                         .gap(px(16.0 * metrics.scale))
-                        .child(div().flex().items_center().child(
-                            crate::ui::components::loading_skeleton::status_loading_pill(
-                                "music-sync-pill",
-                                "Loading Music Library...".to_string(),
-                                metrics.scale,
+                        .child(
+                            div().flex().items_center().child(
+                                crate::ui::components::loading_skeleton::status_loading_pill(
+                                    "music-sync-pill",
+                                    tr("Loading Music Library...").to_string(),
+                                    metrics.scale,
+                                ),
+                            ),
+                        )
                             ),
                         ))
                         .child(
@@ -358,7 +363,7 @@ fn render_album_grid(
     entity: Entity<CrustyFinState>,
 ) -> impl IntoElement {
     if items.is_empty() {
-        return empty_music_box("No items in this music view").into_any_element();
+        return empty_music_box(tr("No items in this music view")).into_any_element();
     }
 
     div()
@@ -555,7 +560,7 @@ fn render_artist_grid(
     entity: Entity<CrustyFinState>,
 ) -> impl IntoElement {
     if artists.is_empty() {
-        return empty_music_box("No artists found").into_any_element();
+        return empty_music_box(tr("No artists found")).into_any_element();
     }
 
     div()
@@ -669,7 +674,7 @@ fn render_genres_grid(
     entity: Entity<CrustyFinState>,
 ) -> impl IntoElement {
     if genres.is_empty() {
-        return empty_music_box("No music genres found").into_any_element();
+        return empty_music_box(tr("No music genres found")).into_any_element();
     }
 
     div()
@@ -679,10 +684,9 @@ fn render_genres_grid(
         .children(genres.iter().map(|g| {
             let st_click = entity.clone();
             let name = g.name.clone();
-            let sub = format!(
+            let sub = trf(
                 "{} albums • {} songs",
-                g.album_count.unwrap_or(0),
-                g.song_count.unwrap_or(0)
+                &[&g.album_count.unwrap_or(0), &g.song_count.unwrap_or(0)],
             );
             let gen_key = format!("mgen-{}", g.id);
             let gen_key_h = gen_key.clone();
@@ -744,7 +748,7 @@ fn render_songs_table(
     entity: Entity<CrustyFinState>,
 ) -> impl IntoElement {
     if songs.is_empty() {
-        return empty_music_box("No songs found").into_any_element();
+        return empty_music_box(tr("No songs found")).into_any_element();
     }
 
     let queue_arc = Arc::new(songs.to_vec());
@@ -772,14 +776,14 @@ fn render_songs_table(
                 .font_weight(gpui::FontWeight::BOLD)
                 .text_color(colors::text_muted())
                 .child(div().w(px(34.)).child("#"))
-                .child(div().flex_1().child("TITLE"))
+                .child(div().flex_1().child(tr("TITLE")))
                 .when(show_album_col, |hdr| {
-                    hdr.child(div().w(px(220.)).child("ALBUM"))
+                    hdr.child(div().w(px(220.)).child(tr("ALBUM")))
                 })
                 .when(show_artist_col, |hdr| {
-                    hdr.child(div().w(px(180.)).child("ARTIST"))
+                    hdr.child(div().w(px(180.)).child(tr("ARTIST")))
                 })
-                .child(div().w(px(64.)).text_right().child("TIME")),
+                .child(div().w(px(64.)).text_right().child(tr("TIME"))),
         )
         .children(songs.iter().enumerate().map(|(i, track)| {
             let st_play = entity.clone();
@@ -1033,9 +1037,9 @@ fn render_music_drilldown_view(
     let track_count = state.music_drill_items.len();
     if track_count > 0 {
         meta_parts.push(if track_count == 1 {
-            "1 track".to_string()
+            tr("1 track").to_string()
         } else {
-            format!("{} tracks", track_count)
+            trf("{} tracks", &[&track_count])
         });
     }
     if total_secs > 0 {
@@ -1303,11 +1307,11 @@ fn render_music_drilldown_view(
                                                         colors::on_accent(),
                                                     ))
                                                     .child(match kind_lc.as_str() {
-                                                        "musicartist" => "Play Artist",
-                                                        "playlist" => "Play Playlist",
-                                                        "boxset" => "Play Collection",
-                                                        "audio" => "Play Track",
-                                                        _ => "Play Album",
+                                                        "musicartist" => tr("Play Artist"),
+                                                        "playlist" => tr("Play Playlist"),
+                                                        "boxset" => tr("Play Collection"),
+                                                        "audio" => tr("Play Track"),
+                                                        _ => tr("Play Album"),
                                                     }),
                                             )
                                             .when(multi_tracks, |row| {
@@ -1363,7 +1367,7 @@ fn render_music_drilldown_view(
                                                             metrics.s(14.),
                                                             colors::text_primary(),
                                                         ))
-                                                        .child("Shuffle"),
+                                                        .child(tr("Shuffle")),
                                                 )
                                             }),
                                     )
@@ -1378,29 +1382,18 @@ fn render_music_drilldown_view(
                 .px(px(pad_x))
                 .pt(px(metrics.s(8.0)))
                 .pb(px(56.0))
-                .child(
-                    if state.music_loading && state.music_drill_items.is_empty() {
-                        div()
-                            .py(px(40.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(
-                                crate::ui::components::loading_skeleton::status_loading_pill(
-                                    "music-tracks-sync",
-                                    "Loading Tracks...".to_string(),
-                                    metrics.scale,
-                                ),
-                            )
-                            .into_any_element()
-                    } else {
-                        render_songs_table(
-                            &state.music_drill_items,
-                            show_album_col,
-                            show_artist_col,
-                            table_card_bg,
-                            active_track_id.as_deref(),
-                            entity,
+                .child(if state.music_loading && state.music_drill_items.is_empty() {
+                    div()
+                        .py(px(40.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            crate::ui::components::loading_skeleton::status_loading_pill(
+                                "music-tracks-sync",
+                                tr("Loading Tracks...").to_string(),
+                                metrics.scale,
+                            ),
                         )
                         .into_any_element()
                     },
@@ -1607,7 +1600,7 @@ fn drill_into_artist(entity: Entity<CrustyFinState>, artist: MusicArtist, cx: &m
             }
             s.music_loading = false;
             if s.music_drill_title.as_deref() == Some(name_check.as_str()) {
-                s.music_drill_subtitle = Some(format!("{} tracks", items.len()));
+                s.music_drill_subtitle = Some(trf("{} tracks", &[&items.len()]));
                 s.music_drill_items = items;
             }
             cx.notify();
@@ -1669,7 +1662,7 @@ fn drill_into_genre(entity: Entity<CrustyFinState>, genre_name: String, cx: &mut
             }
             s.music_loading = false;
             if s.music_drill_title.as_deref() == Some(g_check.as_str()) {
-                s.music_drill_subtitle = Some(format!("{} tracks", items.len()));
+                s.music_drill_subtitle = Some(trf("{} tracks", &[&items.len()]));
                 s.music_drill_items = items;
             }
             cx.notify();

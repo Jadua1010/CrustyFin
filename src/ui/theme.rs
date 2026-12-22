@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+use crate::i18n::{tr, trf};
 use chrono::{DateTime, Local};
 use gpui::{BoxShadow, Div, Hsla, Pixels, RenderImage, Styled, div, point, px, rgb, rgba};
 use std::collections::HashMap;
@@ -1217,6 +1218,8 @@ pub struct DisplayMetrics {
     pub cw_card_h: f32,
     pub rec_card_w: f32,
     pub rec_card_h: f32,
+    /// Home's card size setting as a factor (1.0 = usual size).
+    pub home_card_factor: f32,
     pub poster_cols: u16,
     pub poster_card_h: f32,
     pub wide_cols: u16,
@@ -1275,8 +1278,12 @@ impl DisplayMetrics {
         let usable_w = (vw - page_pad_x * 2.0).max(720.0);
         let cw_gap = (18.0 * scale).round();
         let cw_visible = (usable_w / (385.0 * scale)).clamp(2.2, 5.4);
-        let cw_card_w = ((usable_w - cw_gap * (cw_visible - 1.0)) / cw_visible)
+        // Home's rows can be made smaller (more cards on screen) or larger than usual.
+        let home_card_factor = norm.home_card_size_pct as f32 / 100.0;
+        let cw_card_w = (((usable_w - cw_gap * (cw_visible - 1.0)) / cw_visible)
             .clamp(250.0, 620.0)
+            * home_card_factor)
+            .max(140.0)
             .round();
         let cw_card_h = (cw_card_w * 9.0 / 16.0).round();
 
@@ -1288,8 +1295,10 @@ impl DisplayMetrics {
         let poster_card_h = (grid_col_w * 1.5).round();
 
         let rec_visible = (poster_cols as f32 - 0.35).max(2.6);
-        let rec_card_w = ((usable_w - poster_gap * (rec_visible.floor())) / rec_visible)
+        let rec_card_w = (((usable_w - poster_gap * (rec_visible.floor())) / rec_visible)
             .clamp(165.0, 390.0)
+            * home_card_factor)
+            .max(90.0)
             .round();
         let rec_card_h = (rec_card_w * 1.5).round();
 
@@ -1315,6 +1324,7 @@ impl DisplayMetrics {
             cw_card_h,
             rec_card_w,
             rec_card_h,
+            home_card_factor,
             poster_cols,
             poster_card_h,
             wide_cols,
@@ -1336,9 +1346,9 @@ pub fn format_runtime_hm(duration_minutes: i64) -> String {
     let hours = duration_minutes / 60;
     let mins = duration_minutes % 60;
     if hours > 0 {
-        format!("{}h {}m", hours, mins)
+        trf("{}h {}m", &[&hours, &mins])
     } else {
-        format!("{}m", mins)
+        trf("{}m", &[&mins])
     }
 }
 
@@ -1361,7 +1371,7 @@ pub fn format_end_time(remaining_seconds: i64) -> String {
         return String::new();
     }
     let end = Local::now() + chrono::Duration::seconds(remaining_seconds);
-    end.format("Ends at %-I:%M %P").to_string()
+    end.format(tr("Ends at %-I:%M %P")).to_string()
 }
 
 pub fn format_ticks_hms(ticks: i64) -> String {
@@ -1371,21 +1381,21 @@ pub fn format_ticks_hms(ticks: i64) -> String {
 
 pub fn format_bytes(bytes: Option<i64>) -> String {
     let Some(b) = bytes else {
-        return "Unknown".to_string();
+        return tr("Unknown").to_string();
     };
     if b <= 0 {
         return "0 B".to_string();
     }
     let gb = b as f64 / (1024.0 * 1024.0 * 1024.0);
     if gb >= 1.0 {
-        return format!("{:.2} GB", gb);
+        return trf("{} GB", &[&format!("{gb:.2}")]);
     }
     let mb = b as f64 / (1024.0 * 1024.0);
     if mb >= 1.0 {
-        return format!("{:.1} MB", mb);
+        return trf("{} MB", &[&format!("{mb:.1}")]);
     }
     let kb = b as f64 / 1024.0;
-    format!("{:.0} KB", kb)
+    trf("{} KB", &[&format!("{kb:.0}")])
 }
 
 pub fn format_kbps(bitrate: Option<i64>) -> String {
@@ -1397,9 +1407,9 @@ pub fn format_kbps(bitrate: Option<i64>) -> String {
     }
     let mbps = bps as f64 / 1_000_000.0;
     if mbps >= 1.0 {
-        format!("{:.1} Mbps", mbps)
+        trf("{} Mbps", &[&format!("{mbps:.1}")])
     } else {
-        format!("{} kbps", bps / 1000)
+        trf("{} kbps", &[&(bps / 1000)])
     }
 }
 
@@ -1410,13 +1420,13 @@ pub fn format_relative_iso(iso: &str) -> String {
     let local: DateTime<Local> = dt.with_timezone(&Local);
     let diff = Local::now().signed_duration_since(local);
     if diff.num_seconds() < 60 {
-        "Just now".to_string()
+        tr("Just now").to_string()
     } else if diff.num_minutes() < 60 {
-        format!("{}m ago", diff.num_minutes())
+        trf("{}m ago", &[&diff.num_minutes()])
     } else if diff.num_hours() < 24 {
-        format!("{}h ago", diff.num_hours())
+        trf("{}h ago", &[&diff.num_hours()])
     } else if diff.num_days() < 30 {
-        format!("{}d ago", diff.num_days())
+        trf("{}d ago", &[&diff.num_days()])
     } else {
         local.format("%b %d, %Y").to_string()
     }
@@ -1476,6 +1486,33 @@ mod tests {
         assert_eq!(compact_details.hero_height, full.hero_height);
         assert!(compact_details.details_hero_height < full.details_hero_height - 350.0);
         assert!(compact_details.details_hero_height < 480.0);
+    }
+
+    #[test]
+    fn home_card_size_changes_only_homes_row_cards() {
+        let mut prefs = crate::backend::models::UserHomePreferences::default();
+        let usual = DisplayMetrics::compute_for(1440.0, 900.0, &prefs);
+
+        prefs.home_card_size_pct = 60;
+        let small = DisplayMetrics::compute_for(1440.0, 900.0, &prefs);
+        // About 60% as wide, so well over half as many again fit across the screen.
+        assert!(small.rec_card_w <= (usual.rec_card_w * 0.62).round());
+        assert!(small.cw_card_w <= (usual.cw_card_w * 0.62).round());
+        assert_eq!(small.rec_card_h, (small.rec_card_w * 1.5).round());
+        assert_eq!(small.cw_card_h, (small.cw_card_w * 9.0 / 16.0).round());
+        // Library grids, the hero and type keep their size.
+        assert_eq!(small.poster_cols, usual.poster_cols);
+        assert_eq!(small.poster_card_h, usual.poster_card_h);
+        assert_eq!(small.hero_height, usual.hero_height);
+        assert_eq!(small.card_title_px, usual.card_title_px);
+
+        prefs.home_card_size_pct = 130;
+        let big = DisplayMetrics::compute_for(1440.0, 900.0, &prefs);
+        assert!(big.rec_card_w > usual.rec_card_w && big.cw_card_w > usual.cw_card_w);
+
+        prefs.home_card_size_pct = 50;
+        let tiny = DisplayMetrics::compute_for(800.0, 600.0, &prefs);
+        assert!(tiny.rec_card_w >= 90.0 && tiny.cw_card_w >= 140.0);
     }
 
     #[test]

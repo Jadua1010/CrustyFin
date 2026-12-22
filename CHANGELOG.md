@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.7] - 2026-12-22
+
+### Added
+- **Media controls on macOS and Linux**: what plays in the player, picture-in-picture or the music player now shows in the system's media controls, with its title, artwork and position, as it already did on Windows. On macOS, that is Now Playing in Control Center and on the lock screen; the media keys and AirPods control it. On Linux, CrustyFin speaks MPRIS, so GNOME's and KDE Plasma's media controls, the media keys, KDE Connect and `playerctl` work with it. There, the volume can be set from the media controls too, and clicking CrustyFin brings its window to the front. CrustyFin leaves the controls when nothing plays.
+- **Credits on details pages**: under the synopsis, "Directed by", "Written by" and "Cinematography" name the crew, when the server lists them. Producers and casting directors are left out. The row of cards at the bottom, now called **Cast**, shows only the actors and guest stars; someone who plays two parts has one card with both. Jellyfin's usual metadata (TMDb) brings directors and writers but not cinematographers, so that line only shows where a library has them.
+- **A page for each person**: click a director's or writer's name, or an actor's card, to see their photo, birth date and place, and biography, then every movie and show they are in or worked on, newest first. With the Unified Library it lists titles from every server, one card per title. Other servers are searched by the person's name. Back and `Esc` return to where you were.
+- **Home card size**: a slider in **Settings → Home & Interface**, under **Hero height & card size**, makes the cards in Home's rows smaller, down to 50%, to fit more on screen, or larger, up to 130%. Library tabs keep their own size.
+- **Info on hover**: an optional switch in **Settings → Home & Interface**, under **Home cards**, off unless turned on. Rest the pointer on a card in a Home row for about half a second and a panel opens beside it with the synopsis, year, length, rating and quality, and the languages: the audio and subtitle languages it has, and a label such as "Original language", "Original language, French subtitles" (in your subtitle language), "English dub" or "Multi-language". Jellyfin doesn't store a title's original language, so it is told from the title's countries and original title, as the player does to pick an audio track; with neither, the languages are listed without a label. A whole show has no languages to list, only its episodes do. The panel goes on whichever side has room and stays inside the window.
+- **Unified Library: combine libraries by kind**: a new choice in **Settings → Audio & Subtitles**, under **Unified Library · Library tabs**. **Same Kind Together** puts every movie library, on every server, in one **Movies** tab and every show library in one **Shows** tab, whatever they are called, so "Films" on one server and "4K Movies" on another are one library. **Same Name Together**, the default, keeps the old way: only libraries of the same kind and name share a tab. Other kinds of library, such as music, still go by name.
+- **Unified Library: best quality only**: a new choice under **Unified Library · Copies of a title**. A title on several servers, or in several libraries, was already one card offering every copy as a version. **Best Quality Only** offers only its best copy: the highest resolution, then the highest bitrate when every copy reports one. Copies of the same quality all stay, so another server can play the title when one is offline, and a title in Continue Watching keeps the copy it was being watched on. Watched and favorite changes still reach every copy. **Every Version** is the default.
+- **French**: **Settings → Home & Interface → Interface language** switches menus, buttons and messages between English and Français, at once and without a restart. Titles, synopses and names still come from your server as they are. In French, the language label in **Info on hover** uses the usual short forms: **VF** for a French dub, **VOSTFR** for the original language with French subtitles, **VO** and **Multi**; times read in 24 hours ("Fin à 21:40") and lengths as "1 h 30 min". Some technical messages, such as connection errors, stay in English.
+
+### Fixed
+- **Next Up on the Shows tab can be hidden**: Next Up's switch in **Settings → Home & Interface** only hid the Home row, so Next Up still showed above the shows on the Shows tab. That row now has its own switch under **Shows tab**.
+
 ## [0.9.6] - 2026-12-21
 
 ### Added
@@ -236,7 +251,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - Inbuilt `libmpv` player, redesigned series layout, Picture-in-Picture mode, and UI polish.
 
-[Unreleased]: https://github.com/denindavis01/CrustyFin/compare/v0.9.6...HEAD
+[Unreleased]: https://github.com/denindavis01/CrustyFin/compare/v0.9.7...HEAD
+[0.9.7]: https://github.com/denindavis01/CrustyFin/compare/v0.9.6...v0.9.7
 [0.9.6]: https://github.com/denindavis01/CrustyFin/compare/v0.9.5...v0.9.6
 [0.9.5]: https://github.com/denindavis01/CrustyFin/compare/v0.9.4...v0.9.5
 [0.9.4]: https://github.com/denindavis01/CrustyFin/compare/v0.9.3...v0.9.4

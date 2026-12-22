@@ -4,6 +4,8 @@ use gpui::{
     AnimationExt, AppContext, Context, CursorStyle, Entity, Focusable, IntoElement, KeyDownEvent,
     ObjectFit, SharedString, SharedUri, Subscription, Window, div, img, prelude::*, px,
 };
+use crate::i18n::tr;
+use crate::ui::widgets::ellipsis_text::ellipsis;
 use std::collections::HashSet;
 use std::sync::{
     Arc,
@@ -39,7 +41,7 @@ impl QuickSearchModal {
         };
         let input = cx.new(|cx| {
             TextInput::new(cx)
-                .with_placeholder("Search your library and Seerr...")
+.with_placeholder(tr("Search your library and Seerr..."))
                 .text_size(px(crate::ui::theme::ft(15.)))
         });
         let sub = cx.subscribe(&input, |this, _, ev: &TextInputEvent, cx| match ev {
@@ -469,15 +471,15 @@ impl Render for QuickSearchModal {
                                         .text_center()
                                         .text_size(px(crate::ui::theme::ft(13.)))
                                         .text_color(colors::text_muted())
-                                        .child(if query_is_empty {
-                                            "Start typing to search your library and Seerr"
+.child(if query_is_empty {
+                                            tr("Start typing to search your library and Seerr")
                                         } else if query_is_short
                                             && self.seerr.is_some()
                                             && !seerr_signed_out
                                         {
-                                            "Type at least two characters to search Seerr"
+                                            tr("Type at least two characters to search Seerr")
                                         } else {
-                                            "No matches found"
+                                            tr("No matches found")
                                         }),
                                 )
                             })
@@ -487,13 +489,13 @@ impl Render for QuickSearchModal {
                                 let m_play = item.clone();
                                 let kind = item.media_type.as_deref().unwrap_or("Movie");
                                 let (badge_txt, badge_fg, badge_bg) = if kind.eq_ignore_ascii_case("Series") {
-                                    ("Series", colors::purple_light(), gpui::rgba(0xA855F722).into())
+                                    (tr("Series"), colors::purple_light(), gpui::rgba(0xA855F722).into())
                                 } else if kind.eq_ignore_ascii_case("Video") {
                                     ("YouTube", colors::red_light(), colors::red_tint())
                                 } else if kind.eq_ignore_ascii_case("Audio") || kind.eq_ignore_ascii_case("MusicAlbum") {
-                                    ("Music", colors::indigo_pill(), gpui::rgba(0x5C5BF524).into())
+                                    (tr("Music"), colors::indigo_pill(), gpui::rgba(0x5C5BF524).into())
                                 } else {
-                                    ("Movie", colors::blue_light(), colors::blue_tint())
+                                    (tr("Movie"), colors::blue_light(), colors::blue_tint())
                                 };
 
                                 div()
@@ -639,7 +641,7 @@ impl Render for QuickSearchModal {
                                                         });
                                                     }))
                                                     .child(icon(IconName::PlayFilled, 10., colors::on_accent()))
-                                                    .child("Play"),
+                                                    .child(tr("Play")),
                                             )
                                         },
                                     )
@@ -751,8 +753,8 @@ impl Render for QuickSearchModal {
                             .gap(px(16.))
                             .text_size(px(crate::ui::theme::ft(11.)))
                             .text_color(colors::text_muted())
-                            .child("↑↓ Navigate")
-                            .child("↵ Open / request"),
+.child(tr("↑↓ Navigate"))
+                            .child(tr("↵ Open / request")),
                     )
                     .with_animation(
                         "qs-fade-in",

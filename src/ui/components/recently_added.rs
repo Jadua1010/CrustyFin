@@ -4,7 +4,8 @@ use crate::backend::models::MediaItem;
 use crate::ui::app_state::CrustyFinState;
 use crate::ui::theme::{DisplayMetrics, colors};
 use crate::ui::transitions;
-use crate::ui::widgets::media_card::render_poster_card_scaled;
+use crate::ui::widgets::hover_info::HoverInfo;
+use crate::ui::widgets::media_card::render_poster_card_with_info;
 use crate::ui::widgets::scroll_controls::horizontal_scroll_arrows;
 
 pub fn render_recently_added_feed(
@@ -14,6 +15,7 @@ pub fn render_recently_added_feed(
     entity: Entity<CrustyFinState>,
     scroll_handle: &ScrollHandle,
     metrics: &DisplayMetrics,
+    info: Option<&HoverInfo>,
 ) -> impl IntoElement {
     if items.is_empty() {
         return div().into_any_element();
@@ -31,6 +33,8 @@ pub fn render_recently_added_feed(
     let arrow_sz = metrics.s(30.0);
     let arrow_icon_sz = metrics.s(14.0);
     let ui_scale = metrics.scale;
+    // Smaller Home cards get smaller buttons and text to match, within reason.
+    let card_scale = metrics.home_card_factor.clamp(0.7, 1.0);
     let prev_id = SharedString::from(format!("{}-scroll-prev", id_prefix));
     let next_id = SharedString::from(format!("{}-scroll-next", id_prefix));
     let scroll_anim_key = SharedString::from(format!("{}-scroll", id_prefix));
@@ -88,15 +92,16 @@ pub fn render_recently_added_feed(
                     card_w,
                     gap,
                     |i| {
-                        render_poster_card_scaled(
+                        render_poster_card_with_info(
                             &items[i],
                             id_prefix,
                             Some(card_w),
                             card_h,
-                            card_title_px,
-                            card_sub_px,
-                            ui_scale,
+                            (card_title_px * card_scale.max(0.85)).round(),
+                            (card_sub_px * card_scale.max(0.85)).round(),
+                            ui_scale * card_scale,
                             entity.clone(),
+                            info,
                         )
                         .into_any_element()
                     },

@@ -7,6 +7,7 @@
 //! token and health. Requests always go straight to the server that owns the item, so a token
 //! never leaves its own server.
 
+use crate::i18n::{tr, trf};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -16,7 +17,7 @@ use gpui::Context;
 
 use super::{CrustyFinState, UserChange, ViewCategory, build_hero_spotlight, classify_library};
 use crate::backend::federation::{self, MergeBase, OriginTag};
-use crate::backend::jellyfin::{JellyfinService, PublicServerInfo, user_facing_error};
+use crate::backend::jellyfin::{JellyfinService, PersonFilter, PublicServerInfo, user_facing_error};
 use crate::backend::models::SourceKey;
 use crate::backend::models::{
     FederatedItemRef, FederationMember, FederationSettings, JellyfinServer, JellyfinSession,
@@ -90,7 +91,7 @@ impl PoolView {
             })
             .collect();
         if targets.is_empty() {
-            anyhow::bail!("The server this title is on isn't connected");
+            anyhow::bail!(tr("The server this title is on isn't connected"));
         }
         // A series card already identifies the show. Load its seasons while
         // Jellyfin returns the details and episode preview for that same copy.
@@ -125,7 +126,7 @@ impl PoolView {
             }
         }
         if copies.is_empty() {
-            return Err(first_err.unwrap_or_else(|| anyhow::anyhow!("No server answered")));
+            return Err(first_err.unwrap_or_else(|| anyhow::anyhow!(tr("No server answered"))));
         }
         let details = federation::merge_group(copies, MergeBase::First);
 
@@ -204,6 +205,70 @@ impl PoolView {
             })
             .collect();
         federation::merge_seasons(join_all(futs).await)
+    }
+
+    /// A person's page: their photo and bio from the server they were credited on, and the movies
+    /// and shows they worked on across every server, one card per title, newest first.
+    ///
+    /// Only that server knows the person's id; the others, or every server when it is offline or
+    /// gave no id, are asked by name. A server that fails is left out; it only errors when none
+    /// answers.
+    pub async fn fetch_person_page(
+        &self,
+        jf: &JellyfinService,
+        person: &MediaItem,
+    ) -> anyhow::Result<(Option<MediaItem>, Vec<MediaItem>)> {
+        let name = person.title.trim();
+        if self.members.is_empty() {
+            anyhow::bail!(tr("No server is connected"));
+        }
+        // An empty PersonIds filter matches every title, so a person without an id goes by name.
+        let id = person.id.trim();
+        let home = self
+            .get(person.origin_server_id.as_deref())
+            .filter(|_| !id.is_empty());
+        let home_id = home.map(|(t, _)| t.server_id.clone());
+        let bio = async {
+            let (tag, s) = home?;
+            let mut p = jf
+                .fetch_typed_item_details(&s.server_url, &s.user_id, id, &s.token)
+                .await
+                .ok()?;
+            federation::tag_item(&mut p, tag);
+            Some(p)
+        };
+        let lists = join_all(self.members.iter().map(|(t, s)| {
+            let filter = if home_id.as_deref() == Some(t.server_id.as_str()) {
+                PersonFilter::Id(id)
+            } else {
+                PersonFilter::Name(name)
+            };
+            async move {
+                let mut items = jf
+                    .fetch_person_filmography(&s.server_url, &s.user_id, &s.token, filter, 400)
+                    .await?;
+                federation::tag_items(&mut items, t);
+                anyhow::Ok(items)
+            }
+        }));
+        let (bio, results) = futures::join!(bio, lists);
+        let mut first_err = None;
+        let mut per_server = Vec::new();
+        for r in results {
+            match r {
+                Ok(l) => per_server.push(l),
+                Err(e) if first_err.is_none() => first_err = Some(e),
+                Err(_) => {}
+            }
+        }
+        if per_server.is_empty()
+            && let Some(e) = first_err
+        {
+            return Err(e);
+        }
+        let mut titles = federation::merge_catalog(per_server);
+        federation::sort_newest_first(&mut titles);
+        Ok((bio, titles))
     }
 
     /// One season's episodes from every server holding it, matched by episode number.
@@ -492,7 +557,7 @@ pub(super) async fn load_member_snapshot(
         youtube: vec![],
     };
     let Some(expected) = session.server_id.as_deref().filter(|s| !s.is_empty()) else {
-        return fail("Sign in again to verify this server".into(), true);
+        return fail(tr("Sign in again to verify this server").into(), true);
     };
     let ep = match jf
         .resolve_verified_endpoint(local_url.as_deref(), remote_url.as_deref(), Some(expected))
@@ -506,7 +571,7 @@ pub(super) async fn load_member_snapshot(
     let uid = session.user_id;
     let is_admin = match jf.validate_session(&url, &tok).await {
         Ok(Some(user)) if !uid.is_empty() && user.id == uid => user.is_administrator(),
-        Ok(_) => return fail("Sign in again from Profiles".into(), true),
+        Ok(_) => return fail(tr("Sign in again from Profiles").into(), true),
         Err(e) => return fail(user_facing_error(&e), false),
     };
     let (views_r, cw_r, next_r, rec_r, rec_m_r, rec_s_r, mov_r, shw_r) = tokio::join!(
@@ -967,7 +1032,7 @@ impl CrustyFinState {
             self.federation_snapshots.remove(&id);
             if !was_signed_out {
                 self.show_toast(
-                    format!("{name} requires sign-in. Open Profiles to reconnect."),
+                    trf("{} requires sign-in. Open Profiles to reconnect.", &[&name]),
                     true,
                     cx,
                 );
@@ -983,7 +1048,7 @@ impl CrustyFinState {
             }
             self.federation_snapshots.insert(id, snap);
         } else if was_online || self.is_loading_content || was_initializing {
-            self.show_toast(format!("{name} is unavailable"), true, cx);
+            self.show_toast(trf("{} is unavailable", &[&name]), true, cx);
         }
         if !online && !was_online && !auth_changed {
             cx.notify();
@@ -1018,7 +1083,12 @@ impl CrustyFinState {
         let primary_id = order.first().cloned().unwrap_or_default();
         if order.len() == 1 && snaps.len() == 1 {
             let s = snaps[0].clone();
-            self.library_views = s.views;
+            let fed = &self.federation_settings;
+            self.library_views = if fed.enabled && fed.combine_libraries_by_type {
+                federation::merge_views(vec![(s.tag.clone(), s.views)], &primary_id, true)
+            } else {
+                s.views
+            };
             let mut cw = federation::merge_resume(vec![s.continue_watching]);
             cw.truncate(RESUME_LIMIT);
             self.continue_watching = cw;
@@ -1044,6 +1114,7 @@ impl CrustyFinState {
                     .map(|s| (s.tag.clone(), s.views.clone()))
                     .collect(),
                 &primary_id,
+                self.federation_settings.combine_libraries_by_type,
             );
             let mut cw = federation::merge_resume(lists(|s| &s.continue_watching));
             cw.truncate(RESUME_LIMIT);
@@ -1175,6 +1246,14 @@ impl CrustyFinState {
             .primary_key()
             .map(|(s, u)| self.cache.get_federation_settings(&s, &u))
             .unwrap_or_default();
+        self.apply_copy_choice();
+    }
+
+    /// "Best quality only" counts while the Unified Library is on.
+    pub(crate) fn apply_copy_choice(&self) {
+        federation::set_best_copy_only(
+            self.federation_settings.enabled && self.federation_settings.best_copy_only,
+        );
     }
 
     pub fn linked_user(&self, server: &JellyfinServer) -> Option<&str> {
@@ -1199,10 +1278,11 @@ impl CrustyFinState {
             .set_federation_settings(&s, &u, &settings)
             .is_err()
         {
-            self.show_toast("Could not save Unified Library settings", true, cx);
+            self.show_toast(tr("Could not save Unified Library settings"), true, cx);
             return false;
         }
         self.federation_settings = settings;
+        self.apply_copy_choice();
         if reload {
             self.reload_for_federation_change(cx);
         }
@@ -1240,7 +1320,7 @@ impl CrustyFinState {
         settings.members.retain(|m| m.server_id != server.id);
         if let Some(uid) = user {
             if linked_profile(&self.saved_profiles, server, uid).is_none() {
-                self.show_toast("Sign in to this profile again", true, cx);
+                self.show_toast(tr("Sign in to this profile again"), true, cx);
                 return false;
             }
             settings.members.push(FederationMember {
@@ -1296,7 +1376,7 @@ impl CrustyFinState {
                 .upsert_server_endpoints(&candidate, sess.server_id.as_deref(), true)
         else {
             self.show_toast(
-                "Could not save this server. Check its identity and addresses.",
+                tr("Could not save this server. Check its identity and addresses."),
                 true,
                 cx,
             );
@@ -1316,13 +1396,13 @@ impl CrustyFinState {
             )
             .is_err()
         {
-            self.show_toast("Could not save this profile", true, cx);
+            self.show_toast(tr("Could not save this profile"), true, cx);
             return;
         }
         self.persist_from_cache();
         if self.set_member_profile(&saved, Some(&sess.user_id), cx) {
             self.show_toast(
-                format!("Linked {} on {}", sess.username, saved.name),
+                trf("Linked {} on {}", &[&sess.username, &saved.name]),
                 false,
                 cx,
             );
@@ -1346,6 +1426,26 @@ impl CrustyFinState {
         )
     }
 
+    /// How the Unified Library combines: library tabs by kind or by name, and a title's copies
+    /// as every version or the best only. The library reloads to show it.
+    pub fn set_federation_combining(
+        &mut self,
+        by_type: bool,
+        best_only: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let settings = FederationSettings {
+            combine_libraries_by_type: by_type,
+            best_copy_only: best_only,
+            ..self.federation_settings.clone()
+        };
+        if settings == self.federation_settings {
+            return true;
+        }
+        let reload = self.federation_settings.enabled;
+        self.commit_links(settings, reload, cx)
+    }
+
     fn reload_for_federation_change(&mut self, cx: &mut Context<Self>) {
         self.content_generation = self.content_generation.wrapping_add(1);
         self.clear_server_session_content(cx);
@@ -1367,9 +1467,9 @@ impl CrustyFinState {
             .filter(|m| self.member_health(m).0)
             .count();
         Some(if online == total {
-            format!("Unified · {total} servers")
+            trf("Unified · {} servers", &[&total])
         } else {
-            format!("Unified · {online} of {total} online")
+            trf("Unified · {} of {} online", &[&online, &total])
         })
     }
 }
