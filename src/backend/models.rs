@@ -3601,7 +3601,7 @@ mod tests {
         assert_eq!(
             preset_names,
             vec![
-                ("crustyfin", "CrustyFin"),
+                ("crustyfin", "Jadua Media"),
                 ("t3-code", "Fjord"),
                 ("ocean", "Ocean"),
                 ("grove", "Grove"),

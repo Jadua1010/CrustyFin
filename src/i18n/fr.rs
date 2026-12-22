@@ -617,6 +617,11 @@ pub static STRINGS: &[(&str, &str)] = &[
     ("No library matches found", "Aucun résultat dans la bibliothèque"),
     ("↑↓ Navigate", "↑↓ Naviguer"),
     ("↵ Open Details", "↵ Ouvrir les détails"),
+    ("Search your library and Seerr...", "Rechercher dans votre bibliothèque et Seerr..."),
+    ("Start typing to search your library and Seerr", "Commencez à saisir du texte pour rechercher dans votre bibliothèque et Seerr"),
+    ("Type at least two characters to search Seerr", "Saisissez au moins deux caractères pour rechercher dans Seerr"),
+    ("No matches found", "Aucun résultat trouvé"),
+    ("↵ Open / request", "↵ Ouvrir / faire une demande"),
     // src/ui/modals/settings_modal.rs
     ("Path to custom player binary (e.g. C:\\Program Files\\VideoLAN\\VLC\\vlc.exe)", "Chemin du lecteur personnalisé (par ex. C:\\Program Files\\VideoLAN\\VLC\\vlc.exe)"),
     ("Theme name (e.g. Midnight Sky)", "Nom du thème (par ex. Ciel de minuit)"),
