@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.7] - 2026-12-22
+
 ### Added
 - **Media controls on macOS and Linux**: what plays in the player, picture-in-picture or the music player now shows in the system's media controls, with its title, artwork and position, as it already did on Windows. On macOS, that is Now Playing in Control Center and on the lock screen; the media keys and AirPods control it. On Linux, CrustyFin speaks MPRIS, so GNOME's and KDE Plasma's media controls, the media keys, KDE Connect and `playerctl` work with it. There, the volume can be set from the media controls too, and clicking CrustyFin brings its window to the front. CrustyFin leaves the controls when nothing plays.
 - **Credits on details pages**: under the synopsis, "Directed by", "Written by" and "Cinematography" name the crew, when the server lists them. Producers and casting directors are left out. The row of cards at the bottom, now called **Cast**, shows only the actors and guest stars; someone who plays two parts has one card with both. Jellyfin's usual metadata (TMDb) brings directors and writers but not cinematographers, so that line only shows where a library has them.
@@ -249,7 +251,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - Inbuilt `libmpv` player, redesigned series layout, Picture-in-Picture mode, and UI polish.
 
-[Unreleased]: https://github.com/denindavis01/CrustyFin/compare/v0.9.6...HEAD
+[Unreleased]: https://github.com/denindavis01/CrustyFin/compare/v0.9.7...HEAD
+[0.9.7]: https://github.com/denindavis01/CrustyFin/compare/v0.9.6...v0.9.7
 [0.9.6]: https://github.com/denindavis01/CrustyFin/compare/v0.9.5...v0.9.6
 [0.9.5]: https://github.com/denindavis01/CrustyFin/compare/v0.9.4...v0.9.5
 [0.9.4]: https://github.com/denindavis01/CrustyFin/compare/v0.9.3...v0.9.4
