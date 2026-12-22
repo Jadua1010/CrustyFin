@@ -102,9 +102,12 @@ impl Element for EllipsisText {
         let line_height = style.line_height.to_pixels(font_size.into(), rem);
         let run = style.to_run(self.text.len());
 
-        let full = window
-            .text_system()
-            .shape_line(self.text.clone(), font_size, std::slice::from_ref(&run), None);
+        let full = window.text_system().shape_line(
+            self.text.clone(),
+            font_size,
+            std::slice::from_ref(&run),
+            None,
+        );
         let full_width = full.width.ceil();
         let suffix_run = style.to_run(SUFFIX.len());
         let suffix_width = window
@@ -115,12 +118,13 @@ impl Element for EllipsisText {
         let min_content = full_width.min(suffix_width);
 
         // Default style: flex_shrink 1, so a row can squeeze the label down to its "…".
-        let layout_id = window.request_measured_layout(gpui::Style::default(), move |known, available, _, _| {
-            Size {
+        let layout_id = window.request_measured_layout(
+            gpui::Style::default(),
+            move |known, available, _, _| Size {
                 width: measured_width(known.width, available.width, full_width, min_content),
                 height: known.height.unwrap_or(line_height),
-            }
-        });
+            },
+        );
 
         (
             layout_id,
@@ -191,11 +195,26 @@ mod tests {
     fn measure_never_exceeds_the_offered_width() {
         let full = px(240.);
         let min = px(12.);
-        assert_eq!(measured_width(None, AvailableSpace::Definite(px(100.)), full, min), px(100.));
-        assert_eq!(measured_width(None, AvailableSpace::Definite(px(400.)), full, min), full);
-        assert_eq!(measured_width(None, AvailableSpace::MaxContent, full, min), full);
-        assert_eq!(measured_width(None, AvailableSpace::MinContent, full, min), min);
-        assert_eq!(measured_width(Some(px(80.)), AvailableSpace::MaxContent, full, min), px(80.));
+        assert_eq!(
+            measured_width(None, AvailableSpace::Definite(px(100.)), full, min),
+            px(100.)
+        );
+        assert_eq!(
+            measured_width(None, AvailableSpace::Definite(px(400.)), full, min),
+            full
+        );
+        assert_eq!(
+            measured_width(None, AvailableSpace::MaxContent, full, min),
+            full
+        );
+        assert_eq!(
+            measured_width(None, AvailableSpace::MinContent, full, min),
+            min
+        );
+        assert_eq!(
+            measured_width(Some(px(80.)), AvailableSpace::MaxContent, full, min),
+            px(80.)
+        );
     }
 
     #[test]

@@ -1,16 +1,16 @@
 <p align="center">
-  <img src="assets/logo.svg" alt="CrustyFin" width="96" />
+  <img src="assets/logo.svg" alt="Jadua Media" width="96" />
 </p>
 
-# CrustyFin
+# Jadua Media player
 
-A lightweight, fast native Jellyfin desktop client built in Rust—designed to give you control over how your media plays without losing progression tracking.
+A lightweight, fast native Jellyfin desktop client built in Rust, configured for Jadua Studios' Jellyfin and Seerr services.
 
-![CrustyFin Home Spotlight (Grove Dark)](docs/screenshots/home-spotlight.png)
+![Jadua Media Home Spotlight (Grove Dark)](docs/screenshots/home-spotlight.png)
 
 ## Philosophy
 
-Most desktop media clients either wrap a heavy browser engine that wastes memory or lock you into an inflexible player with little control over playback. CrustyFin is built around three core principles:
+Most desktop media clients either wrap a heavy browser engine that wastes memory or lock you into an inflexible player with little control over playback. Jadua Media is built around three core principles:
 
 - **Lightweight & Fast**: Pure native desktop performance with GPU-accelerated rendering and zero webview overhead, keeping startup instant and memory usage lean even across massive Jellyfin libraries.
 - **Controller-Friendly**: Clean spatial layouts, high-contrast focus targets, and big-screen-friendly ergonomics designed to feel effortless whether you are at a desk or leaning back with a keyboard, remote, or controller.
@@ -19,19 +19,20 @@ Most desktop media clients either wrap a heavy browser engine that wastes memory
 ## Core Features
 
 - **Inbuilt Player & External Player Choice**
-  - **Inbuilt Player**: Stream directly inside CrustyFin with hardware decoding (up to 4K `D3D11` on Windows; software `libmpv` up to 1080p on macOS/Linux), HDR tone mapping, a subtle pause showcase overlay, buffered cache progress and **seek-bar trickplay previews** (Jellyfin 10.9+), **Skip Intro / Credits / Recap** (manual or automatic with per-show rules and Undo), **Up Next** auto-play countdown, an interactive Episodes drawer, external subtitle loading (`.srt`, `.ass`, `.ssa`, `.vtt`, `.sup`), customizable subtitle appearance (positioned cleanly above the seek bar while controls show), a stream & file technical info inspector, display/system wake locks, and automatic Jellyfin progress and resume syncing.
+  - **Inbuilt Player**: Stream directly inside Jadua Media with hardware decoding (up to 4K `D3D11` on Windows; software `libmpv` up to 1080p on macOS/Linux), HDR tone mapping, a subtle pause showcase overlay, buffered cache progress and **seek-bar trickplay previews** (Jellyfin 10.9+), **Skip Intro / Credits / Recap** (manual or automatic with per-show rules and Undo), **Up Next** auto-play countdown, an interactive Episodes drawer, external subtitle loading (`.srt`, `.ass`, `.ssa`, `.vtt`, `.sup`), customizable subtitle appearance (positioned cleanly above the seek bar while controls show), a stream & file technical info inspector, display/system wake locks, and automatic Jellyfin progress and resume syncing.
   - **External Player Support**: Switch anytime between **MPV**, **VLC**, **MPC-HC**, **PotPlayer**, **IINA**, **Celluloid**, **SMPlayer**, **QuickTime**, or a **custom player executable**, with live playback progress and completion syncing (`MPV` IPC, `VLC` HTTP, `MPC-HC` web UI, `PotPlayer` `WM_USER`, and Linux `MPRIS2`) plus managed MPV installation and updates right inside Settings.
 - **Live TV**: Dedicated **Live TV** channel grid with channel numbers, logos, `LIVE` badges, current programme metadata and progress bars, automatic guide refresh, and direct/HLS channel tuning with proper Jellyfin tuner release on stop.
 - **Picture-in-Picture Mode**: Pop video out from the inbuilt player (`P` or the player HUD button) into a floating mini window while browsing the rest of your library or working across other apps. Drag it from anywhere but its buttons and scrub bar. It opens where you last left it, at the size you left it. On Windows and macOS it keeps the video's shape as you resize it, and its pin button (or **Settings → Audio & Subtitles**) chooses whether it stays on top; on top on macOS, it follows you across Spaces and sits alongside fullscreen windows. Drags and edge-resizes on Linux/GNOME, includes hover playback controls (play/pause, ±10s skip, mute, scrub bar with cache progress, elapsed/total duration), continuous Jellyfin resume tracking, and one-click return via **Expand** or **Resume Full Player** in the top navigation bar.
 - **Smart Playback & Track Intelligence**: Configurable hardware video decoding (`NVDEC`, `D3D11VA`, `Vulkan`, `VideoToolbox`, or `Auto Safe`), tunable demuxer RAM cache sizes (`512` / `1024` / `2048 MB`), optional audio passthrough, and automatic language/track ranking for audio and subtitles.
-- **Unified Library, Multi-Server Failover & Quick Connect**: Link one saved profile per Jellyfin server into a **Unified Library** that combines tabs and merges matching titles across servers with selectable **Video Versions**, per-profile **Watched / Favorite** sync switches, dual LAN (`HTTP`) and remote (`HTTPS`) endpoint probing with automatic failover, passwordless **Quick Connect** sign-in, a **Profiles & Servers** management view, and global Quick Search (`Ctrl+K` / `Cmd+K`).
-- **Theming Engine & Ambient Personalization**: Supports **System**, **Light**, and **Dark** appearance modes, six curated presets (**CrustyFin**, **Fjord**, **Ocean**, **Grove**, **Ember**, **Obsidian**), custom hex theme cloning and editing, tunable contrast and glass opacity sliders, selectable interface fonts (**Outfit**, **System Sans**, **JetBrains Mono**), **Font Size Scaling** (`100%`–`140%`), and optional adaptive ambient page gradients sampled from each title's backdrop or album cover.
+- **Jadua Media Server**: Sign in to `http://play.jaduastudios.com:8096` using your Jadua Studios account. The client does not allow switching to other servers. This HTTP connection does not encrypt credentials in transit.
+- **Seerr Discover & Requests**: Sign in through Seerr with your Jellyfin account to browse movies and series, see recommendations, search the full catalog (including titles not yet in Jellyfin), and submit requests.
+- **Theming Engine & Ambient Personalization**: Supports **System**, **Light**, and **Dark** appearance modes, six curated presets (**Jadua Media**, **Fjord**, **Ocean**, **Grove**, **Ember**, **Obsidian**), custom hex theme cloning and editing, tunable contrast and glass opacity sliders, selectable interface fonts (**Outfit**, **System Sans**, **JetBrains Mono**), **Font Size Scaling** (`100%`–`140%`), and optional adaptive ambient page gradients sampled from each title's backdrop or album cover.
 - **Customizable Home & Responsive Catalogs**: Full-bleed hero spotlight blending into Continue Watching and Next Up (with **Remove** + Undo directly on cards), independent **Home hero** and **Details backdrop** height sliders, customizable Home section ordering and visibility per profile, background poster prefetching, virtualized card grids for smooth scrolling on massive libraries, and flexible display scaling (`Auto`, `90%`–`130%`).
 - **Movies, TV Shows, YouTube & Playlists**: Responsive catalog grids with instant search, sorting dropdowns, genre filtering, hover actions, Season/Episode drilldowns, and a dedicated 16:9 YouTube Archive view.
 - **Dedicated Music Library**: Multi-tab Music browser supporting Albums, Suggestions, Album Artists, Artists, Playlists, Songs, Genres, and Collections with a persistent cross-app mini-player.
 - **Native Window Polish**: App-drawn title bar and resize borders on GNOME (Wayland), optional **Hide title bar while watching** setting on Windows, and full `Cmd+Q` / app menu quit handling on macOS.
 - **Metadata & Artwork Management**: Edit media metadata, run Jellyfin remote **Identify** lookups, and browse/apply high-resolution remote artwork directly inside the app.
-- **Built-in Engine & App Updates**: Check for, install, or update both the managed MPV playback engine and CrustyFin releases (including AppImage updates when running from an AppImage) straight from **Settings → MPV Engine & Hardware**.
+- **Built-in Engine & App Updates**: Check for, install, or update the managed MPV playback engine and app releases (including AppImage updates when running from an AppImage) straight from **Settings → MPV Engine & Hardware**.
 
 ## Screenshots
 
@@ -68,7 +69,7 @@ Customize appearance mode (**System**, **Light**, **Dark**), switch between six 
     <td colspan="2" align="center">
       <img src="docs/screenshots/theming-presets.png" alt="Settings Color Scheme and Built-in Theme Presets" width="100%" />
       <br />
-      <sub><strong>Color Schemes &amp; Built-in Presets</strong> — System, Light &amp; Dark modes paired with CrustyFin, Fjord, Ocean, Grove, Ember &amp; Obsidian</sub>
+      <sub><strong>Color Schemes &amp; Built-in Presets</strong> — System, Light &amp; Dark modes paired with Jadua Media, Fjord, Ocean, Grove, Ember &amp; Obsidian</sub>
     </td>
   </tr>
   <tr>
@@ -131,7 +132,7 @@ Customize appearance mode (**System**, **Light**, **Dark**), switch between six 
 | `Alt+Right` / Mouse Forward, or `Cmd+]` / `Option+Right` *(macOS)* | Navigate Forward |
 | `F11`, or `Ctrl+Cmd+F` *(macOS)* | Toggle Fullscreen |
 | `Esc` | Close Dialog (Settings, Search, …) / Menu / Details |
-| `Cmd+Q` | Quit CrustyFin *(macOS)* |
+| `Cmd+Q` | Quit Jadua Media *(macOS)* |
 
 ### Inbuilt Player
 
@@ -161,7 +162,7 @@ In picture-in-picture, the playback keys (`Space`/`K`, `J`/`L`, the arrows, `M`,
 
 ### Media Keys *(Windows)*
 
-CrustyFin appears in Windows' media controls with what is playing in the player, picture-in-picture or the music player. The play/pause, next and previous keys on keyboards and headsets control it, as do the media panel in the volume flyout and on the lock screen, and remotes such as KDE Connect. Next plays the next episode or track; Previous goes back to the start (for music, to the track before when near the start already); Stop closes the player or picture-in-picture, or stops the music.
+Jadua Media appears in Windows' media controls with what is playing in the player, picture-in-picture or the music player. The play/pause, next and previous keys on keyboards and headsets control it, as do the media panel in the volume flyout and on the lock screen, and remotes such as KDE Connect. Next plays the next episode or track; Previous goes back to the start (for music, to the track before when near the start already); Stop closes the player or picture-in-picture, or stops the music.
 
 ## Development Setup
 
@@ -173,7 +174,7 @@ CrustyFin appears in Windows' media controls with what is playing in the player,
 - **Playback Engine**:
   - **Windows / macOS**: Inbuilt `libmpv` and external MPV CLI can be installed and updated directly from **Settings → MPV Engine & Hardware**, or via a system [MPV](https://mpv.io/) install (`C:\Program Files\MPV Player\mpv.exe` on Windows, `brew install mpv`, MacPorts' `sudo port install mpv` or `/Applications/mpv.app` on macOS). mpv's own macOS builds need macOS 15 or later, so on macOS 12–14 Settings can't install the external MPV; install it with MacPorts instead.
   - **The Windows zip** includes `libmpv` (mpv's official LGPL build), so music and the inbuilt player work straight away. The standalone `CrustyFin.exe` doesn't; install the engine from Settings.
-  - **macOS releases** include `libmpv` (mpv 0.36, from [media-kit/libmpv-darwin-build](https://github.com/media-kit/libmpv-darwin-build), LGPL), so music and the inbuilt player work without Homebrew. When Homebrew's `mpv` is installed, CrustyFin uses its newer `libmpv` instead. The external MPV player bundled with them needs macOS 15 or later; on macOS 12–14, CrustyFin uses an mpv you install yourself instead, for example with MacPorts (`sudo port install mpv`).
+  - **macOS releases** include `libmpv` (mpv 0.36, from [media-kit/libmpv-darwin-build](https://github.com/media-kit/libmpv-darwin-build), LGPL), so music and the inbuilt player work without Homebrew. When Homebrew's `mpv` is installed, Jadua Media uses its newer `libmpv` instead. The external MPV player bundled with them needs macOS 15 or later; on macOS 12–14, Jadua Media uses an mpv you install yourself instead, for example with MacPorts (`sudo port install mpv`).
   - **Linux**: Requires `glibc 2.39+` (Ubuntu 24.04+, Debian 13+, Fedora 40+, Arch/CachyOS) and system `mpv` / `libmpv2` (e.g., `sudo apt install mpv libmpv2` on Debian/Ubuntu, `sudo dnf install mpv mpv-libs` on Fedora, `sudo pacman -S mpv` on Arch/CachyOS).
     - Download either `CrustyFin-x86_64.AppImage` (`chmod +x CrustyFin-x86_64.AppImage && ./CrustyFin-x86_64.AppImage`) or `CrustyFin-linux-x86_64.tar.gz`, which includes `./install.sh` (`./install.sh --uninstall` to remove) to register the binary, icon, and `.desktop` entry for app menus and docks.
     - **WSLg note**: Under WSL2/WSLg, unset `WAYLAND_DISPLAY` (`env -u WAYLAND_DISPLAY ./crustyfin`) so GPUI uses XWayland instead of WSLg Weston's `xdg_wm_base` v1.
@@ -240,7 +241,7 @@ Pushing a version tag (e.g. `git tag v0.10.0 && git push origin v0.10.0`) automa
 
 ## Contributing & Bug Reports
 
-CrustyFin is under active development, with ongoing work focused on playback reliability, customizability, and controller ergonomics.
+Jadua Media is under active development, with ongoing work focused on playback reliability, discovery and controller ergonomics.
 
 Contributions, bug reports, UX feedback, and feature ideas are welcome:
 - **Found a bug or rough edge?** Open an issue on GitHub with your OS, player mode (`Inbuilt` or external), and steps to reproduce.

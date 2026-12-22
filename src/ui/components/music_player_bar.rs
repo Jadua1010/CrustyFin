@@ -1,5 +1,5 @@
-use std::cell::Cell;
 use crate::ui::widgets::ellipsis_text::ellipsis;
+use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
@@ -63,7 +63,9 @@ pub fn render_music_player_bar(
             .filter(|&s| s > 0)
             .unwrap_or_else(|| item.duration_minutes.max(0).saturating_mul(60)) as f64
     };
-    let pos_secs = snap.position_secs.clamp(0.0, dur_secs.max(snap.position_secs));
+    let pos_secs = snap
+        .position_secs
+        .clamp(0.0, dur_secs.max(snap.position_secs));
     let progress_frac = if dur_secs > 0.1 {
         (pos_secs / dur_secs).clamp(0.0, 1.0) as f32
     } else {
@@ -167,7 +169,11 @@ pub fn render_music_player_bar(
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .child(icon(IconName::Disc3, metrics.s(22.0), colors::text_subtle()))
+                                .child(icon(
+                                    IconName::Disc3,
+                                    metrics.s(22.0),
+                                    colors::text_subtle(),
+                                ))
                                 .into_any_element()
                         } else {
                             cover_img(
@@ -225,25 +231,25 @@ pub fn render_music_player_bar(
                                 .child(ellipsis(artist_txt)),
                         ),
                 )
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .child(bar_icon_btn(
-                            "mp-fav-btn",
-                            if fav { IconName::HeartFilled } else { IconName::Heart },
-                            metrics.s(30.0),
-                            metrics.s(16.0),
-                            if fav {
-                                colors::accent()
-                            } else {
-                                colors::text_muted()
-                            },
-                            fav,
-                            move |cx| {
-                                st_fav.update(cx, |s, cx| s.toggle_favorite(fav_item.clone(), cx));
-                            },
-                        )),
-                ),
+                .child(div().flex_shrink_0().child(bar_icon_btn(
+                    "mp-fav-btn",
+                    if fav {
+                        IconName::HeartFilled
+                    } else {
+                        IconName::Heart
+                    },
+                    metrics.s(30.0),
+                    metrics.s(16.0),
+                    if fav {
+                        colors::accent()
+                    } else {
+                        colors::text_muted()
+                    },
+                    fav,
+                    move |cx| {
+                        st_fav.update(cx, |s, cx| s.toggle_favorite(fav_item.clone(), cx));
+                    },
+                ))),
         )
         // Center: Shuffle · Prev · Play/Pause · Next · Repeat + Progress Seek Track
         .child(
@@ -582,7 +588,9 @@ pub fn render_music_player_bar(
                                                     .inset_0()
                                                     .flex()
                                                     .items_center()
-                                                    .child(div().w(gpui::relative(vol_frac)).h(px(1.)))
+                                                    .child(
+                                                        div().w(gpui::relative(vol_frac)).h(px(1.)),
+                                                    )
                                                     .child(
                                                         div()
                                                             .flex_shrink_0()
@@ -664,7 +672,11 @@ pub fn render_music_expanded_art_overlay(
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(icon(IconName::Disc3, metrics.s(76.0), colors::text_subtle()))
+                .child(icon(
+                    IconName::Disc3,
+                    metrics.s(76.0),
+                    colors::text_subtle(),
+                ))
                 .into_any_element()
         } else {
             cover_img(
@@ -726,7 +738,10 @@ pub fn render_music_queue_overlay(
         .rounded(radii::modal())
         // A dense list floating over another list (the album tracks) is unreadable through
         // glass, so this panel is always opaque regardless of the theme's glass opacity.
-        .bg(gpui::Hsla { a: 1.0, ..colors::popover_bg() })
+        .bg(gpui::Hsla {
+            a: 1.0,
+            ..colors::popover_bg()
+        })
         .border_1()
         .border_color(colors::border_medium())
         .shadow_xl()
@@ -895,16 +910,20 @@ fn bar_icon_btn(
             t,
             1.0,
             radii::pill(),
-            lerp_hsla(
-                gpui::Hsla::transparent_black(),
-                colors::pill_surface(),
-                t,
-            ),
+            lerp_hsla(gpui::Hsla::transparent_black(), colors::pill_surface(), t),
             gpui::Hsla::transparent_black(),
             colors::hover_glow(),
             0.16,
         ))
-        .child(icon(ic, icon_sz, lerp_hsla(tint, colors::text_primary(), if active_dot { 0.0 } else { t })))
+        .child(icon(
+            ic,
+            icon_sz,
+            lerp_hsla(
+                tint,
+                colors::text_primary(),
+                if active_dot { 0.0 } else { t },
+            ),
+        ))
         .when(active_dot, |b| {
             b.child(
                 div()
@@ -920,7 +939,11 @@ fn bar_icon_btn(
 pub(crate) fn volume_scroll_step(delta: gpui::ScrollDelta) -> f64 {
     match delta {
         gpui::ScrollDelta::Lines(pt) => {
-            let primary = if pt.y.abs() >= pt.x.abs() { pt.y } else { -pt.x };
+            let primary = if pt.y.abs() >= pt.x.abs() {
+                pt.y
+            } else {
+                -pt.x
+            };
             if primary > 0.0 {
                 5.0
             } else if primary < 0.0 {
@@ -947,10 +970,7 @@ mod tests {
 
     #[test]
     fn volume_scroll_step_maps_up_positive_and_down_negative() {
-        assert_eq!(
-            volume_scroll_step(ScrollDelta::Lines(point(0.0, 3.0))),
-            5.0
-        );
+        assert_eq!(volume_scroll_step(ScrollDelta::Lines(point(0.0, 3.0))), 5.0);
         assert_eq!(
             volume_scroll_step(ScrollDelta::Lines(point(0.0, -3.0))),
             -5.0

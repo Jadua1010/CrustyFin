@@ -1,8 +1,8 @@
+use crate::ui::widgets::ellipsis_text::ellipsis;
 use gpui::{
     Animation, AnimationExt, CursorStyle, Entity, IntoElement, MouseButton, ObjectFit,
     SharedString, SharedUri, div, img, linear_color_stop, linear_gradient, prelude::*, px,
 };
-use crate::ui::widgets::ellipsis_text::ellipsis;
 use std::time::Duration;
 
 use crate::backend::audio_ranker;
@@ -190,7 +190,12 @@ pub fn render_details_page(
     };
 
     let is_played = selected.played.unwrap_or(false);
-    let is_fav = if state.federation_settings.sync_favorites { item.is_favorite } else { selected.favorite }.unwrap_or(false);
+    let is_fav = if state.federation_settings.sync_favorites {
+        item.is_favorite
+    } else {
+        selected.favorite
+    }
+    .unwrap_or(false);
 
     let hero_h = metrics.details_hero_height;
     let det_compact_t = ((hero_h - 320.0) / (520.0 - 320.0)).clamp(0.0, 1.0);
@@ -202,12 +207,12 @@ pub fn render_details_page(
     let usable_w = (metrics.vw - pad_x * 2.0).max(720.0);
     let cols_seasons = (metrics.poster_cols + 2).min(8);
     let cols_episodes = metrics.wide_cols;
-    let season_h = ((usable_w - (cols_seasons as f32 - 1.0) * metrics.s(12.0)) / cols_seasons as f32)
+    let season_h = ((usable_w - (cols_seasons as f32 - 1.0) * metrics.s(12.0))
+        / cols_seasons as f32)
         .max(100.0)
         * 1.5;
     let season_h = season_h.round();
-    let ep_h = ((usable_w - (cols_episodes as f32 - 1.0) * gap) / cols_episodes as f32)
-        .max(200.0)
+    let ep_h = ((usable_w - (cols_episodes as f32 - 1.0) * gap) / cols_episodes as f32).max(200.0)
         * (9.0 / 16.0);
     let ep_h = ep_h.round();
     let ui_scale = metrics.scale;
@@ -2853,13 +2858,7 @@ fn circle_action_btn(
         .items_center()
         .justify_center()
         .on_hover(move |hovered, window, cx| {
-            transitions::set_target(
-                id,
-                if *hovered { 1.0 } else { 0.0 },
-                175,
-                window,
-                cx,
-            );
+            transitions::set_target(id, if *hovered { 1.0 } else { 0.0 }, 175, window, cx);
         })
         .on_click(move |_, _, cx| on_click(cx))
         .child(hover_pill_layer(
@@ -2941,7 +2940,11 @@ fn more_menu_row(
         .gap(px(9.))
         .text_size(px(crate::ui::theme::ft(13.)))
         .font_weight(gpui::FontWeight::MEDIUM)
-        .text_color(lerp_hsla(colors::text_secondary(), colors::text_primary(), hover_t))
+        .text_color(lerp_hsla(
+            colors::text_secondary(),
+            colors::text_primary(),
+            hover_t,
+        ))
         .on_hover(move |hovered, window, cx| {
             transitions::set_target(id, if *hovered { 1.0 } else { 0.0 }, 160, window, cx);
         })
@@ -2951,11 +2954,19 @@ fn more_menu_row(
             1.0,
             px(8.),
             lerp_hsla(gpui::rgba(0xFFFFFF00).into(), colors::pill_hover(), hover_t),
-            lerp_hsla(gpui::rgba(0xFFFFFF00).into(), colors::border_subtle(), hover_t),
+            lerp_hsla(
+                gpui::rgba(0xFFFFFF00).into(),
+                colors::border_subtle(),
+                hover_t,
+            ),
             colors::hover_glow(),
             0.55,
         ))
-        .child(icon(ic, 14., lerp_hsla(colors::text_muted(), colors::text_primary(), hover_t)))
+        .child(icon(
+            ic,
+            14.,
+            lerp_hsla(colors::text_muted(), colors::text_primary(), hover_t),
+        ))
         .child(label)
 }
 

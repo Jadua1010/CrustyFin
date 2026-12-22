@@ -118,10 +118,7 @@ pub fn scale_glass_alpha(base_at_default_85: f32, glass_pct: u8) -> f32 {
     }
 }
 
-fn resolve_preset_colors(
-    prefs: &ThemePreferences,
-    is_light: bool,
-) -> (u32, u32, u32, u32, bool) {
+fn resolve_preset_colors(prefs: &ThemePreferences, is_light: bool) -> (u32, u32, u32, u32, bool) {
     if let Some(custom) = prefs.custom_themes.iter().find(|c| c.id == prefs.theme_id) {
         let t = (custom.tint_strength as f32 / 100.0).clamp(0.0, 0.60);
         if is_light {
@@ -180,8 +177,10 @@ impl ResolvedTheme {
         let contrast_f = (norm.contrast_pct as f32 / 100.0).clamp(0.50, 1.25);
         let glass_pct = norm.glass_opacity_pct;
 
-        let exact_default_dark =
-            !is_light && is_mono_default && norm.contrast_pct == 100 && norm.glass_opacity_pct == 85;
+        let exact_default_dark = !is_light
+            && is_mono_default
+            && norm.contrast_pct == 100
+            && norm.glass_opacity_pct == 85;
 
         if exact_default_dark {
             return Self {
@@ -321,7 +320,11 @@ impl ResolvedTheme {
             search_input_bg: rgb(search_hex).into(),
             footer_hint_bg: rgb(footer_hex).into(),
             details_card_bg: rgb_with_alpha(
-                if is_light { surface_hex } else { surface_alt_hex },
+                if is_light {
+                    surface_hex
+                } else {
+                    surface_alt_hex
+                },
                 details_a,
             ),
             cast_card_bg: rgb(surface_alt_hex).into(),
@@ -330,7 +333,10 @@ impl ResolvedTheme {
                 nav_pill_a,
             ),
             nav_header_bg: rgb_with_alpha(canvas_hex, nav_hdr_a),
-            nav_scrolled: rgb_with_alpha(if is_light { surface_hex } else { canvas_hex }, nav_scroll_a),
+            nav_scrolled: rgb_with_alpha(
+                if is_light { surface_hex } else { canvas_hex },
+                nav_scroll_a,
+            ),
             popover_bg: rgb_with_alpha(popover_hex, pop_a),
             overlay_backdrop: rgb_with_alpha(0x06070A, backdrop_a),
             overlay_heavy: rgb_with_alpha(0x06070A, heavy_a),
@@ -441,8 +447,8 @@ pub fn flh(base_lh: f32) -> f32 {
 }
 
 pub mod colors {
-    use super::*;
     pub use super::with_alpha;
+    use super::*;
 
     pub fn canvas() -> Hsla {
         active_theme().canvas
@@ -876,7 +882,11 @@ impl AmbientPagePalette {
             page_mid: blend_from_neutral(adapted.page_mid, base.page_mid, t),
             page_deep: blend_from_neutral(adapted.page_deep, base.page_deep, t),
             card_bg: blend_from_neutral(adapted.card_bg, base.card_bg, t),
-            card_placeholder: blend_from_neutral(adapted.card_placeholder, base.card_placeholder, t),
+            card_placeholder: blend_from_neutral(
+                adapted.card_placeholder,
+                base.card_placeholder,
+                t,
+            ),
             nav_scrolled: blend_from_neutral(adapted.nav_scrolled, base.nav_scrolled, t),
             is_tinted: true,
         }
@@ -1271,13 +1281,10 @@ impl DisplayMetrics {
         let cw_card_h = (cw_card_w * 9.0 / 16.0).round();
 
         let target_poster_w = (225.0 * scale).clamp(160.0, 360.0);
-        let poster_cols = (usable_w / target_poster_w)
-            .floor()
-            .clamp(3.0, 8.0) as u16;
+        let poster_cols = (usable_w / target_poster_w).floor().clamp(3.0, 8.0) as u16;
         let poster_gap = (18.0 * scale).round();
-        let grid_col_w = ((usable_w - poster_gap * (poster_cols as f32 - 1.0))
-            / poster_cols as f32)
-            .max(120.0);
+        let grid_col_w =
+            ((usable_w - poster_gap * (poster_cols as f32 - 1.0)) / poster_cols as f32).max(120.0);
         let poster_card_h = (grid_col_w * 1.5).round();
 
         let rec_visible = (poster_cols as f32 - 0.35).max(2.6);
@@ -1445,7 +1452,10 @@ mod tests {
         assert!(m_std.btn_h < m_large.btn_h);
         assert!(m_large.btn_h < m_xl.btn_h);
         assert!(m_compact.nav_pill_h < m_std.nav_pill_h && m_std.nav_pill_h < m_xl.nav_pill_h);
-        assert!(m_compact.card_title_px < m_std.card_title_px && m_std.card_title_px < m_xl.card_title_px);
+        assert!(
+            m_compact.card_title_px < m_std.card_title_px
+                && m_std.card_title_px < m_xl.card_title_px
+        );
         assert!(m_compact.cw_card_w < m_std.cw_card_w && m_std.cw_card_w < m_xl.cw_card_w);
         assert!(m_compact.poster_cols > m_xl.poster_cols);
     }

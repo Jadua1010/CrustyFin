@@ -1,4 +1,7 @@
-#![cfg_attr(all(not(debug_assertions), target_os = "windows"), windows_subsystem = "windows")]
+#![cfg_attr(
+    all(not(debug_assertions), target_os = "windows"),
+    windows_subsystem = "windows"
+)]
 
 mod assets;
 mod backend;
@@ -52,7 +55,11 @@ fn install_panic_hook() {
         if std::fs::metadata(&path).is_ok_and(|m| m.len() > 1024 * 1024) {
             let _ = std::fs::remove_file(&path);
         }
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+        {
             use std::io::Write as _;
             let _ = f.write_all(report.as_bytes());
         }
@@ -80,11 +87,11 @@ fn main() {
                 cx.bind_keys([gpui::KeyBinding::new("cmd-q", Quit, None)]);
                 cx.on_action(|_: &Quit, cx| cx.quit());
                 cx.set_menus(vec![gpui::Menu {
-                    name: "CrustyFin".into(),
+                    name: "Jadua Media player".into(),
                     items: vec![
                         gpui::MenuItem::os_submenu("Services", gpui::SystemMenuType::Services),
                         gpui::MenuItem::separator(),
-                        gpui::MenuItem::action("Quit CrustyFin", Quit),
+                        gpui::MenuItem::action("Quit Jadua Media player", Quit),
                     ],
                 }]);
             }
@@ -235,9 +242,8 @@ pub(crate) fn set_native_title_bar_hidden(window: &Window, hidden: bool) {
     use windows::Win32::Graphics::Gdi::ClientToScreen;
     use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
     use windows::Win32::UI::WindowsAndMessaging::{
-        GWL_EXSTYLE, GWL_STYLE, GetClientRect, GetWindowLongPtrW, SWP_FRAMECHANGED,
-        SWP_NOACTIVATE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos, WINDOW_EX_STYLE,
-        WINDOW_STYLE, WS_CAPTION,
+        GWL_EXSTYLE, GWL_STYLE, GetClientRect, GetWindowLongPtrW, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+        SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos, WINDOW_EX_STYLE, WINDOW_STYLE, WS_CAPTION,
     };
 
     let Ok(handle) = HasWindowHandle::window_handle(window) else {
@@ -250,7 +256,11 @@ pub(crate) fn set_native_title_bar_hidden(window: &Window, hidden: bool) {
     unsafe {
         let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
         let caption = WS_CAPTION.0 as isize;
-        let new_style = if hidden { style & !caption } else { style | caption };
+        let new_style = if hidden {
+            style & !caption
+        } else {
+            style | caption
+        };
         if new_style == style {
             return;
         }
@@ -292,7 +302,7 @@ pub(crate) fn set_native_title_bar_hidden(window: &Window, hidden: bool) {
 #[cfg(not(target_os = "windows"))]
 pub(crate) fn set_native_title_bar_hidden(_window: &Window, _hidden: bool) {}
 
-const MAIN_WINDOW_TITLE: &str = "CrustyFin";
+const MAIN_WINDOW_TITLE: &str = "Jadua Media player";
 
 /// Gives a new window its title on Linux. GPUI's Wayland backend ignores
 /// `TitlebarOptions::title`, so without this the compositor never gets a title and taskbars and
@@ -336,7 +346,10 @@ mod tests {
             linux_window_title("Bad\0Title — Picture-in-Picture"),
             "BadTitle — Picture-in-Picture"
         );
-        assert_eq!(linux_window_title("CrustyFin"), "CrustyFin");
+        assert_eq!(
+            linux_window_title("Jadua Media player"),
+            "Jadua Media player"
+        );
     }
 
     #[test]

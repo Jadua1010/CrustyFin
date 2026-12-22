@@ -1,8 +1,8 @@
-use gpui::{
-    CursorStyle, Entity, Hsla, IntoElement, MouseButton, ScrollHandle, SharedString, div, prelude::*,
-    px,
-};
 use crate::ui::widgets::ellipsis_text::ellipsis;
+use gpui::{
+    CursorStyle, Entity, Hsla, IntoElement, MouseButton, ScrollHandle, SharedString, div,
+    prelude::*, px,
+};
 
 use crate::backend::normalizer::build_user_avatar_url;
 use crate::ui::app_state::{ActiveModal, CrustyFinState, ViewCategory, classify_library};
@@ -24,8 +24,8 @@ pub fn render_top_nav(
     nav_alpha: f32,
     ambient: Option<&AmbientPagePalette>,
 ) -> impl IntoElement {
-    let in_music_drill = state.active_view_category() == ViewCategory::Music
-        && state.music_drill_title.is_some();
+    let in_music_drill =
+        state.active_view_category() == ViewCategory::Music && state.music_drill_title.is_some();
     let show_back = state.selected_media_for_details.is_some() || in_music_drill;
     let active_view_id = state.active_view_id.clone();
     let scale = metrics.scale;
@@ -42,7 +42,11 @@ pub fn render_top_nav(
     let font_sz = metrics.t(if compact { 12.0 } else { 13.0 });
 
     let header_bg: Hsla = if let Some(pal) = ambient.filter(|p| p.is_tinted) {
-        lerp_hsla(with_alpha(pal.nav_scrolled, 0.0), pal.nav_scrolled, nav_alpha)
+        lerp_hsla(
+            with_alpha(pal.nav_scrolled, 0.0),
+            pal.nav_scrolled,
+            nav_alpha,
+        )
     } else {
         let scrolled = colors::nav_scrolled();
         lerp_hsla(with_alpha(scrolled, 0.0), scrolled, nav_alpha)
@@ -93,7 +97,9 @@ pub fn render_top_nav(
         .gap(px(metrics.s(12.)))
         .child({
             // Left navigation pills (pad scroll viewport so hover expand + glow aren't clipped)
-            let v_pad = ((nav_h - title_bar_h - pill_h - 1.0) * 0.5).floor().max(metrics.s(10.));
+            let v_pad = ((nav_h - title_bar_h - pill_h - 1.0) * 0.5)
+                .floor()
+                .max(metrics.s(10.));
             let h_pad = metrics.s(4.);
             div()
                 .id("nav-links-scroll")
@@ -143,20 +149,16 @@ pub fn render_top_nav(
                                 back_t,
                                 1.5 * scale,
                                 radii::pill(),
-                                lerp_hsla(
-                                    colors::nav_pill_bg(),
-                                    colors::pill_hover(),
-                                    back_t,
-                                ),
-                                lerp_hsla(
-                                    colors::border_medium(),
-                                    colors::border_strong(),
-                                    back_t,
-                                ),
+                                lerp_hsla(colors::nav_pill_bg(), colors::pill_hover(), back_t),
+                                lerp_hsla(colors::border_medium(), colors::border_strong(), back_t),
                                 colors::hover_glow(),
                                 0.24,
                             ))
-                            .child(icon(IconName::ArrowLeft, metrics.s(14.), colors::text_primary()))
+                            .child(icon(
+                                IconName::ArrowLeft,
+                                metrics.s(14.),
+                                colors::text_primary(),
+                            ))
                             .child("Back"),
                     )
                 })
@@ -174,6 +176,26 @@ pub fn render_top_nav(
                         compact,
                         move |cx| {
                             st.update(cx, |s, cx| s.select_nav_view("home", cx));
+                        },
+                    )
+                })
+                .child({
+                    let st = entity.clone();
+                    let active = matches!(state.active_modal.as_ref(), Some(ActiveModal::Seerr));
+                    nav_pill(
+                        "nav-discover",
+                        IconName::Sparkles,
+                        "Discover",
+                        active,
+                        pill_h,
+                        font_sz,
+                        scale,
+                        compact,
+                        move |cx| {
+                            st.update(cx, |s, cx| {
+                                s.active_modal = Some(ActiveModal::Seerr);
+                                cx.notify();
+                            });
                         },
                     )
                 })
@@ -275,7 +297,11 @@ pub fn render_top_nav(
                         .gap(px(metrics.s(if compact { 6. } else { 8. })))
                         .text_size(px(metrics.t(12.)))
                         .font_weight(gpui::FontWeight::MEDIUM)
-                        .text_color(lerp_hsla(colors::text_secondary(), colors::text_primary(), s_hover))
+                        .text_color(lerp_hsla(
+                            colors::text_secondary(),
+                            colors::text_primary(),
+                            s_hover,
+                        ))
                         .on_hover(|hovered, window, cx| {
                             transitions::set_target(
                                 "nav-search-btn",
@@ -296,11 +322,7 @@ pub fn render_top_nav(
                             1.5 * scale,
                             radii::pill(),
                             lerp_hsla(colors::nav_pill_bg(), colors::pill_hover(), s_hover),
-                            lerp_hsla(
-                                colors::border_subtle(),
-                                colors::border_strong(),
-                                s_hover,
-                            ),
+                            lerp_hsla(colors::border_subtle(), colors::border_strong(), s_hover),
                             colors::hover_glow(),
                             0.22,
                         ))
@@ -322,7 +344,11 @@ pub fn render_top_nav(
                                     .font_family(theme::FONT_MONO)
                                     .text_size(px(metrics.t(10.)))
                                     .text_color(colors::text_muted())
-                                    .child(if cfg!(target_os = "macos") { "⌘K" } else { "Ctrl+K" }),
+                                    .child(if cfg!(target_os = "macos") {
+                                        "⌘K"
+                                    } else {
+                                        "Ctrl+K"
+                                    }),
                             )
                         })
                 })
@@ -362,11 +388,7 @@ pub fn render_top_nav(
                             1.5 * scale,
                             radii::pill(),
                             lerp_hsla(colors::nav_pill_bg(), colors::pill_hover(), srv_hover),
-                            lerp_hsla(
-                                colors::border_subtle(),
-                                colors::border_strong(),
-                                srv_hover,
-                            ),
+                            lerp_hsla(colors::border_subtle(), colors::border_strong(), srv_hover),
                             colors::hover_glow(),
                             0.22,
                         ))
@@ -375,7 +397,12 @@ pub fn render_top_nav(
                             metrics.s(13.),
                             lerp_hsla(colors::text_muted(), colors::text_primary(), srv_hover),
                         ))
-                        .child(div().max_w(px(metrics.s(if compact { 88. } else { 210. }))).truncate().child(ellipsis(server_name)))
+                        .child(
+                            div()
+                                .max_w(px(metrics.s(if compact { 88. } else { 210. })))
+                                .truncate()
+                                .child(ellipsis(server_name)),
+                        )
                         .when(offline, |b| {
                             b.child(
                                 div()
@@ -428,11 +455,7 @@ pub fn render_top_nav(
                             1.5 * scale,
                             radii::pill(),
                             lerp_hsla(colors::nav_pill_bg(), colors::pill_hover(), p_hover),
-                            lerp_hsla(
-                                colors::border_subtle(),
-                                colors::border_strong(),
-                                p_hover,
-                            ),
+                            lerp_hsla(colors::border_subtle(), colors::border_strong(), p_hover),
                             colors::hover_glow(),
                             0.22,
                         ))
@@ -455,8 +478,8 @@ pub fn render_top_nav(
                                     if let Some(url) = avatar_url.clone() {
                                         let init = avatar_initial.clone();
                                         el.child(
-                                            circle_avatar_img("nav-user-avatar", url).with_fallback(
-                                                move || {
+                                            circle_avatar_img("nav-user-avatar", url)
+                                                .with_fallback(move || {
                                                     div()
                                                         .size_full()
                                                         .flex()
@@ -464,15 +487,19 @@ pub fn render_top_nav(
                                                         .justify_center()
                                                         .child(init.clone())
                                                         .into_any_element()
-                                                },
-                                            ),
+                                                }),
                                         )
                                     } else {
                                         el.child(avatar_initial)
                                     }
                                 }),
                         )
-                        .child(div().max_w(px(metrics.s(if compact { 70. } else { 110. }))).truncate().child(ellipsis(username)))
+                        .child(
+                            div()
+                                .max_w(px(metrics.s(if compact { 70. } else { 110. })))
+                                .truncate()
+                                .child(ellipsis(username)),
+                        )
                 })
                 .child({
                     let st = entity;
@@ -496,8 +523,9 @@ pub fn render_top_nav(
                         })
                         .on_click(move |_, _, cx| {
                             st.update(cx, |s, cx| {
-                                s.active_modal =
-                                    Some(ActiveModal::Settings(crate::ui::app_state::SettingsTab::HomeLayout));
+                                s.active_modal = Some(ActiveModal::Settings(
+                                    crate::ui::app_state::SettingsTab::HomeLayout,
+                                ));
                                 cx.notify();
                             });
                         })
@@ -506,11 +534,7 @@ pub fn render_top_nav(
                             1.5 * scale,
                             radii::pill(),
                             lerp_hsla(colors::nav_pill_bg(), colors::pill_hover(), st_hover),
-                            lerp_hsla(
-                                colors::border_subtle(),
-                                colors::border_strong(),
-                                st_hover,
-                            ),
+                            lerp_hsla(colors::border_subtle(), colors::border_strong(), st_hover),
                             colors::hover_glow(),
                             0.24,
                         ))

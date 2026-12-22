@@ -16,17 +16,18 @@ use crate::backend::{
     },
     models::{
         ColorSchemeMode, CustomThemeSpec, FederationSettings, FontScaleMode, HERO_HEIGHT_PCT_MAX,
-        HERO_HEIGHT_PCT_MIN, HiddenNextUp,
-        HomeSectionKind, InterfaceFontMode, JellyfinPublicUser, JellyfinServer, JellyfinSession, LibraryView, LiveStreamInfo,
-        LiveTvChannel, MediaItem, MpvEngineSettings, MusicArtist, MusicGenreItem,
-        PipPlacement, PlaybackEngineMode, SeasonItem, SubtitleStyleSettings, ThemePreferences, UiScaleMode,
-        UserHomePreferences, UserMediaPreferences,
+        HERO_HEIGHT_PCT_MIN, HiddenNextUp, HomeSectionKind, InterfaceFontMode, JellyfinPublicUser,
+        JellyfinServer, JellyfinSession, LibraryView, LiveStreamInfo, LiveTvChannel, MediaItem,
+        MpvEngineSettings, MusicArtist, MusicGenreItem, PipPlacement, PlaybackEngineMode,
+        SeasonItem, SubtitleStyleSettings, ThemePreferences, UiScaleMode, UserHomePreferences,
+        UserMediaPreferences,
     },
     mpv_runner,
     normalizer::{
-        is_probable_local_url, normalize_jellyfin_item, normalize_server_url,
-        server_host_label, server_urls_equal, set_client_device_id,
+        is_probable_local_url, normalize_jellyfin_item, normalize_server_url, server_host_label,
+        server_urls_equal, set_client_device_id,
     },
+    seerr::SeerrService,
 };
 use crate::ui::components::inbuilt_player_view::{InbuiltPlaybackSession, InbuiltPlayerView};
 use crate::ui::widgets::text_input::TextInputMenuRequest;
@@ -185,9 +186,12 @@ pub enum ViewCategory {
 pub enum ActiveModal {
     StartupWizard,
     /// `sign_in_to`: open on signing in to that saved server rather than the overview.
-    ProfileSwitcher { sign_in_to: Option<String> },
+    ProfileSwitcher {
+        sign_in_to: Option<String>,
+    },
     Settings(SettingsTab),
     QuickSearch,
+    Seerr,
     ServerDashboard,
     /// `origin`: the server the item is on (`None` for the signed-in server).
     EditImages {
@@ -245,11 +249,7 @@ impl ToastAction {
 }
 
 pub fn classify_library(view: &LibraryView) -> ViewCategory {
-    let ct = view
-        .collection_type
-        .as_deref()
-        .unwrap_or("")
-        .to_lowercase();
+    let ct = view.collection_type.as_deref().unwrap_or("").to_lowercase();
     let name_l = view.name.to_lowercase();
     if name_l.contains("youtube") {
         ViewCategory::YouTube
@@ -292,6 +292,8 @@ enum UserChange {
 pub struct CrustyFinState {
     pub cache: Arc<CacheManager>,
     pub jellyfin: Arc<JellyfinService>,
+    pub seerr: Option<SeerrService>,
+    pub seerr_init_error: Option<String>,
 
     // Auth / Servers / Profiles
     pub saved_servers: Vec<JellyfinServer>,
@@ -461,10 +463,28 @@ impl CrustyFinState {
         let client_dev_id = cache.get_or_create_device_id();
         set_client_device_id(&client_dev_id);
         let jellyfin = Arc::new(JellyfinService::new());
+        let (seerr, seerr_init_error) = match SeerrService::new() {
+            Ok(service) => (Some(service), None),
+            Err(error) => (None, Some(error.to_string())),
+        };
 
-        let saved_servers = cache.get_saved_servers().unwrap_or_default();
-        let saved_profiles = cache.get_saved_profiles().unwrap_or_default();
-        let active_session = cache.get_active_session();
+        let saved_servers: Vec<JellyfinServer> = cache
+            .get_saved_servers()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|server| server.matches_url(crate::backend::REQUIRED_JELLYFIN_URL))
+            .collect();
+        let saved_profiles: Vec<JellyfinSession> = cache
+            .get_saved_profiles()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|profile| {
+                server_urls_equal(&profile.server_url, crate::backend::REQUIRED_JELLYFIN_URL)
+            })
+            .collect();
+        let active_session = cache.get_active_session().filter(|session| {
+            server_urls_equal(&session.server_url, crate::backend::REQUIRED_JELLYFIN_URL)
+        });
         let (media_prefs, home_prefs) = if let Some(sess) = active_session.as_ref() {
             (
                 cache.get_user_media_prefs(&sess.server_url, &sess.user_id),
@@ -497,6 +517,8 @@ impl CrustyFinState {
         let mut state = Self {
             cache,
             jellyfin,
+            seerr,
+            seerr_init_error,
             saved_servers,
             saved_profiles,
             active_session,
@@ -650,7 +672,10 @@ impl CrustyFinState {
         cx.spawn(async move |this: WeakEntity<Self>, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(2)).await;
-                if this.update(cx, |state, cx| state.tick_connectivity_monitor(cx)).is_err() {
+                if this
+                    .update(cx, |state, cx| state.tick_connectivity_monitor(cx))
+                    .is_err()
+                {
                     break;
                 }
             }
@@ -691,7 +716,12 @@ impl CrustyFinState {
         }
     }
 
-    pub fn show_toast(&mut self, message: impl Into<String>, is_error: bool, cx: &mut Context<Self>) {
+    pub fn show_toast(
+        &mut self,
+        message: impl Into<String>,
+        is_error: bool,
+        cx: &mut Context<Self>,
+    ) {
         self.push_toast(message.into(), is_error, None, cx);
     }
 
@@ -744,14 +774,35 @@ impl CrustyFinState {
     }
 
     pub fn persist_from_cache(&mut self) {
-        self.saved_servers = self.cache.get_saved_servers().unwrap_or_default();
-        self.saved_profiles = self.cache.get_saved_profiles().unwrap_or_default();
+        self.saved_servers = self
+            .cache
+            .get_saved_servers()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|server| server.matches_url(crate::backend::REQUIRED_JELLYFIN_URL))
+            .collect();
+        self.saved_profiles = self
+            .cache
+            .get_saved_profiles()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|profile| {
+                server_urls_equal(&profile.server_url, crate::backend::REQUIRED_JELLYFIN_URL)
+            })
+            .collect();
         // Removing a profile or server also drops the shows it took off Next Up.
         self.next_up_hidden = self.cache.get_hidden_next_up();
     }
 
-    pub fn endpoints_for_session(&self, session: &JellyfinSession) -> (Option<String>, Option<String>) {
-        if let Some(srv) = self.saved_servers.iter().find(|s| s.matches_url(&session.server_url)) {
+    pub fn endpoints_for_session(
+        &self,
+        session: &JellyfinSession,
+    ) -> (Option<String>, Option<String>) {
+        if let Some(srv) = self
+            .saved_servers
+            .iter()
+            .find(|s| s.matches_url(&session.server_url))
+        {
             let (mut l, mut r) = srv.normalized_endpoints();
             let active = normalize_server_url(&session.server_url);
             if !active.is_empty() && !srv.matches_url(&active) {
@@ -1346,7 +1397,9 @@ impl CrustyFinState {
             .members()
             .iter()
             .filter(|(t, _)| {
-                pool.members().len() == 1 || live_servers.is_empty() || live_servers.contains(&t.server_id)
+                pool.members().len() == 1
+                    || live_servers.is_empty()
+                    || live_servers.contains(&t.server_id)
             })
             .cloned()
             .collect();
@@ -1383,7 +1436,9 @@ impl CrustyFinState {
             })
             .await;
             let _ = this.update(cx, |state, cx| {
-                if state.content_generation != req_gen || state.availability_epoch != availability_epoch {
+                if state.content_generation != req_gen
+                    || state.availability_epoch != availability_epoch
+                {
                     return;
                 }
                 state.live_tv_loading = false;
@@ -1394,8 +1449,7 @@ impl CrustyFinState {
                         state.live_tv_loaded_at = Some(Instant::now());
                     }
                     Err(e) => {
-                        state.live_tv_error =
-                            Some(crate::backend::jellyfin::user_facing_error(&e));
+                        state.live_tv_error = Some(crate::backend::jellyfin::user_facing_error(&e));
                     }
                 }
                 cx.notify();
@@ -1600,9 +1654,7 @@ impl CrustyFinState {
     pub fn set_nav_view_visible(&mut self, view_id: &str, visible: bool, cx: &mut Context<Self>) {
         self.home_prefs = self.home_prefs.normalized();
         if visible {
-            self.home_prefs
-                .hidden_nav_views
-                .retain(|id| id != view_id);
+            self.home_prefs.hidden_nav_views.retain(|id| id != view_id);
         } else {
             if !self
                 .home_prefs
@@ -1723,12 +1775,15 @@ impl CrustyFinState {
             details_item: self.selected_media_for_details.clone(),
             selected_season_id: self.selected_season_id.clone(),
             music_sub_view: self.music_sub_view,
-            music_drill: self.music_drill_title.as_ref().map(|title| MusicDrillSnapshot {
-                title: title.clone(),
-                subtitle: self.music_drill_subtitle.clone(),
-                item: self.music_drill_item.clone(),
-                items: self.music_drill_items.clone(),
-            }),
+            music_drill: self
+                .music_drill_title
+                .as_ref()
+                .map(|title| MusicDrillSnapshot {
+                    title: title.clone(),
+                    subtitle: self.music_drill_subtitle.clone(),
+                    item: self.music_drill_item.clone(),
+                    items: self.music_drill_items.clone(),
+                }),
         }
     }
 
@@ -1876,7 +1931,8 @@ impl CrustyFinState {
 
     pub fn navigate_back(&mut self, cx: &mut Context<Self>) -> bool {
         let cur = self.capture_nav_entry();
-        if let Some(prev) = nav_pop_back(&mut self.nav_back_stack, &mut self.nav_forward_stack, cur) {
+        if let Some(prev) = nav_pop_back(&mut self.nav_back_stack, &mut self.nav_forward_stack, cur)
+        {
             self.apply_nav_entry(prev, cx);
             return true;
         }
@@ -1898,7 +1954,9 @@ impl CrustyFinState {
 
     pub fn navigate_forward(&mut self, cx: &mut Context<Self>) -> bool {
         let cur = self.capture_nav_entry();
-        if let Some(next) = nav_pop_forward(&mut self.nav_back_stack, &mut self.nav_forward_stack, cur) {
+        if let Some(next) =
+            nav_pop_forward(&mut self.nav_back_stack, &mut self.nav_forward_stack, cur)
+        {
             self.apply_nav_entry(next, cx);
             return true;
         }
@@ -1946,9 +2004,9 @@ impl CrustyFinState {
 
     pub fn save_home_prefs(&self) {
         if let Some(sess) = &self.active_session {
-            let _ = self
-                .cache
-                .set_user_home_prefs(&sess.server_url, &sess.user_id, &self.home_prefs);
+            let _ =
+                self.cache
+                    .set_user_home_prefs(&sess.server_url, &sess.user_id, &self.home_prefs);
         }
     }
 
@@ -1981,9 +2039,9 @@ impl CrustyFinState {
 
     pub fn save_media_prefs(&self) {
         if let Some(sess) = &self.active_session {
-            let _ = self
-                .cache
-                .set_user_media_prefs(&sess.server_url, &sess.user_id, &self.media_prefs);
+            let _ =
+                self.cache
+                    .set_user_media_prefs(&sess.server_url, &sess.user_id, &self.media_prefs);
         } else {
             let _ = self.cache.set_media_prefs(&self.media_prefs);
         }
@@ -2063,7 +2121,8 @@ impl CrustyFinState {
     }
 
     pub fn set_details_hero_height_pct(&mut self, pct: u8, cx: &mut Context<Self>) {
-        self.home_prefs.details_hero_height_pct = pct.clamp(HERO_HEIGHT_PCT_MIN, HERO_HEIGHT_PCT_MAX);
+        self.home_prefs.details_hero_height_pct =
+            pct.clamp(HERO_HEIGHT_PCT_MIN, HERO_HEIGHT_PCT_MAX);
         self.save_home_prefs();
         cx.notify();
     }
@@ -2130,9 +2189,7 @@ impl CrustyFinState {
         select_after: bool,
         cx: &mut Context<Self>,
     ) {
-        self.theme_prefs
-            .custom_themes
-            .retain(|c| c.id != spec.id);
+        self.theme_prefs.custom_themes.retain(|c| c.id != spec.id);
         let new_id = spec.id.clone();
         self.theme_prefs.custom_themes.push(spec);
         if select_after {
@@ -2195,7 +2252,12 @@ impl CrustyFinState {
         false
     }
 
-    pub fn set_hero_control_hovered(&mut self, control_bit: u8, hovered: bool, cx: &mut Context<Self>) {
+    pub fn set_hero_control_hovered(
+        &mut self,
+        control_bit: u8,
+        hovered: bool,
+        cx: &mut Context<Self>,
+    ) {
         if self.apply_hero_control_hover(control_bit, hovered) {
             cx.notify();
         }
@@ -2240,7 +2302,8 @@ impl CrustyFinState {
                 self.set_hero_index(next);
                 return true;
             }
-            return pill_on_screen() && before / HERO_PILL_STEP_MS != self.hero_elapsed_ms / HERO_PILL_STEP_MS;
+            return pill_on_screen()
+                && before / HERO_PILL_STEP_MS != self.hero_elapsed_ms / HERO_PILL_STEP_MS;
         }
         false
     }
@@ -2539,7 +2602,12 @@ impl CrustyFinState {
         .detach();
     }
 
-    pub fn select_season_and_scroll(&mut self, series_id: String, season_id: String, cx: &mut Context<Self>) {
+    pub fn select_season_and_scroll(
+        &mut self,
+        series_id: String,
+        season_id: String,
+        cx: &mut Context<Self>,
+    ) {
         self.season_scroll_epoch = self.season_scroll_epoch.wrapping_add(1);
         self.select_season(series_id, season_id, cx);
     }
@@ -2927,7 +2995,8 @@ impl CrustyFinState {
                             async move {
                                 let (url, uid, tok) =
                                     (&sess.server_url, &sess.user_id, &sess.token);
-                                if let Ok(next) = jf.fetch_next_up(url, uid, tok, 1, Some(&series_id)).await
+                                if let Ok(next) =
+                                    jf.fetch_next_up(url, uid, tok, 1, Some(&series_id)).await
                                     && let Some(mut ep) = next
                                         .into_iter()
                                         .find(|ep| ep.series_id.as_ref() == Some(&series_id))
@@ -3149,8 +3218,7 @@ impl CrustyFinState {
                 snap.eof_reached,
                 mp.reporter.initial_position_secs(),
             );
-            mp.reporter
-                .stop_blocking(pos, Duration::from_millis(1200));
+            mp.reporter.stop_blocking(pos, Duration::from_millis(1200));
         }
 
         for rec in &self.active_external_sessions {
@@ -3164,9 +3232,11 @@ impl CrustyFinState {
                 )
             });
             if let Some((reporter, pos, paused, observed, finished)) = snapshot
-                && !finished && observed {
-                    reporter.report_progress_blocking(pos, paused, Duration::from_millis(1200));
-                }
+                && !finished
+                && observed
+            {
+                reporter.report_progress_blocking(pos, paused, Duration::from_millis(1200));
+            }
         }
     }
 
@@ -3177,11 +3247,12 @@ impl CrustyFinState {
     ) {
         self.pip_release_sub = None;
         if let Some(prev_pip) = self.active_pip_session.take()
-            && !Arc::ptr_eq(&prev_pip.player, &session.player) {
-                let snap = prev_pip.player.snapshot();
-                prev_pip.player.shutdown();
-                self.stop_inbuilt_session(&prev_pip, &snap, false, cx);
-            }
+            && !Arc::ptr_eq(&prev_pip.player, &session.player)
+        {
+            let snap = prev_pip.player.snapshot();
+            prev_pip.player.shutdown();
+            self.stop_inbuilt_session(&prev_pip, &snap, false, cx);
+        }
         if let Some(prev_win) = self.active_pip_window.take() {
             cx.defer(move |app| {
                 let _ = prev_win.update(app, |_, win, _| {
@@ -3192,9 +3263,9 @@ impl CrustyFinState {
         if let Some(prev_player) = self.active_inbuilt_player.take()
             && let Some((prev_sess, live_snap)) =
                 prev_player.update(cx, |v, cx| v.close_from_state(cx))
-            {
-                self.stop_inbuilt_session(&prev_sess, &live_snap, false, cx);
-            }
+        {
+            self.stop_inbuilt_session(&prev_sess, &live_snap, false, cx);
+        }
         let state_entity = cx.entity();
         let view = cx.new(|p_cx| InbuiltPlayerView::open(state_entity, session, p_cx));
         self.active_inbuilt_player = Some(view);
@@ -3221,7 +3292,13 @@ impl CrustyFinState {
         audio_override: Option<i32>,
         subtitle_override: Option<Option<i32>>,
         resume: bool,
-    ) -> Option<(InbuiltPlaybackRequest, Option<String>, bool, String, MediaItem)> {
+    ) -> Option<(
+        InbuiltPlaybackRequest,
+        Option<String>,
+        bool,
+        String,
+        MediaItem,
+    )> {
         self.build_inbuilt_playback_request_with_mode(
             item,
             source_override,
@@ -3240,7 +3317,13 @@ impl CrustyFinState {
         subtitle_override: Option<Option<i32>>,
         resume: bool,
         audio_only: bool,
-    ) -> Option<(InbuiltPlaybackRequest, Option<String>, bool, String, MediaItem)> {
+    ) -> Option<(
+        InbuiltPlaybackRequest,
+        Option<String>,
+        bool,
+        String,
+        MediaItem,
+    )> {
         let (target, sess) = self.playback_target(item, source_override)?;
         let item = &target;
         let is_audio = item
@@ -3298,8 +3381,14 @@ impl CrustyFinState {
             pos.to_string()
         });
 
-        let is_sub = |t: &&crate::backend::models::MediaStreamTrack| t.stream_type.eq_ignore_ascii_case("Subtitle");
-        let embedded_subs: Vec<_> = tracks.iter().filter(is_sub).filter(|t| !t.is_external).collect();
+        let is_sub = |t: &&crate::backend::models::MediaStreamTrack| {
+            t.stream_type.eq_ignore_ascii_case("Subtitle")
+        };
+        let embedded_subs: Vec<_> = tracks
+            .iter()
+            .filter(is_sub)
+            .filter(|t| !t.is_external)
+            .collect();
         let mut external_subtitles: Vec<ExternalSubtitle> = Vec::new();
         if !is_audio && !audio_only {
             for t in tracks.iter().filter(is_sub).filter(|t| t.is_external) {
@@ -3376,7 +3465,9 @@ impl CrustyFinState {
         );
 
         let start_secs = if resume {
-            item.playback_position_seconds.filter(|&s| s > 5).map(|s| s as u64)
+            item.playback_position_seconds
+                .filter(|&s| s > 5)
+                .map(|s| s as u64)
         } else {
             None
         };
@@ -3441,7 +3532,16 @@ impl CrustyFinState {
             .as_ref()
             .map(|mp| (mp.repeat, mp.art_expanded))
             .unwrap_or((MusicRepeatMode::Off, false));
-        self.start_music_track_at(queue, idx, shuffle, shuffle_order, repeat, art_expanded, false, cx);
+        self.start_music_track_at(
+            queue,
+            idx,
+            shuffle,
+            shuffle_order,
+            repeat,
+            art_expanded,
+            false,
+            cx,
+        );
     }
 
     pub fn music_play_queue_index(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -3503,9 +3603,9 @@ impl CrustyFinState {
         if let Some(prev_player) = self.active_inbuilt_player.take()
             && let Some((prev_sess, live_snap)) =
                 prev_player.update(cx, |v, cx| v.close_from_state(cx))
-            {
-                self.stop_inbuilt_session(&prev_sess, &live_snap, false, cx);
-            }
+        {
+            self.stop_inbuilt_session(&prev_sess, &live_snap, false, cx);
+        }
         if self.active_pip_session.is_some() || self.active_pip_window.is_some() {
             self.close_active_pip_window(true, cx);
         }
@@ -3515,8 +3615,8 @@ impl CrustyFinState {
         let Some(track) = queue.get(idx).cloned() else {
             return;
         };
-        let Some((req, resolved_source_id, _, _, played)) = self
-            .build_inbuilt_playback_request_with_mode(&track, None, None, None, false, true)
+        let Some((req, resolved_source_id, _, _, played)) =
+            self.build_inbuilt_playback_request_with_mode(&track, None, None, None, false, true)
         else {
             self.show_toast("The server this track is on isn't connected", true, cx);
             return;
@@ -3544,7 +3644,14 @@ impl CrustyFinState {
                 cx.notify();
             }
             Err(e) => {
-                self.show_toast(format!("Failed playing music track: {}", crate::backend::jellyfin::user_facing_error(&e)), true, cx);
+                self.show_toast(
+                    format!(
+                        "Failed playing music track: {}",
+                        crate::backend::jellyfin::user_facing_error(&e)
+                    ),
+                    true,
+                    cx,
+                );
             }
         }
     }
@@ -3753,7 +3860,10 @@ impl CrustyFinState {
             mp.reporter.report_start(snap.position_secs, snap.paused);
         } else if snap.file_loaded && !snap.eof_reached {
             let elapsed = mp.last_report_at.elapsed();
-            let pause_changed = mp.last_report_paused.map(|p| p != snap.paused).unwrap_or(false);
+            let pause_changed = mp
+                .last_report_paused
+                .map(|p| p != snap.paused)
+                .unwrap_or(false);
             let jumped = (snap.position_secs - mp.last_report_secs).abs() >= 6.0
                 && elapsed >= Duration::from_secs(1);
             if pause_changed || jumped || elapsed >= Duration::from_secs(5) {
@@ -3765,7 +3875,8 @@ impl CrustyFinState {
                 mp.last_report_at = Instant::now();
                 mp.last_report_paused = Some(snap.paused);
                 mp.last_report_secs = snap.position_secs;
-                mp.reporter.report_progress(snap.position_secs, snap.paused, ev);
+                mp.reporter
+                    .report_progress(snap.position_secs, snap.paused, ev);
             }
         }
 
@@ -4239,8 +4350,11 @@ fn run_external_player_monitor(
             Ok(None) => false,
         };
         if let Some(ref mon) = monitor
-            && let Ok(sample) =
-                mpv_runner::poll_external_player_state(mon, child_pid, started_at.elapsed().as_secs())
+            && let Ok(sample) = mpv_runner::poll_external_player_state(
+                mon,
+                child_pid,
+                started_at.elapsed().as_secs(),
+            )
         {
             st.apply_sample(sample);
             if let Ok(mut g) = ext_record.lock() {
@@ -4250,8 +4364,9 @@ fn run_external_player_monitor(
             }
             if st.observed_valid_pos && !exited {
                 let elapsed = last_sent_at.elapsed();
-                let pause_changed =
-                    last_sent_paused.map(|p| p != st.last_paused).unwrap_or(false);
+                let pause_changed = last_sent_paused
+                    .map(|p| p != st.last_paused)
+                    .unwrap_or(false);
                 let seek_jumped =
                     (st.last_pos - last_sent_pos).abs() >= 8.0 && elapsed >= Duration::from_secs(1);
                 if pause_changed || seek_jumped || elapsed >= Duration::from_secs(5) {
@@ -4379,17 +4494,10 @@ pub fn build_hero_spotlight(
     }
 
     // Prefer items whose backdrop differs from poster (genuine wide art)
-    pool.sort_by_key(|m| {
-        if m.backdrop_url != m.poster_url {
-            0
-        } else {
-            1
-        }
-    });
+    pool.sort_by_key(|m| if m.backdrop_url != m.poster_url { 0 } else { 1 });
 
     // Deterministic XorShift64 shuffle within tiers so each launch looks fresh but doesn't thrash
-    let split_idx = pool
-        .partition_point(|m| m.backdrop_url != m.poster_url);
+    let split_idx = pool.partition_point(|m| m.backdrop_url != m.poster_url);
     shuffle_slice_deterministic(&mut pool[..split_idx], seed);
     shuffle_slice_deterministic(&mut pool[split_idx..], seed ^ 0x9E3779B97F4A7C15);
 
@@ -4431,7 +4539,13 @@ fn catalog_fingerprint(items: &[MediaItem]) -> u64 {
     h
 }
 
-type CatalogKey = (u64, CatalogFilterMode, CatalogSortBy, Option<String>, String);
+type CatalogKey = (
+    u64,
+    CatalogFilterMode,
+    CatalogSortBy,
+    Option<String>,
+    String,
+);
 
 thread_local! {
     /// The last few catalog orders and genre lists, by input.
@@ -4456,7 +4570,9 @@ fn memoized<K: PartialEq, V: ?Sized>(
     key: K,
     compute: impl FnOnce() -> std::rc::Rc<V>,
 ) -> std::rc::Rc<V> {
-    if let Some(hit) = slots.with_borrow(|v| v.iter().find(|(k, _)| *k == key).map(|(_, r)| r.clone())) {
+    if let Some(hit) =
+        slots.with_borrow(|v| v.iter().find(|(k, _)| *k == key).map(|(_, r)| r.clone()))
+    {
         return hit;
     }
     let value = compute();
@@ -4476,12 +4592,20 @@ pub fn filter_and_sort_catalog<'a>(
     genre: Option<&str>,
     query: &str,
 ) -> Vec<&'a MediaItem> {
-    let key = (catalog_fingerprint(items), filter, sort, genre.map(str::to_owned), query.to_owned());
+    let key = (
+        catalog_fingerprint(items),
+        filter,
+        sort,
+        genre.map(str::to_owned),
+        query.to_owned(),
+    );
     let order = memoized(&CATALOG_ORDERS, key, || {
         let base = items.as_ptr();
         filter_and_sort_catalog_uncached(items, filter, sort, genre, query)
             .into_iter()
-            .map(|m| (m as *const MediaItem as usize - base as usize) / std::mem::size_of::<MediaItem>())
+            .map(|m| {
+                (m as *const MediaItem as usize - base as usize) / std::mem::size_of::<MediaItem>()
+            })
             .collect()
     });
     order.iter().filter_map(|&i| items.get(i)).collect()
@@ -4701,7 +4825,14 @@ mod tests {
     use super::*;
     use crate::backend::models::HomeSectionConfig;
 
-    fn sample_item(id: &str, title: &str, year: i32, played: bool, fav: bool, rating: Option<f32>) -> MediaItem {
+    fn sample_item(
+        id: &str,
+        title: &str,
+        year: i32,
+        played: bool,
+        fav: bool,
+        rating: Option<f32>,
+    ) -> MediaItem {
         MediaItem {
             origin_user_id: None,
             id: id.into(),
@@ -4761,12 +4892,24 @@ mod tests {
             sample_item("2", "Alpha", 2024, false, true, Some(9.2)),
             sample_item("3", "Middle", 2022, false, false, Some(8.1)),
         ];
-        let unwatched = filter_and_sort_catalog(&items, CatalogFilterMode::Unwatched, CatalogSortBy::RatingDesc, None, "");
+        let unwatched = filter_and_sort_catalog(
+            &items,
+            CatalogFilterMode::Unwatched,
+            CatalogSortBy::RatingDesc,
+            None,
+            "",
+        );
         assert_eq!(unwatched.len(), 2);
         assert_eq!(unwatched[0].id, "2");
         assert_eq!(unwatched[1].id, "3");
 
-        let favs = filter_and_sort_catalog(&items, CatalogFilterMode::Favorites, CatalogSortBy::TitleAsc, Some("Action"), "alp");
+        let favs = filter_and_sort_catalog(
+            &items,
+            CatalogFilterMode::Favorites,
+            CatalogSortBy::TitleAsc,
+            Some("Action"),
+            "alp",
+        );
         assert_eq!(favs.len(), 1);
         assert_eq!(favs[0].id, "2");
     }
@@ -4775,7 +4918,14 @@ mod tests {
     fn hero_spotlight_excludes_watched_and_caps_at_ten() {
         let mut list = Vec::new();
         for i in 0..15 {
-            list.push(sample_item(&i.to_string(), &format!("M{}", i), 2024, i % 5 == 0, false, None));
+            list.push(sample_item(
+                &i.to_string(),
+                &format!("M{}", i),
+                2024,
+                i % 5 == 0,
+                false,
+                None,
+            ));
         }
         let hero = build_hero_spotlight(&list, &[], &[], 42);
         assert_eq!(hero.len(), 10);
@@ -4785,10 +4935,22 @@ mod tests {
     #[test]
     fn reorder_home_sections_moves_target_cleanly() {
         let mut sections = vec![
-            HomeSectionConfig { kind: HomeSectionKind::HeroSpotlight, enabled: true },
-            HomeSectionConfig { kind: HomeSectionKind::ContinueWatching, enabled: true },
-            HomeSectionConfig { kind: HomeSectionKind::RecentlyAddedMovies, enabled: true },
-            HomeSectionConfig { kind: HomeSectionKind::RecentlyAddedShows, enabled: true },
+            HomeSectionConfig {
+                kind: HomeSectionKind::HeroSpotlight,
+                enabled: true,
+            },
+            HomeSectionConfig {
+                kind: HomeSectionKind::ContinueWatching,
+                enabled: true,
+            },
+            HomeSectionConfig {
+                kind: HomeSectionKind::RecentlyAddedMovies,
+                enabled: true,
+            },
+            HomeSectionConfig {
+                kind: HomeSectionKind::RecentlyAddedShows,
+                enabled: true,
+            },
         ];
         assert!(!reorder_home_sections(&mut sections, 1, 1));
         assert!(!reorder_home_sections(&mut sections, 0, 10));
@@ -4998,7 +5160,13 @@ mod tests {
         });
         assert!(!st.observed_valid_pos);
         assert_eq!(
-            effective_playback_stop_secs(st.last_pos, st.last_dur, st.observed_valid_pos, st.saw_eof, 1800.0),
+            effective_playback_stop_secs(
+                st.last_pos,
+                st.last_dur,
+                st.observed_valid_pos,
+                st.saw_eof,
+                1800.0
+            ),
             1800.0
         );
 
@@ -5034,7 +5202,13 @@ mod tests {
         });
         assert!(eof.saw_eof);
         assert_eq!(
-            effective_playback_stop_secs(eof.last_pos, eof.last_dur, eof.observed_valid_pos, eof.saw_eof, 0.0),
+            effective_playback_stop_secs(
+                eof.last_pos,
+                eof.last_dur,
+                eof.observed_valid_pos,
+                eof.saw_eof,
+                0.0
+            ),
             5400.0
         );
     }
@@ -5083,7 +5257,10 @@ mod tests {
 
         // Back 3 times to Home
         current = nav_pop_back(&mut back, &mut forward, current).unwrap();
-        assert_eq!(current.details_item.as_ref().map(|m| m.id.as_str()), Some("ep-1"));
+        assert_eq!(
+            current.details_item.as_ref().map(|m| m.id.as_str()),
+            Some("ep-1")
+        );
         current = nav_pop_back(&mut back, &mut forward, current).unwrap();
         assert!(current.details_item.is_none());
         assert_eq!(current.active_view_id, "movies-lib");
@@ -5095,9 +5272,15 @@ mod tests {
         current = nav_pop_forward(&mut back, &mut forward, current).unwrap();
         assert_eq!(current.active_view_id, "movies-lib");
         current = nav_pop_forward(&mut back, &mut forward, current).unwrap();
-        assert_eq!(current.details_item.as_ref().map(|m| m.id.as_str()), Some("ep-1"));
+        assert_eq!(
+            current.details_item.as_ref().map(|m| m.id.as_str()),
+            Some("ep-1")
+        );
         current = nav_pop_forward(&mut back, &mut forward, current).unwrap();
-        assert_eq!(current.details_item.as_ref().map(|m| m.id.as_str()), Some("ser-1"));
+        assert_eq!(
+            current.details_item.as_ref().map(|m| m.id.as_str()),
+            Some("ser-1")
+        );
         assert!(nav_pop_forward(&mut back, &mut forward, current.clone()).is_none());
 
         // Stepping back once then pushing a new navigation clears forward stack

@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
-Name=CrustyFin
-Comment=Native Jellyfin desktop client
+Name=Jadua Media player
+Comment=Jadua Media player
 Exec=crustyfin
 Icon=crustyfin
 Terminal=false

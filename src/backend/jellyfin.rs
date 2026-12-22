@@ -11,10 +11,9 @@ use super::metadata::{
 };
 use super::models::{
     ActivityLogEntry, JellyfinPublicUser, LiveStreamInfo, LiveTvChannel, LocalImageItem, MediaItem,
-    MediaSegment, MusicArtist,
-    MusicGenreItem, RemoteImageItem, RemoteImagesResponse, ScheduledTaskInfo, SeasonItem, ServerPlayState,
-    ServerSessionInfo, ServerSystemInfo, ServerVirtualFolder, TaskExecutionResult,
-    TranscodingInfo,
+    MediaSegment, MusicArtist, MusicGenreItem, RemoteImageItem, RemoteImagesResponse,
+    ScheduledTaskInfo, SeasonItem, ServerPlayState, ServerSessionInfo, ServerSystemInfo,
+    ServerVirtualFolder, TaskExecutionResult, TranscodingInfo,
 };
 use super::normalizer::{
     build_image_url, live_stream_from_playback_info, normalize_jellyfin_item,
@@ -225,8 +224,7 @@ pub struct PlaybackReportMeta {
 
 impl PlaybackReportMeta {
     pub fn new(item_id: impl Into<String>, media_source_id: Option<String>) -> Self {
-        static NEXT_SESSION: std::sync::atomic::AtomicU64 =
-            std::sync::atomic::AtomicU64::new(1);
+        static NEXT_SESSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let seq = NEXT_SESSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let ts = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -618,9 +616,13 @@ pub fn user_facing_error(err: &anyhow::Error) -> String {
         .is_some();
     let top = err.to_string();
     let msg = match net {
-        Some(re) if top_is_net && re.is_decode() => "The server sent an unexpected response".to_string(),
+        Some(re) if top_is_net && re.is_decode() => {
+            "The server sent an unexpected response".to_string()
+        }
         Some(_) if top_is_net => format!("Can't reach the server ({})", describe_net_error(err)),
-        Some(_) if !top.contains("unexpected response") => format!("{} ({})", top, describe_net_error(err)),
+        Some(_) if !top.contains("unexpected response") => {
+            format!("{} ({})", top, describe_net_error(err))
+        }
         _ => top,
     };
     log::warn!("{msg}");
@@ -692,7 +694,8 @@ impl JellyfinService {
 
     fn auth_headers(server_url: &str, token: Option<&str>) -> HeaderMap {
         let mut headers = HeaderMap::new();
-        let dev_id = Self::sanitize_header_val(&crate::backend::normalizer::client_device_id(server_url));
+        let dev_id =
+            Self::sanitize_header_val(&crate::backend::normalizer::client_device_id(server_url));
         let dev_name = Self::sanitize_header_val(crate::backend::normalizer::client_device_name());
         let token_part = token
             .map(Self::sanitize_header_val)
@@ -1412,7 +1415,10 @@ impl JellyfinService {
             .send_tracked()
             .await?;
         if !resp.status().is_success() {
-            anyhow::bail!("The server couldn't tune this channel (HTTP {})", resp.status());
+            anyhow::bail!(
+                "The server couldn't tune this channel (HTTP {})",
+                resp.status()
+            );
         }
         let data: serde_json::Value = resp.json().await?;
         if let Some(code) = data["ErrorCode"].as_str().filter(|c| !c.is_empty()) {
@@ -1516,18 +1522,26 @@ impl JellyfinService {
         is_album_artist: bool,
         token: &str,
     ) -> Result<Vec<serde_json::Value>> {
-        let endpoint = if is_album_artist { "Artists/AlbumArtists" } else { "Artists" };
+        let endpoint = if is_album_artist {
+            "Artists/AlbumArtists"
+        } else {
+            "Artists"
+        };
         let mut query = vec![
             ("userId", user_id.to_string()),
             ("Recursive", "true".to_string()),
-            ("Fields", "PrimaryImageAspectRatio,Genres,Overview".to_string()),
+            (
+                "Fields",
+                "PrimaryImageAspectRatio,Genres,Overview".to_string(),
+            ),
             ("SortBy", "SortName".to_string()),
             ("SortOrder", "Ascending".to_string()),
         ];
         if let Some(pid) = parent_id
-            && !pid.is_empty() {
-                query.push(("ParentId", pid.to_string()));
-            }
+            && !pid.is_empty()
+        {
+            query.push(("ParentId", pid.to_string()));
+        }
         let url = format!("{}/{}", server_url.trim_end_matches('/'), endpoint);
         let resp = self
             .client
@@ -1586,7 +1600,11 @@ impl JellyfinService {
         item_id: &str,
         token: &str,
     ) -> Result<Vec<serde_json::Value>> {
-        let url = format!("{}/Items/{}/Images", server_url.trim_end_matches('/'), item_id);
+        let url = format!(
+            "{}/Items/{}/Images",
+            server_url.trim_end_matches('/'),
+            item_id
+        );
         let resp = self
             .client
             .get(&url)
@@ -1614,16 +1632,27 @@ impl JellyfinService {
         // the time it pages, and the picker sorts the whole set by resolution or votes.
         let mut query = vec![(
             "includeAllLanguages",
-            if include_all_languages { "true" } else { "false" }.to_string(),
+            if include_all_languages {
+                "true"
+            } else {
+                "false"
+            }
+            .to_string(),
         )];
         if let Some(t) = image_type {
             query.push(("type", t.to_string()));
         }
         if let Some(p) = provider_name
-            && !p.is_empty() && p != "all" {
-                query.push(("providerName", p.to_string()));
-            }
-        let url = format!("{}/Items/{}/RemoteImages", server_url.trim_end_matches('/'), item_id);
+            && !p.is_empty()
+            && p != "all"
+        {
+            query.push(("providerName", p.to_string()));
+        }
+        let url = format!(
+            "{}/Items/{}/RemoteImages",
+            server_url.trim_end_matches('/'),
+            item_id
+        );
         let resp = self
             .client
             .get(&url)
@@ -1655,7 +1684,9 @@ impl JellyfinService {
                             height: img["Height"].as_i64().and_then(|v| i32::try_from(v).ok()),
                             width: img["Width"].as_i64().and_then(|v| i32::try_from(v).ok()),
                             community_rating: img["CommunityRating"].as_f64().map(|v| v as f32),
-                            vote_count: img["VoteCount"].as_i64().and_then(|v| i32::try_from(v).ok()),
+                            vote_count: img["VoteCount"]
+                                .as_i64()
+                                .and_then(|v| i32::try_from(v).ok()),
                             rating_type: non_empty("RatingType"),
                             language: non_empty("Language"),
                             image_type: non_empty("Type").unwrap_or_else(|| "Primary".to_string()),
@@ -1691,12 +1722,17 @@ impl JellyfinService {
         provider_name: Option<&str>,
         token: &str,
     ) -> Result<()> {
-        let url = format!("{}/Items/{}/RemoteImages/Download", server_url.trim_end_matches('/'), item_id);
+        let url = format!(
+            "{}/Items/{}/RemoteImages/Download",
+            server_url.trim_end_matches('/'),
+            item_id
+        );
         let mut query = vec![("Type", image_type), ("ImageUrl", image_url)];
         if let Some(p) = provider_name
-            && !p.is_empty() {
-                query.push(("ProviderName", p));
-            }
+            && !p.is_empty()
+        {
+            query.push(("ProviderName", p));
+        }
         let resp = self
             .client
             .post(&url)
@@ -1720,7 +1756,12 @@ impl JellyfinService {
         index: Option<i32>,
         token: &str,
     ) -> Result<()> {
-        let mut url = format!("{}/Items/{}/Images/{}", server_url.trim_end_matches('/'), item_id, image_type);
+        let mut url = format!(
+            "{}/Items/{}/Images/{}",
+            server_url.trim_end_matches('/'),
+            item_id,
+            image_type
+        );
         if let Some(idx) = index {
             url = format!("{}/{}", url, idx);
         }
@@ -1782,7 +1823,10 @@ impl JellyfinService {
             );
         }
         if let Some(ls) = meta.live_stream_id.as_deref() {
-            map.insert("LiveStreamId".into(), serde_json::Value::String(ls.to_string()));
+            map.insert(
+                "LiveStreamId".into(),
+                serde_json::Value::String(ls.to_string()),
+            );
         }
         map.insert(
             "PositionTicks".into(),
@@ -1918,7 +1962,11 @@ impl JellyfinService {
         task_id: &str,
         token: &str,
     ) -> Result<()> {
-        let url = format!("{}/ScheduledTasks/Running/{}", server_url.trim_end_matches('/'), task_id);
+        let url = format!(
+            "{}/ScheduledTasks/Running/{}",
+            server_url.trim_end_matches('/'),
+            task_id
+        );
         let resp = self
             .client
             .post(&url)
@@ -1939,7 +1987,11 @@ impl JellyfinService {
         task_id: &str,
         token: &str,
     ) -> Result<()> {
-        let url = format!("{}/ScheduledTasks/Running/{}", server_url.trim_end_matches('/'), task_id);
+        let url = format!(
+            "{}/ScheduledTasks/Running/{}",
+            server_url.trim_end_matches('/'),
+            task_id
+        );
         let resp = self
             .client
             .delete(&url)
@@ -1959,7 +2011,10 @@ impl JellyfinService {
         limit: u32,
         token: &str,
     ) -> Result<Vec<serde_json::Value>> {
-        let url = format!("{}/System/ActivityLog/Entries", server_url.trim_end_matches('/'));
+        let url = format!(
+            "{}/System/ActivityLog/Entries",
+            server_url.trim_end_matches('/')
+        );
         let resp = self
             .client
             .get(&url)
@@ -2001,7 +2056,10 @@ impl JellyfinService {
         server_url: &str,
         token: &str,
     ) -> Result<Vec<serde_json::Value>> {
-        let url = format!("{}/Library/VirtualFolders", server_url.trim_end_matches('/'));
+        let url = format!(
+            "{}/Library/VirtualFolders",
+            server_url.trim_end_matches('/')
+        );
         let resp = self
             .client
             .get(&url)
@@ -2035,11 +2093,7 @@ impl JellyfinService {
     }
 
     /// Trigger library refresh scan
-    pub async fn refresh_library(
-        &self,
-        server_url: &str,
-        token: &str,
-    ) -> Result<()> {
+    pub async fn refresh_library(&self, server_url: &str, token: &str) -> Result<()> {
         let url = format!("{}/Library/Refresh", server_url.trim_end_matches('/'));
         let resp = self
             .client
@@ -2235,7 +2289,9 @@ impl JellyfinService {
             clean,
             crate::backend::normalizer::encode_path_segment(user_id)
         );
-        let wanted = limit.map_or(Self::LIBRARY_MAX_ITEMS, |n| (n as usize).min(Self::LIBRARY_MAX_ITEMS));
+        let wanted = limit.map_or(Self::LIBRARY_MAX_ITEMS, |n| {
+            (n as usize).min(Self::LIBRARY_MAX_ITEMS)
+        });
         let mut items: Vec<MediaItem> = Vec::new();
         while items.len() < wanted {
             let page_limit = (wanted - items.len()).min(Self::LIBRARY_PAGE_SIZE);
@@ -2250,7 +2306,10 @@ impl JellyfinService {
                 .send_tracked()
                 .await?;
             let res: serde_json::Value = Self::send_json(resp, "Fetch library media").await?;
-            let page = res["Items"].as_array().map(Vec::as_slice).unwrap_or_default();
+            let page = res["Items"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_default();
             let page_len = page.len();
             items.extend(page.iter().map(|v| normalize_jellyfin_item(v, &clean)));
             let total = res["TotalRecordCount"].as_u64().map(|t| t as usize);
@@ -2284,9 +2343,10 @@ impl JellyfinService {
             ("Fields", Self::RICH_FIELDS.to_string()),
         ];
         if let Some(pid) = parent_id
-            && !pid.is_empty() {
-                query.push(("ParentId", pid.to_string()));
-            }
+            && !pid.is_empty()
+        {
+            query.push(("ParentId", pid.to_string()));
+        }
         let url = format!("{}/Users/{}/Items/Latest", clean, user_id);
         let resp = self
             .client
@@ -2435,19 +2495,21 @@ impl JellyfinService {
                 .headers(Self::auth_headers(server_url, Some(token)))
                 .send_tracked()
                 .await
-                && let Ok(res) = Self::send_json::<serde_json::Value>(resp, "Fetch playlist items").await {
-                    let items: Vec<MediaItem> = res["Items"]
-                        .as_array()
-                        .map(|arr| {
-                            arr.iter()
-                                .map(|v| normalize_jellyfin_item(v, &clean))
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    if !items.is_empty() {
-                        return Ok(items);
-                    }
+                && let Ok(res) =
+                    Self::send_json::<serde_json::Value>(resp, "Fetch playlist items").await
+            {
+                let items: Vec<MediaItem> = res["Items"]
+                    .as_array()
+                    .map(|arr| {
+                        arr.iter()
+                            .map(|v| normalize_jellyfin_item(v, &clean))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if !items.is_empty() {
+                    return Ok(items);
                 }
+            }
             let fallback = self
                 .query_user_items(
                     server_url,
@@ -2556,7 +2618,8 @@ impl JellyfinService {
                 .collect();
         }
 
-        if tracks.is_empty() && !container.title.trim().is_empty()
+        if tracks.is_empty()
+            && !container.title.trim().is_empty()
             && let Ok(candidates) = self
                 .query_user_items(
                     server_url,
@@ -2569,12 +2632,12 @@ impl JellyfinService {
                     300,
                 )
                 .await
-            {
-                tracks = candidates
-                    .into_iter()
-                    .filter(|t| track_matches_album(t, container))
-                    .collect();
-            }
+        {
+            tracks = candidates
+                .into_iter()
+                .filter(|t| track_matches_album(t, container))
+                .collect();
+        }
 
         sort_music_tracks(&mut tracks);
         Ok(tracks)
@@ -2694,11 +2757,15 @@ impl JellyfinService {
         token: &str,
     ) -> Result<Vec<MusicGenreItem>> {
         let clean = normalize_server_url(server_url);
-        let mut query = vec![("userId", user_id.to_string()), ("Recursive", "true".to_string())];
+        let mut query = vec![
+            ("userId", user_id.to_string()),
+            ("Recursive", "true".to_string()),
+        ];
         if let Some(pid) = parent_id
-            && !pid.is_empty() {
-                query.push(("ParentId", pid.to_string()));
-            }
+            && !pid.is_empty()
+        {
+            query.push(("ParentId", pid.to_string()));
+        }
         let url = format!("{}/MusicGenres", clean);
         let resp = self
             .client
@@ -2737,7 +2804,9 @@ impl JellyfinService {
         token: &str,
     ) -> Result<MediaItem> {
         let clean = normalize_server_url(server_url);
-        let raw = self.get_item_details(&clean, user_id, item_id, token).await?;
+        let raw = self
+            .get_item_details(&clean, user_id, item_id, token)
+            .await?;
         let mut details = normalize_jellyfin_item(&raw, &clean);
 
         let is_series = details
@@ -2749,44 +2818,45 @@ impl JellyfinService {
             && let Ok(eps) = self
                 .get_series_episodes_preview(&clean, item_id, user_id, token, Some(10))
                 .await
-            {
-                let mut best_res = String::new();
-                let mut best_rank = -1;
-                let mut picked_audio = None;
-                let mut run_sum: i64 = 0;
-                let mut run_count: i64 = 0;
+        {
+            let mut best_res = String::new();
+            let mut best_rank = -1;
+            let mut picked_audio = None;
+            let mut run_sum: i64 = 0;
+            let mut run_count: i64 = 0;
 
-                for ep_raw in &eps {
-                    let ep = normalize_jellyfin_item(ep_raw, &clean);
-                    let r = resolution_rank(&ep.resolution);
-                    if r > best_rank {
-                        best_rank = r;
-                        best_res = ep.resolution.clone();
-                    }
-                    if picked_audio.is_none()
-                        && !ep.audio_codec.is_empty()
-                        && ep.audio_codec != "AAC Stereo"
-                    {
-                        picked_audio = Some(ep.audio_codec.clone());
-                    }
-                    if let Some(secs) = ep.total_duration_seconds
-                        && secs > 0 {
-                            run_sum += secs;
-                            run_count += 1;
-                        }
+            for ep_raw in &eps {
+                let ep = normalize_jellyfin_item(ep_raw, &clean);
+                let r = resolution_rank(&ep.resolution);
+                if r > best_rank {
+                    best_rank = r;
+                    best_res = ep.resolution.clone();
                 }
-                if !best_res.is_empty() {
-                    details.resolution = best_res;
+                if picked_audio.is_none()
+                    && !ep.audio_codec.is_empty()
+                    && ep.audio_codec != "AAC Stereo"
+                {
+                    picked_audio = Some(ep.audio_codec.clone());
                 }
-                if let Some(aud) = picked_audio {
-                    details.audio_codec = aud;
-                }
-                if run_count > 0 && details.total_duration_seconds.unwrap_or(0) == 0 {
-                    let avg_secs = run_sum / run_count;
-                    details.total_duration_seconds = Some(avg_secs);
-                    details.duration_minutes = avg_secs / 60;
+                if let Some(secs) = ep.total_duration_seconds
+                    && secs > 0
+                {
+                    run_sum += secs;
+                    run_count += 1;
                 }
             }
+            if !best_res.is_empty() {
+                details.resolution = best_res;
+            }
+            if let Some(aud) = picked_audio {
+                details.audio_codec = aud;
+            }
+            if run_count > 0 && details.total_duration_seconds.unwrap_or(0) == 0 {
+                let avg_secs = run_sum / run_count;
+                details.total_duration_seconds = Some(avg_secs);
+                details.duration_minutes = avg_secs / 60;
+            }
+        }
         Ok(details)
     }
 
@@ -2965,10 +3035,7 @@ impl JellyfinService {
             .into_iter()
             .map(|v| {
                 let now_playing = if v["NowPlayingItem"].is_object() {
-                    Some(normalize_jellyfin_item(
-                        &v["NowPlayingItem"],
-                        &clean,
-                    ))
+                    Some(normalize_jellyfin_item(&v["NowPlayingItem"], &clean))
                 } else {
                     None
                 };
@@ -2988,7 +3055,9 @@ impl JellyfinService {
                     let ti = &v["TranscodingInfo"];
                     Some(TranscodingInfo {
                         bitrate: ti["Bitrate"].as_i64(),
-                        completion_percentage: ti["CompletionPercentage"].as_f64().map(|x| x as f32),
+                        completion_percentage: ti["CompletionPercentage"]
+                            .as_f64()
+                            .map(|x| x as f32),
                         width: ti["Width"].as_i64().map(|x| x as i32),
                         height: ti["Height"].as_i64().map(|x| x as i32),
                         audio_codec: ti["AudioCodec"].as_str().map(|s| s.to_string()),
@@ -3178,9 +3247,7 @@ impl JellyfinService {
         token: &str,
     ) -> Result<()> {
         let clean = normalize_server_url(server_url);
-        let patched = metadata
-            .to_patched_dto()
-            .map_err(|e| anyhow::anyhow!(e))?;
+        let patched = metadata.to_patched_dto().map_err(|e| anyhow::anyhow!(e))?;
         let url = format!("{}/Items/{}", clean, item_id);
         let resp = self
             .client
@@ -3299,7 +3366,10 @@ impl JellyfinService {
             );
         }
         if let Some(y) = query.year {
-            search_info.insert("Year".to_string(), serde_json::Value::Number((y as i64).into()));
+            search_info.insert(
+                "Year".to_string(),
+                serde_json::Value::Number((y as i64).into()),
+            );
         }
         if !provider_ids.is_empty() {
             search_info.insert(
@@ -3484,20 +3554,30 @@ mod tests {
                     assert!(path.contains("&Limit=16&"));
                     assert!(!path.contains("seriesId"));
                 }
-                let body = r#"{"Items":[{"Id":"ep","SeriesId":"a&b","Type":"Episode","Name":"Pilot"}]}"#;
-                let response = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                let body =
+                    r#"{"Items":[{"Id":"ep","SeriesId":"a&b","Type":"Episode","Name":"Pilot"}]}"#;
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
                 sock.write_all(response.as_bytes()).await.unwrap();
             }
         });
         let jf = JellyfinService::new();
         for (limit, series) in [(1, Some("a&b")), (16, None)] {
-            let episodes = jf.fetch_next_up(&url, "user", "test-token", limit, series).await.unwrap();
+            let episodes = jf
+                .fetch_next_up(&url, "user", "test-token", limit, series)
+                .await
+                .unwrap();
             assert_eq!(episodes[0].series_id.as_deref(), Some("a&b"));
         }
         server.await.unwrap();
     }
 
-    async fn spawn_mock_info_server(name: &'static str, id: &'static str) -> (String, tokio::task::JoinHandle<()>) {
+    async fn spawn_mock_info_server(
+        name: &'static str,
+        id: &'static str,
+    ) -> (String, tokio::task::JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let handle = tokio::spawn(async move {
@@ -3530,18 +3610,26 @@ mod tests {
         let srv = tokio::spawn(async move {
             let mut polls = 0;
             for _ in 0..5 {
-                let Ok((mut sock, _)) = listener.accept().await else { break };
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
                 let mut buf = [0u8; 8192];
                 let n = sock.read(&mut buf).await.unwrap_or(0);
                 let req = String::from_utf8_lossy(&buf[..n]).to_string();
                 let line = req.lines().next().unwrap_or("").to_string();
                 seen_srv.lock().await.push(line.clone());
                 let (status, body) = if line.starts_with("POST /QuickConnect/Initiate") {
-                    ("200 OK", r#"{"Secret":"s3cret","Code":"123456","Authenticated":false}"#.to_string())
+                    (
+                        "200 OK",
+                        r#"{"Secret":"s3cret","Code":"123456","Authenticated":false}"#.to_string(),
+                    )
                 } else if line.starts_with("GET /QuickConnect/Connect?secret=s3cret") {
                     polls += 1;
                     let ok = if polls > 1 { "true" } else { "false" };
-                    ("200 OK", format!(r#"{{"Secret":"s3cret","Code":"123456","Authenticated":{ok}}}"#))
+                    (
+                        "200 OK",
+                        format!(r#"{{"Secret":"s3cret","Code":"123456","Authenticated":{ok}}}"#),
+                    )
                 } else if line.starts_with("POST /Users/AuthenticateWithQuickConnect")
                     && req.contains(r#""Secret":"s3cret""#)
                 {
@@ -3564,8 +3652,18 @@ mod tests {
         let jf = JellyfinService::new();
         let started = jf.quick_connect_initiate(&base).await.expect("initiate");
         assert_eq!(started.code, "123456");
-        assert!(!jf.quick_connect_status(&base, &started.secret).await.unwrap().authenticated);
-        assert!(jf.quick_connect_status(&base, &started.secret).await.unwrap().authenticated);
+        assert!(
+            !jf.quick_connect_status(&base, &started.secret)
+                .await
+                .unwrap()
+                .authenticated
+        );
+        assert!(
+            jf.quick_connect_status(&base, &started.secret)
+                .await
+                .unwrap()
+                .authenticated
+        );
         let auth = jf
             .authenticate_with_quick_connect(&base, &started.secret)
             .await
@@ -3621,7 +3719,12 @@ mod tests {
                 };
                 seen.push((line, text.contains(r#"Token="tok-a""#), body));
                 let _ = sock
-                    .write_all(format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes())
+                    .write_all(
+                        format!(
+                            "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        )
+                        .as_bytes(),
+                    )
                     .await;
             }
             seen
@@ -3753,9 +3856,16 @@ mod tests {
     #[test]
     fn user_facing_errors_hide_urls_and_parser_internals() {
         // Bare transport error: reqwest's Display includes the URL; the UI text must not.
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
         let refused = rt
-            .block_on(reqwest::Client::new().get("http://127.0.0.1:1/Users/Me?x=1").send())
+            .block_on(
+                reqwest::Client::new()
+                    .get("http://127.0.0.1:1/Users/Me?x=1")
+                    .send(),
+            )
             .unwrap_err();
         let msg = user_facing_error(&anyhow::Error::new(refused));
         assert!(msg.starts_with("Can't reach the server ("), "{msg}");
@@ -3816,15 +3926,26 @@ mod tests {
                 let target = head.split_whitespace().nth(1).unwrap_or("/").to_string();
                 let q = url::Url::parse(&format!("http://x{}", target)).unwrap();
                 let get = |k: &str| {
-                    q.query_pairs().find(|(kk, _)| kk == k).and_then(|(_, v)| v.parse::<usize>().ok())
+                    q.query_pairs()
+                        .find(|(kk, _)| kk == k)
+                        .and_then(|(_, v)| v.parse::<usize>().ok())
                 };
                 let start = get("StartIndex").unwrap_or(0);
                 let limit = get("Limit").unwrap_or(100).min(500);
                 let end = (start + limit).min(total);
                 let items: Vec<String> = (start..end)
-                    .map(|i| format!(r#"{{"Id":"m{:05}","Name":"Movie {}","Type":"Movie"}}"#, i, i))
+                    .map(|i| {
+                        format!(
+                            r#"{{"Id":"m{:05}","Name":"Movie {}","Type":"Movie"}}"#,
+                            i, i
+                        )
+                    })
                     .collect();
-                let body = format!(r#"{{"Items":[{}],"TotalRecordCount":{}}}"#, items.join(","), total);
+                let body = format!(
+                    r#"{{"Items":[{}],"TotalRecordCount":{}}}"#,
+                    items.join(","),
+                    total
+                );
                 let resp = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                     body.len(),
@@ -3910,11 +4031,26 @@ mod tests {
 
         let raw_req = rx.await.expect("mock server should receive request");
         let first_line = raw_req.lines().next().unwrap_or("");
-        assert!(first_line.starts_with("POST /Items/item-wire-1/Refresh?"), "{first_line}");
-        assert!(first_line.contains("MetadataRefreshMode=FullRefresh"), "{first_line}");
-        assert!(first_line.contains("ImageRefreshMode=FullRefresh"), "{first_line}");
-        assert!(!first_line.contains("MetadataRefreshMode=Full&"), "{first_line}");
-        assert!(!first_line.contains("ImageRefreshMode=Full&"), "{first_line}");
+        assert!(
+            first_line.starts_with("POST /Items/item-wire-1/Refresh?"),
+            "{first_line}"
+        );
+        assert!(
+            first_line.contains("MetadataRefreshMode=FullRefresh"),
+            "{first_line}"
+        );
+        assert!(
+            first_line.contains("ImageRefreshMode=FullRefresh"),
+            "{first_line}"
+        );
+        assert!(
+            !first_line.contains("MetadataRefreshMode=Full&"),
+            "{first_line}"
+        );
+        assert!(
+            !first_line.contains("ImageRefreshMode=Full&"),
+            "{first_line}"
+        );
 
         srv.abort();
     }
@@ -3923,7 +4059,10 @@ mod tests {
     async fn serialized_reporter_orders_start_progress_stopped_with_full_payloads() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let captured = std::sync::Arc::new(tokio::sync::Mutex::new(Vec::<(String, serde_json::Value)>::new()));
+        let captured = std::sync::Arc::new(tokio::sync::Mutex::new(Vec::<(
+            String,
+            serde_json::Value,
+        )>::new()));
         let cap_srv = captured.clone();
 
         let srv = tokio::spawn(async move {
@@ -4016,11 +4155,20 @@ mod tests {
     #[test]
     fn effective_playback_stop_secs_preserves_resume_if_unloaded_and_uses_duration_on_eof() {
         // Closed before file loaded after resuming from 30m -> preserve 1800s instead of wiping to 0
-        assert_eq!(effective_playback_stop_secs(0.0, 0.0, false, false, 1800.0), 1800.0);
+        assert_eq!(
+            effective_playback_stop_secs(0.0, 0.0, false, false, 1800.0),
+            1800.0
+        );
         // Normal partial watch -> exact position
-        assert_eq!(effective_playback_stop_secs(1432.5, 5400.0, true, false, 0.0), 1432.5);
+        assert_eq!(
+            effective_playback_stop_secs(1432.5, 5400.0, true, false, 0.0),
+            1432.5
+        );
         // Reached EOF -> duration
-        assert_eq!(effective_playback_stop_secs(5397.2, 5400.0, true, true, 0.0), 5400.0);
+        assert_eq!(
+            effective_playback_stop_secs(5397.2, 5400.0, true, true, 0.0),
+            5400.0
+        );
     }
 
     #[tokio::test]

@@ -1,8 +1,8 @@
+use crate::ui::widgets::ellipsis_text::ellipsis;
 use gpui::{
     CursorStyle, Entity, IntoElement, MouseButton, SharedString, div, linear_color_stop,
     linear_gradient, prelude::*, px,
 };
-use crate::ui::widgets::ellipsis_text::ellipsis;
 
 use crate::ui::app_state::{ContextMenuState, CrustyFinState};
 use crate::ui::icons::{IconName, icon};

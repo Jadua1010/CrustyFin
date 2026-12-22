@@ -1,6 +1,9 @@
-use chrono::Local;
 use crate::ui::widgets::ellipsis_text::ellipsis;
-use gpui::{AnimationExt, Context, CursorStyle, Entity, IntoElement, SharedString, Window, div, prelude::*, px};
+use chrono::Local;
+use gpui::{
+    AnimationExt, Context, CursorStyle, Entity, IntoElement, SharedString, Window, div, prelude::*,
+    px,
+};
 use std::time::Duration;
 
 use crate::backend::models::{
@@ -112,27 +115,37 @@ impl ServerDashboardModal {
                 let mut first_err: Option<String> = None;
                 match s_r {
                     Ok(list) => this.sessions = list,
-                    Err(e) if first_err.is_none() => first_err = Some(crate::backend::jellyfin::user_facing_error(&e)),
+                    Err(e) if first_err.is_none() => {
+                        first_err = Some(crate::backend::jellyfin::user_facing_error(&e))
+                    }
                     Err(_) => {}
                 }
                 match t_r {
                     Ok(list) => this.tasks = list,
-                    Err(e) if first_err.is_none() => first_err = Some(crate::backend::jellyfin::user_facing_error(&e)),
+                    Err(e) if first_err.is_none() => {
+                        first_err = Some(crate::backend::jellyfin::user_facing_error(&e))
+                    }
                     Err(_) => {}
                 }
                 match a_r {
                     Ok(list) => this.logs = list,
-                    Err(e) if first_err.is_none() => first_err = Some(crate::backend::jellyfin::user_facing_error(&e)),
+                    Err(e) if first_err.is_none() => {
+                        first_err = Some(crate::backend::jellyfin::user_facing_error(&e))
+                    }
                     Err(_) => {}
                 }
                 match i_r {
                     Ok(info) => this.system_info = Some(info),
-                    Err(e) if first_err.is_none() => first_err = Some(crate::backend::jellyfin::user_facing_error(&e)),
+                    Err(e) if first_err.is_none() => {
+                        first_err = Some(crate::backend::jellyfin::user_facing_error(&e))
+                    }
                     Err(_) => {}
                 }
                 match v_r {
                     Ok(vf) => this.virtual_folders = vf,
-                    Err(e) if first_err.is_none() => first_err = Some(crate::backend::jellyfin::user_facing_error(&e)),
+                    Err(e) if first_err.is_none() => {
+                        first_err = Some(crate::backend::jellyfin::user_facing_error(&e))
+                    }
                     Err(_) => {}
                 }
                 this.last_refreshed = Local::now().format("%-I:%M:%S %p").to_string();
@@ -176,7 +189,11 @@ impl ServerDashboardModal {
                     }
                     Err(e) => {
                         app_state.update(cx, |st, cx| {
-                            st.show_toast(crate::backend::jellyfin::user_facing_error(&e), true, cx);
+                            st.show_toast(
+                                crate::backend::jellyfin::user_facing_error(&e),
+                                true,
+                                cx,
+                            );
                         });
                     }
                 }
@@ -204,15 +221,24 @@ impl ServerDashboardModal {
         cx.spawn(async move |this, cx| {
             let res = crate::tokio_rt::run_tokio(async move {
                 if running {
-                    jf.stop_scheduled_task(&sess.server_url, &tid, &sess.token).await
+                    jf.stop_scheduled_task(&sess.server_url, &tid, &sess.token)
+                        .await
                 } else {
-                    jf.start_scheduled_task(&sess.server_url, &tid, &sess.token).await
+                    jf.start_scheduled_task(&sess.server_url, &tid, &sess.token)
+                        .await
                 }
             })
             .await;
             if let Err(e) = res {
                 let _ = app_state.update(cx, |st, cx| {
-                    st.show_toast(format!("Task control failed: {}", crate::backend::jellyfin::user_facing_error(&e)), true, cx);
+                    st.show_toast(
+                        format!(
+                            "Task control failed: {}",
+                            crate::backend::jellyfin::user_facing_error(&e)
+                        ),
+                        true,
+                        cx,
+                    );
                 });
             }
             let _ = this.update(cx, |this, cx| this.refresh_all(cx));
@@ -228,7 +254,11 @@ impl Render for ServerDashboardModal {
             .system_info
             .as_ref()
             .map(|i| i.server_name.clone())
-            .or_else(|| st.active_session.as_ref().and_then(|s| s.server_name.clone()))
+            .or_else(|| {
+                st.active_session
+                    .as_ref()
+                    .and_then(|s| s.server_name.clone())
+            })
             .unwrap_or_else(|| "Jellyfin Server".into());
         let version = self
             .system_info
@@ -284,7 +314,11 @@ impl Render for ServerDashboardModal {
                                             .flex()
                                             .items_center()
                                             .justify_center()
-                                            .child(icon(IconName::Server, 18., colors::emerald_light())),
+                                            .child(icon(
+                                                IconName::Server,
+                                                18.,
+                                                colors::emerald_light(),
+                                            )),
                                     )
                                     .child(
                                         div()
@@ -300,10 +334,12 @@ impl Render for ServerDashboardModal {
                                                     .items_center()
                                                     .gap(px(8.))
                                                     .child(
-                                                            div()
+                                                        div()
                                                             .min_w(px(0.))
                                                             .truncate()
-                                                            .text_size(px(crate::ui::theme::ft(17.)))
+                                                            .text_size(px(crate::ui::theme::ft(
+                                                                17.,
+                                                            )))
                                                             .font_weight(gpui::FontWeight::BLACK)
                                                             .text_color(colors::text_primary())
                                                             .child(ellipsis(server_name)),
@@ -317,7 +353,9 @@ impl Render for ServerDashboardModal {
                                                             .bg(colors::emerald_tint())
                                                             .border_1()
                                                             .border_color(colors::emerald_border())
-                                                            .text_size(px(crate::ui::theme::ft(10.)))
+                                                            .text_size(px(crate::ui::theme::ft(
+                                                                10.,
+                                                            )))
                                                             .font_weight(gpui::FontWeight::BOLD)
                                                             .text_color(colors::emerald_light())
                                                             .child("Online"),
@@ -326,7 +364,9 @@ impl Render for ServerDashboardModal {
                                                         div()
                                                             .flex_shrink_0()
                                                             .font_family(theme::FONT_MONO)
-                                                            .text_size(px(crate::ui::theme::ft(11.)))
+                                                            .text_size(px(crate::ui::theme::ft(
+                                                                11.,
+                                                            )))
                                                             .text_color(colors::text_muted())
                                                             .child(format!("v{}", version)),
                                                     ),
@@ -336,7 +376,10 @@ impl Render for ServerDashboardModal {
                                                     .font_family(theme::FONT_MONO)
                                                     .text_size(px(crate::ui::theme::ft(11.)))
                                                     .text_color(colors::text_subtle())
-                                                    .child(format!("Refreshed at {}", self.last_refreshed)),
+                                                    .child(format!(
+                                                        "Refreshed at {}",
+                                                        self.last_refreshed
+                                                    )),
                                             ),
                                     ),
                             )
@@ -362,9 +405,14 @@ impl Render for ServerDashboardModal {
                                             .font_weight(gpui::FontWeight::EXTRA_BOLD)
                                             .text_color(colors::on_accent())
                                             .on_click(cx.listener(|this, _, _, cx| {
-                                                this.app_state.update(cx, |s, cx| s.trigger_library_scan(cx));
+                                                this.app_state
+                                                    .update(cx, |s, cx| s.trigger_library_scan(cx));
                                             }))
-                                            .child(icon(IconName::RefreshCw, 13., colors::on_accent()))
+                                            .child(icon(
+                                                IconName::RefreshCw,
+                                                13.,
+                                                colors::on_accent(),
+                                            ))
                                             .child("Scan Library"),
                                     )
                                     .child(
@@ -380,8 +428,14 @@ impl Render for ServerDashboardModal {
                                             .flex()
                                             .items_center()
                                             .justify_center()
-                                            .on_click(cx.listener(|this, _, _, cx| this.refresh_all(cx)))
-                                            .child(icon(IconName::RotateCw, 14., colors::text_secondary())),
+                                            .on_click(
+                                                cx.listener(|this, _, _, cx| this.refresh_all(cx)),
+                                            )
+                                            .child(icon(
+                                                IconName::RotateCw,
+                                                14.,
+                                                colors::text_secondary(),
+                                            )),
                                     )
                                     .child(
                                         div()
@@ -403,7 +457,11 @@ impl Render for ServerDashboardModal {
                                                     cx.notify();
                                                 });
                                             }))
-                                            .child(icon(IconName::X, 15., colors::text_secondary())),
+                                            .child(icon(
+                                                IconName::X,
+                                                15.,
+                                                colors::text_secondary(),
+                                            )),
                                     ),
                             ),
                     )
@@ -418,26 +476,50 @@ impl Render for ServerDashboardModal {
                             .flex_wrap()
                             .items_center()
                             .gap(px(8.))
-                            .child(dash_tab("dt-sess", "Active Sessions", IconName::Activity, self.tab == DashboardTab::Sessions, cx.listener(|this, _, _, cx| {
-                                this.tab = DashboardTab::Sessions;
-                                this.pending_confirm = None;
-                                cx.notify();
-                            })))
-                            .child(dash_tab("dt-task", "Scheduled Tasks", IconName::Clock, self.tab == DashboardTab::Tasks, cx.listener(|this, _, _, cx| {
-                                this.tab = DashboardTab::Tasks;
-                                this.pending_confirm = None;
-                                cx.notify();
-                            })))
-                            .child(dash_tab("dt-act", "Activity Log", IconName::Users, self.tab == DashboardTab::Activity, cx.listener(|this, _, _, cx| {
-                                this.tab = DashboardTab::Activity;
-                                this.pending_confirm = None;
-                                cx.notify();
-                            })))
-                            .child(dash_tab("dt-sys", "System & Storage", IconName::HardDrive, self.tab == DashboardTab::System, cx.listener(|this, _, _, cx| {
-                                this.tab = DashboardTab::System;
-                                this.pending_confirm = None;
-                                cx.notify();
-                            }))),
+                            .child(dash_tab(
+                                "dt-sess",
+                                "Active Sessions",
+                                IconName::Activity,
+                                self.tab == DashboardTab::Sessions,
+                                cx.listener(|this, _, _, cx| {
+                                    this.tab = DashboardTab::Sessions;
+                                    this.pending_confirm = None;
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(dash_tab(
+                                "dt-task",
+                                "Scheduled Tasks",
+                                IconName::Clock,
+                                self.tab == DashboardTab::Tasks,
+                                cx.listener(|this, _, _, cx| {
+                                    this.tab = DashboardTab::Tasks;
+                                    this.pending_confirm = None;
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(dash_tab(
+                                "dt-act",
+                                "Activity Log",
+                                IconName::Users,
+                                self.tab == DashboardTab::Activity,
+                                cx.listener(|this, _, _, cx| {
+                                    this.tab = DashboardTab::Activity;
+                                    this.pending_confirm = None;
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(dash_tab(
+                                "dt-sys",
+                                "System & Storage",
+                                IconName::HardDrive,
+                                self.tab == DashboardTab::System,
+                                cx.listener(|this, _, _, cx| {
+                                    this.tab = DashboardTab::System;
+                                    this.pending_confirm = None;
+                                    cx.notify();
+                                }),
+                            )),
                     )
                     // Body
                     .child(
@@ -575,7 +657,10 @@ impl ServerDashboardModal {
                                                     .font_weight(gpui::FontWeight::BOLD)
                                                     .text_color(colors::text_primary())
                                                     .truncate()
-                                                    .child(ellipsis(format!("{} • {}", user, device))),
+                                                    .child(ellipsis(format!(
+                                                        "{} • {}",
+                                                        user, device
+                                                    ))),
                                             )
                                             .child(
                                                 div()
@@ -584,7 +669,9 @@ impl ServerDashboardModal {
                                                     .text_color(colors::text_muted())
                                                     .truncate()
                                                     .child(ellipsis(match activity_hint {
-                                                        Some(ago) => format!("{} • {} • {}", client, ip, ago),
+                                                        Some(ago) => {
+                                                            format!("{} • {} • {}", client, ip, ago)
+                                                        }
                                                         None => format!("{} • {}", client, ip),
                                                     })),
                                             ),
@@ -635,7 +722,11 @@ impl ServerDashboardModal {
                                                 } else {
                                                     colors::emerald_light()
                                                 })
-                                                .child(if is_transcoding { "Transcode" } else { "Direct Play" }),
+                                                .child(if is_transcoding {
+                                                    "Transcode"
+                                                } else {
+                                                    "Direct Play"
+                                                }),
                                         )
                                     })
                                     .when(!is_self, |r| {
@@ -644,7 +735,10 @@ impl ServerDashboardModal {
                                                 == Some(format!("sess:{}", dev_id).as_str());
                                             r.child(
                                                 div()
-                                                    .id(SharedString::from(format!("dash-revoke-sess-{}-{}", idx, dev_id)))
+                                                    .id(SharedString::from(format!(
+                                                        "dash-revoke-sess-{}-{}",
+                                                        idx, dev_id
+                                                    )))
                                                     .flex_shrink_0()
                                                     .cursor(CursorStyle::PointingHand)
                                                     .px(px(8.))
@@ -660,7 +754,11 @@ impl ServerDashboardModal {
                                                     .on_click(cx.listener(move |this, _, _, cx| {
                                                         this.revoke_session(dev_id.clone(), cx);
                                                     }))
-                                                    .child(if confirming { "Confirm?" } else { "End" }),
+                                                    .child(if confirming {
+                                                        "Confirm?"
+                                                    } else {
+                                                        "End"
+                                                    }),
                                             )
                                         })
                                     }),
@@ -961,60 +1059,60 @@ impl ServerDashboardModal {
                             .text_color(colors::text_muted())
                             .child("LIBRARY VIRTUAL FOLDERS"),
                     )
-                    .child(
-                        div()
-                            .grid()
-                            .grid_cols(2)
-                            .gap(px(12.))
-                            .children(self.virtual_folders.iter().map(|vf| {
-                                div()
-                                    .p(px(14.))
-                                    .rounded(radii::control())
-                                    .bg(colors::modal_wizard())
-                                    .border_1()
-                                    .border_color(colors::border_subtle())
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(6.))
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .justify_between()
-                                            .child(
-                                                div()
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap(px(8.))
-                                                    .child(icon(IconName::FolderTree, 14., colors::emerald_light()))
-                                                    .child(
-                                                        div()
-                                                            .text_size(px(crate::ui::theme::ft(13.)))
-                                                            .font_weight(gpui::FontWeight::BOLD)
-                                                            .text_color(colors::text_primary())
-                                                            .child(vf.name.clone()),
-                                                    ),
-                                            )
-                                            .when_some(vf.collection_type.as_ref(), |r, ct| {
-                                                r.child(
+                    .child(div().grid().grid_cols(2).gap(px(12.)).children(
+                        self.virtual_folders.iter().map(|vf| {
+                            div()
+                                .p(px(14.))
+                                .rounded(radii::control())
+                                .bg(colors::modal_wizard())
+                                .border_1()
+                                .border_color(colors::border_subtle())
+                                .flex()
+                                .flex_col()
+                                .gap(px(6.))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(8.))
+                                                .child(icon(
+                                                    IconName::FolderTree,
+                                                    14.,
+                                                    colors::emerald_light(),
+                                                ))
+                                                .child(
                                                     div()
-                                                        .font_family(theme::FONT_MONO)
-                                                        .text_size(px(crate::ui::theme::ft(10.)))
-                                                        .text_color(colors::text_muted())
-                                                        .child(ct.clone()),
-                                                )
-                                            }),
-                                    )
-                                    .children(vf.locations.iter().map(|loc| {
-                                        div()
-                                            .font_family(theme::FONT_MONO)
-                                            .text_size(px(crate::ui::theme::ft(11.)))
-                                            .text_color(colors::text_secondary())
-                                            .truncate()
-                                            .child(ellipsis(loc.clone()))
-                                    }))
-                            })),
-                    ),
+                                                        .text_size(px(crate::ui::theme::ft(13.)))
+                                                        .font_weight(gpui::FontWeight::BOLD)
+                                                        .text_color(colors::text_primary())
+                                                        .child(vf.name.clone()),
+                                                ),
+                                        )
+                                        .when_some(vf.collection_type.as_ref(), |r, ct| {
+                                            r.child(
+                                                div()
+                                                    .font_family(theme::FONT_MONO)
+                                                    .text_size(px(crate::ui::theme::ft(10.)))
+                                                    .text_color(colors::text_muted())
+                                                    .child(ct.clone()),
+                                            )
+                                        }),
+                                )
+                                .children(vf.locations.iter().map(|loc| {
+                                    div()
+                                        .font_family(theme::FONT_MONO)
+                                        .text_size(px(crate::ui::theme::ft(11.)))
+                                        .text_color(colors::text_secondary())
+                                        .truncate()
+                                        .child(ellipsis(loc.clone()))
+                                }))
+                        }),
+                    )),
             )
     }
 }
@@ -1032,16 +1130,38 @@ fn dash_tab(
         .px(px(13.))
         .py(px(6.))
         .rounded(radii::pill())
-        .bg(if active { colors::accent() } else { gpui::rgba(0x00000000).into() })
-        .hover(|s| if active { s } else { s.bg(colors::pill_surface()) })
+        .bg(if active {
+            colors::accent()
+        } else {
+            gpui::rgba(0x00000000).into()
+        })
+        .hover(|s| {
+            if active {
+                s
+            } else {
+                s.bg(colors::pill_surface())
+            }
+        })
         .flex()
         .items_center()
         .gap(px(7.))
         .text_size(px(crate::ui::theme::ft(12.)))
         .font_weight(gpui::FontWeight::SEMIBOLD)
-        .text_color(if active { colors::on_accent() } else { colors::text_secondary() })
+        .text_color(if active {
+            colors::on_accent()
+        } else {
+            colors::text_secondary()
+        })
         .on_click(on_click)
-        .child(icon(ic, 13., if active { colors::on_accent() } else { colors::text_muted() }))
+        .child(icon(
+            ic,
+            13.,
+            if active {
+                colors::on_accent()
+            } else {
+                colors::text_muted()
+            },
+        ))
         .child(label)
 }
 

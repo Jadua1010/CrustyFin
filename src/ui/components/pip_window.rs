@@ -282,9 +282,8 @@ mod imp {
         GWL_STYLE, GetClientRect, GetWindowLongPtrW, GetWindowRect, HTCAPTION, HWND_NOTOPMOST,
         HWND_TOPMOST, IsIconic, IsZoomed, MINMAXINFO, PostMessageW, SC_MOVE, SWP_NOACTIVATE,
         SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos, WINDOWPOS,
-        WM_ENTERSIZEMOVE,
-        WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_NCDESTROY, WM_SIZING, WM_SYSCOMMAND,
-        WM_WINDOWPOSCHANGING, WS_MAXIMIZEBOX,
+        WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_NCDESTROY, WM_SIZING,
+        WM_SYSCOMMAND, WM_WINDOWPOSCHANGING, WS_MAXIMIZEBOX,
     };
 
     use super::{
@@ -1177,7 +1176,10 @@ mod tests {
         let screen = (2560.0, 1400.0);
         // Same shape: the same size.
         let (w, h) = reopen_size((640.0, 360.0), Some(WIDE), screen);
-        assert!((w - 640.0).abs() < 0.01 && (h - 360.0).abs() < 0.01, "{w}x{h}");
+        assert!(
+            (w - 640.0).abs() < 0.01 && (h - 360.0).abs() < 0.01,
+            "{w}x{h}"
+        );
         // Another shape: about the same area.
         let (w, h) = reopen_size((640.0, 360.0), Some(4.0 / 3.0), screen);
         assert!((w / h - 4.0 / 3.0).abs() < 1e-9);
@@ -1190,7 +1192,10 @@ mod tests {
         assert!(w <= 1280.0 + 0.01 && h <= 680.0 + 0.01, "{w}x{h}");
         assert!((w / h - WIDE).abs() < 1e-9);
         // But never below the smallest size.
-        assert_eq!(reopen_size((2400.0, 1350.0), Some(WIDE), (200.0, 100.0)), MIN_SIZE);
+        assert_eq!(
+            reopen_size((2400.0, 1350.0), Some(WIDE), (200.0, 100.0)),
+            MIN_SIZE
+        );
     }
 
     #[test]
@@ -1228,7 +1233,10 @@ mod tests {
         let (w1, _) = size_at(576, 215);
         let (w2, _) = size_at(577, 216);
         assert!((w0 - 480).abs() <= 1, "{w0}");
-        assert!((w1 - w0).abs() <= 2 && (w2 - w0).abs() <= 2, "{w0} {w1} {w2}");
+        assert!(
+            (w1 - w0).abs() <= 2 && (w2 - w0).abs() <= 2,
+            "{w0} {w1} {w2}"
+        );
         // Across the line where one of them stops changing, too.
         let (a, _) = size_at(560, 270);
         let (b, _) = size_at(560, 269);
@@ -1289,13 +1297,25 @@ mod tests {
         // Inside: stays.
         assert_eq!(nudge_inside([100.0, 100.0, 500.0, 400.0], area), (0.0, 0.0));
         // Hanging off the right and bottom.
-        assert_eq!(nudge_inside([1800.0, 900.0, 2200.0, 1200.0], area), (-280.0, -160.0));
+        assert_eq!(
+            nudge_inside([1800.0, 900.0, 2200.0, 1200.0], area),
+            (-280.0, -160.0)
+        );
         // Off the left and top.
-        assert_eq!(nudge_inside([-50.0, -20.0, 350.0, 280.0], area), (50.0, 20.0));
+        assert_eq!(
+            nudge_inside([-50.0, -20.0, 350.0, 280.0], area),
+            (50.0, 20.0)
+        );
         // Taller than the screen: its top goes to the top.
-        assert_eq!(nudge_inside([10.0, 300.0, 410.0, 1500.0], area), (0.0, -300.0));
+        assert_eq!(
+            nudge_inside([10.0, 300.0, 410.0, 1500.0], area),
+            (0.0, -300.0)
+        );
         // On a screen to the left of the main one.
         let left = [-1280.0, 0.0, 0.0, 1024.0];
-        assert_eq!(nudge_inside([-200.0, 10.0, 200.0, 310.0], left), (-200.0, 0.0));
+        assert_eq!(
+            nudge_inside([-200.0, 10.0, 200.0, 310.0], left),
+            (-200.0, 0.0)
+        );
     }
 }

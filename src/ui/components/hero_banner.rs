@@ -73,7 +73,9 @@ pub fn pill_on_screen() -> bool {
 /// after the player or after scrolling back up Home replayed its last change. Their elements
 /// also stay the same when they finish, so a click or hover inside them is not lost.
 fn change_progress(state: &CrustyFinState, duration_ms: u64) -> f32 {
-    let changed_at = state.hero_changed_at.filter(|_| state.hero_transition_epoch > 0);
+    let changed_at = state
+        .hero_changed_at
+        .filter(|_| state.hero_transition_epoch > 0);
     progress_at(changed_at, Instant::now(), duration_ms)
 }
 
@@ -82,7 +84,11 @@ fn progress_at(changed_at: Option<Instant>, now: Instant, duration_ms: u64) -> f
         return 1.0;
     };
     let t = now.saturating_duration_since(at).as_secs_f32() * 1000.0 / duration_ms as f32;
-    if t >= 1.0 { 1.0 } else { gpui::ease_out_quint()(t) }
+    if t >= 1.0 {
+        1.0
+    } else {
+        gpui::ease_out_quint()(t)
+    }
 }
 
 /// Asks for the next frame while `running` and the element it fills is visible, from prepaint.
@@ -228,16 +234,11 @@ pub fn render_hero_backdrop(state: &CrustyFinState, canvas_height: f32) -> AnyEl
                 )),
         )
         // Left-side radial/linear readability scrim behind featured title, synopsis & buttons
-        .child(
-            div()
-                .absolute()
-                .inset_0()
-                .bg(linear_gradient(
-                    90.0,
-                    linear_color_stop(gpui::rgba(0x0D0D0FA6), 0.0),
-                    linear_color_stop(gpui::rgba(0x0D0D0F00), 0.56),
-                )),
-        )
+        .child(div().absolute().inset_0().bg(linear_gradient(
+            90.0,
+            linear_color_stop(gpui::rgba(0x0D0D0FA6), 0.0),
+            linear_color_stop(gpui::rgba(0x0D0D0F00), 0.56),
+        )))
         // Smooth atmospheric mid-fade down across Continue Watching into page canvas
         .child(
             div()
@@ -245,13 +246,12 @@ pub fn render_hero_backdrop(state: &CrustyFinState, canvas_height: f32) -> AnyEl
                 .bottom_0()
                 .left_0()
                 .right_0()
-                .h(px((canvas_height * 0.62).clamp(canvas_height.min(220.0), 680.0).min(canvas_height)))
+                .h(px((canvas_height * 0.62)
+                    .clamp(canvas_height.min(220.0), 680.0)
+                    .min(canvas_height)))
                 .bg(linear_gradient(
                     0.0,
-                    linear_color_stop(
-                        crate::ui::theme::with_alpha(colors::canvas(), 0.84),
-                        0.0,
-                    ),
+                    linear_color_stop(crate::ui::theme::with_alpha(colors::canvas(), 0.84), 0.0),
                     linear_color_stop(crate::ui::theme::with_alpha(colors::canvas(), 0.0), 1.0),
                 )),
         )
@@ -262,7 +262,9 @@ pub fn render_hero_backdrop(state: &CrustyFinState, canvas_height: f32) -> AnyEl
                 .bottom_0()
                 .left_0()
                 .right_0()
-                .h(px((canvas_height * 0.36).clamp(canvas_height.min(140.0), 400.0).min(canvas_height)))
+                .h(px((canvas_height * 0.36)
+                    .clamp(canvas_height.min(140.0), 400.0)
+                    .min(canvas_height)))
                 .bg(linear_gradient(
                     0.0,
                     linear_color_stop(colors::canvas(), 0.06),
@@ -329,8 +331,10 @@ pub fn render_hero_foreground_sized(
         .unwrap_or(false);
 
     let episode_trail = if is_episode {
-        Some(crate::ui::widgets::breadcrumbs::episode_trail(item, &entity))
-            .filter(|crumbs| !crumbs.is_empty())
+        Some(crate::ui::widgets::breadcrumbs::episode_trail(
+            item, &entity,
+        ))
+        .filter(|crumbs| !crumbs.is_empty())
     } else {
         None
     };
@@ -347,11 +351,14 @@ pub fn render_hero_foreground_sized(
         format_runtime_hm(item.duration_minutes)
     };
 
-    let genre_label = item
-        .genres
-        .first()
-        .cloned()
-        .unwrap_or_else(|| if is_series || is_episode { "Series" } else { "Movie" }.to_string());
+    let genre_label = item.genres.first().cloned().unwrap_or_else(|| {
+        if is_series || is_episode {
+            "Series"
+        } else {
+            "Movie"
+        }
+        .to_string()
+    });
 
     let compact_t = ((hero_h - 320.0) / (460.0 - 320.0)).clamp(0.0, 1.0);
     let overview_snippet = if hero_h < 335.0 {
@@ -387,12 +394,21 @@ pub fn render_hero_foreground_sized(
     let epoch = state.hero_transition_epoch;
     // The pill fills from the elapsed time; the state's hero tick redraws it every
     // HERO_PILL_STEP_MS (about a pixel), so an idle Home is not redrawn on every frame.
-    let pill_frac = (state.hero_elapsed_ms.min(HERO_ROTATE_MS) as f32 / HERO_ROTATE_MS as f32).clamp(0.0, 1.0);
+    let pill_frac =
+        (state.hero_elapsed_ms.min(HERO_ROTATE_MS) as f32 / HERO_ROTATE_MS as f32).clamp(0.0, 1.0);
     let meta_t = change_progress(state, META_FADE_MS);
     let pill_t = change_progress(state, PILL_MOVE_MS);
     // The arrows and dots exist only with more than one slide.
     let multi = total_slides > 1;
-    BUILT.set(BUILT.get() | HOVER_ACTIONS | if multi { HOVER_PREV | HOVER_NEXT | HOVER_DOTS } else { 0 });
+    BUILT.set(
+        BUILT.get()
+            | HOVER_ACTIONS
+            | if multi {
+                HOVER_PREV | HOVER_NEXT | HOVER_DOTS
+            } else {
+                0
+            },
+    );
 
     let play_t = transitions::is_hover_animated("hero-play-btn");
     let details_t = transitions::is_hover_animated("hero-details-btn");
@@ -458,10 +474,13 @@ pub fn render_hero_foreground_sized(
                                 // Left-aligned ClearLogo or bold uppercase Title
                                 .child({
                                     let title_upper = item.title.to_uppercase();
-                                    let title_sz = lerp_f32(metrics.t(28.0), metrics.t(42.0), compact_t);
+                                    let title_sz =
+                                        lerp_f32(metrics.t(28.0), metrics.t(42.0), compact_t);
                                     let title_lh = title_sz + metrics.lh(2.0);
-                                    let logo_max_w = lerp_f32(metrics.s(420.0), metrics.s(560.0), compact_t);
-                                    let logo_box_h = lerp_f32(metrics.s(72.0), metrics.s(116.0), compact_t);
+                                    let logo_max_w =
+                                        lerp_f32(metrics.s(420.0), metrics.s(560.0), compact_t);
+                                    let logo_box_h =
+                                        lerp_f32(metrics.s(72.0), metrics.s(116.0), compact_t);
                                     let logo_img_h = (logo_box_h - 2.0).max(40.0);
                                     let title_max_w = metrics.s(580.0);
                                     let title_elem = {
@@ -477,7 +496,9 @@ pub fn render_hero_foreground_sized(
                                                 .into_any_element()
                                         }
                                     };
-                                    if let Some(logo) = item.logo_url.clone().filter(|u| !u.is_empty()) {
+                                    if let Some(logo) =
+                                        item.logo_url.clone().filter(|u| !u.is_empty())
+                                    {
                                         let loading_title = title_elem.clone();
                                         let fallback_title = title_elem;
                                         div()
@@ -489,7 +510,10 @@ pub fn render_hero_foreground_sized(
                                             .overflow_hidden()
                                             .child(
                                                 img(SharedUri::from(logo))
-                                                    .id(SharedString::from(format!("hero-logo-{}", item.id)))
+                                                    .id(SharedString::from(format!(
+                                                        "hero-logo-{}",
+                                                        item.id
+                                                    )))
                                                     .h(px(logo_img_h))
                                                     .max_w(px(logo_max_w))
                                                     .object_fit(ObjectFit::Contain)
@@ -519,20 +543,30 @@ pub fn render_hero_foreground_sized(
                                                     .gap(px(metrics.s(4.)))
                                                     .text_color(colors::white())
                                                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                                                    .child(icon(IconName::StarFilled, metrics.s(12.5), colors::amber_light()))
+                                                    .child(icon(
+                                                        IconName::StarFilled,
+                                                        metrics.s(12.5),
+                                                        colors::amber_light(),
+                                                    ))
                                                     .child(format!("{:.1}", score)),
                                             )
                                         })
                                         .when(item.year > 0, |row| {
-                                            row.when(item.community_rating.is_some(), |r| r.child("•"))
-                                                .child(
-                                                    div()
-                                                        .flex()
-                                                        .items_center()
-                                                        .gap(px(metrics.s(4.)))
-                                                        .child(icon(IconName::Calendar, metrics.s(11.5), gpui::rgba(0xFFFFFF85).into()))
-                                                        .child(item.year.to_string()),
-                                                )
+                                            row.when(item.community_rating.is_some(), |r| {
+                                                r.child("•")
+                                            })
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(px(metrics.s(4.)))
+                                                    .child(icon(
+                                                        IconName::Calendar,
+                                                        metrics.s(11.5),
+                                                        gpui::rgba(0xFFFFFF85).into(),
+                                                    ))
+                                                    .child(item.year.to_string()),
+                                            )
                                         })
                                         .child("•")
                                         .child(
@@ -616,7 +650,14 @@ pub fn render_hero_foreground_sized(
                                         .text_color(colors::on_accent())
                                         .on_click(move |_, _, cx| {
                                             st_play.update(cx, |s, cx| {
-                                                s.play_item(item_clone_play.clone(), None, None, None, true, cx);
+                                                s.play_item(
+                                                    item_clone_play.clone(),
+                                                    None,
+                                                    None,
+                                                    None,
+                                                    true,
+                                                    cx,
+                                                );
                                             });
                                         })
                                         .child(hover_pill_layer(
@@ -892,7 +933,8 @@ pub fn render_hero_foreground_sized(
                                         .child(fill_el)
                                         .child(pill_on_screen_probe());
 
-                                    pill.w(px(lerp_f32(dot_w, active_pill_w, pill_t))).into_any_element()
+                                    pill.w(px(lerp_f32(dot_w, active_pill_w, pill_t)))
+                                        .into_any_element()
                                 } else {
                                     let target_bg: gpui::Hsla = if visited {
                                         gpui::rgba(0xFFFFFFD9).into()
@@ -943,7 +985,9 @@ pub fn render_hero_foreground_sized(
                             window,
                             cx,
                         );
-                        st_hover_prev.update(cx, |s, cx| s.set_hero_control_hovered(HOVER_PREV, *hovered, cx));
+                        st_hover_prev.update(cx, |s, cx| {
+                            s.set_hero_control_hovered(HOVER_PREV, *hovered, cx)
+                        });
                     })
                     .flex()
                     .items_center()
@@ -987,7 +1031,9 @@ pub fn render_hero_foreground_sized(
                             window,
                             cx,
                         );
-                        st_hover_next.update(cx, |s, cx| s.set_hero_control_hovered(HOVER_NEXT, *hovered, cx));
+                        st_hover_next.update(cx, |s, cx| {
+                            s.set_hero_control_hovered(HOVER_NEXT, *hovered, cx)
+                        });
                     })
                     .flex()
                     .items_center()
@@ -1012,7 +1058,11 @@ pub fn render_hero_foreground_sized(
                         colors::white(),
                         0.28,
                     ))
-                    .child(icon(IconName::ChevronRight, metrics.s(17.), colors::white())),
+                    .child(icon(
+                        IconName::ChevronRight,
+                        metrics.s(17.),
+                        colors::white(),
+                    )),
             )
         })
         .into_any_element()
@@ -1104,7 +1154,10 @@ mod tests {
         frame(HOVER_ALL);
         take_unbuilt_controls();
         frame(HOVER_ACTIONS);
-        assert_eq!(take_unbuilt_controls(), HOVER_PREV | HOVER_NEXT | HOVER_DOTS);
+        assert_eq!(
+            take_unbuilt_controls(),
+            HOVER_PREV | HOVER_NEXT | HOVER_DOTS
+        );
     }
 
     #[test]
@@ -1114,6 +1167,9 @@ mod tests {
         frame(0);
         frame(HOVER_ALL);
         note_hovered(HOVER_PREV);
-        assert_eq!(take_unbuilt_controls(), HOVER_NEXT | HOVER_ACTIONS | HOVER_DOTS);
+        assert_eq!(
+            take_unbuilt_controls(),
+            HOVER_NEXT | HOVER_ACTIONS | HOVER_DOTS
+        );
     }
 }

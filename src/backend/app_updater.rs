@@ -70,16 +70,21 @@ pub(crate) fn is_trusted_release_url(url: &url::Url) -> bool {
         && url.username().is_empty()
         && url.password().is_none()
         && url.port().is_none_or(|p| p == 443)
-        && url
-            .host_str()
-            .is_some_and(|h| TRUSTED_RELEASE_HOSTS.iter().any(|t| h.eq_ignore_ascii_case(t)))
+        && url.host_str().is_some_and(|h| {
+            TRUSTED_RELEASE_HOSTS
+                .iter()
+                .any(|t| h.eq_ignore_ascii_case(t))
+        })
 }
 
 pub(crate) fn validate_release_asset_url(raw: &str) -> Result<String> {
     let safe = validate_external_http_url(raw)?;
     let parsed = url::Url::parse(&safe).context("Invalid release asset URL")?;
     if !is_trusted_release_url(&parsed) {
-        bail!("Refusing to download from untrusted location {}", parsed.host_str().unwrap_or("?"));
+        bail!(
+            "Refusing to download from untrusted location {}",
+            parsed.host_str().unwrap_or("?")
+        );
     }
     Ok(safe)
 }
@@ -99,14 +104,30 @@ pub(crate) fn release_download_client(timeout: std::time::Duration) -> reqwest::
 }
 
 /// Read a response body without ever buffering more than `cap` bytes.
-pub(crate) async fn read_body_capped(mut resp: reqwest::Response, cap: u64, what: &str) -> Result<Vec<u8>> {
+pub(crate) async fn read_body_capped(
+    mut resp: reqwest::Response,
+    cap: u64,
+    what: &str,
+) -> Result<Vec<u8>> {
     if resp.content_length().is_some_and(|len| len > cap) {
-        bail!("{} is larger than the {} MB safety limit", what, cap / (1024 * 1024));
+        bail!(
+            "{} is larger than the {} MB safety limit",
+            what,
+            cap / (1024 * 1024)
+        );
     }
     let mut out = Vec::with_capacity(resp.content_length().unwrap_or(0).min(cap) as usize);
-    while let Some(chunk) = resp.chunk().await.with_context(|| format!("Failed reading {}", what))? {
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .with_context(|| format!("Failed reading {}", what))?
+    {
         if out.len() as u64 + chunk.len() as u64 > cap {
-            bail!("{} exceeded the {} MB safety limit", what, cap / (1024 * 1024));
+            bail!(
+                "{} exceeded the {} MB safety limit",
+                what,
+                cap / (1024 * 1024)
+            );
         }
         out.extend_from_slice(&chunk);
     }
@@ -115,9 +136,7 @@ pub(crate) async fn read_body_capped(mut resp: reqwest::Response, cap: u64, what
 
 pub fn validate_external_http_url(raw: &str) -> Result<String> {
     let trimmed = raw.trim();
-    if trimmed.is_empty()
-        || trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
-    {
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
         anyhow::bail!("Refusing to open malformed external URL");
     }
     let parsed = url::Url::parse(trimmed).context("Invalid external URL")?;
@@ -126,7 +145,9 @@ pub fn validate_external_http_url(raw: &str) -> Result<String> {
         other => anyhow::bail!("Unsupported external URL scheme '{}'", other),
     }
     if parsed.host_str().is_none() || !parsed.username().is_empty() || parsed.password().is_some() {
-        anyhow::bail!("Refusing external URL without valid public host or with embedded credentials");
+        anyhow::bail!(
+            "Refusing external URL without valid public host or with embedded credentials"
+        );
     }
     Ok(parsed.to_string())
 }
@@ -197,7 +218,10 @@ fn shell_execute_open(target: &str) -> Result<()> {
         )
     };
     if (res.0 as isize) <= 32 {
-        anyhow::bail!("Failed to open {target} via ShellExecuteW (code {})", res.0 as isize);
+        anyhow::bail!(
+            "Failed to open {target} via ShellExecuteW (code {})",
+            res.0 as isize
+        );
     }
     Ok(())
 }
@@ -264,7 +288,10 @@ fn select_checksum_asset<'a>(
 ) -> Option<&'a GhReleaseAsset> {
     if let Some(tname) = target_name {
         let specific = format!("{}.sha256", tname);
-        if let Some(hit) = assets.iter().find(|a| a.name.eq_ignore_ascii_case(&specific)) {
+        if let Some(hit) = assets
+            .iter()
+            .find(|a| a.name.eq_ignore_ascii_case(&specific))
+        {
             return Some(hit);
         }
     }
@@ -327,7 +354,10 @@ pub enum AppUpdateApplyResult {
 
 #[cfg(any(
     test,
-    all(not(any(target_os = "windows", target_os = "macos")), target_arch = "x86_64")
+    all(
+        not(any(target_os = "windows", target_os = "macos")),
+        target_arch = "x86_64"
+    )
 ))]
 fn select_linux_x86_64_asset<'a>(
     assets: &'a [GhReleaseAsset],
@@ -367,9 +397,10 @@ fn select_platform_app_asset(assets: &[GhReleaseAsset]) -> Option<&GhReleaseAsse
             .iter()
             .find(|a| a.name.eq_ignore_ascii_case("CrustyFin-macos-arm64.app.zip"))
             .or_else(|| {
-                assets
-                    .iter()
-                    .find(|a| a.name.eq_ignore_ascii_case("CrustyFin-macos-universal.app.zip"))
+                assets.iter().find(|a| {
+                    a.name
+                        .eq_ignore_ascii_case("CrustyFin-macos-universal.app.zip")
+                })
             })
     }
     #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
@@ -378,17 +409,24 @@ fn select_platform_app_asset(assets: &[GhReleaseAsset]) -> Option<&GhReleaseAsse
             .iter()
             .find(|a| a.name.eq_ignore_ascii_case("CrustyFin-macos-x64.app.zip"))
             .or_else(|| {
-                assets
-                    .iter()
-                    .find(|a| a.name.eq_ignore_ascii_case("CrustyFin-macos-universal.app.zip"))
+                assets.iter().find(|a| {
+                    a.name
+                        .eq_ignore_ascii_case("CrustyFin-macos-universal.app.zip")
+                })
             })
     }
-    #[cfg(all(not(any(target_os = "windows", target_os = "macos")), target_arch = "x86_64"))]
+    #[cfg(all(
+        not(any(target_os = "windows", target_os = "macos")),
+        target_arch = "x86_64"
+    ))]
     {
         let appimage = std::env::var_os("APPIMAGE");
         select_linux_x86_64_asset(assets, appimage.as_deref())
     }
-    #[cfg(all(not(any(target_os = "windows", target_os = "macos")), target_arch = "aarch64"))]
+    #[cfg(all(
+        not(any(target_os = "windows", target_os = "macos")),
+        target_arch = "aarch64"
+    ))]
     {
         assets
             .iter()
@@ -518,9 +556,13 @@ async fn download_verified_update(info: &AppUpdateInfo) -> Result<(&str, Vec<u8>
         .await
         .context("Failed downloading release SHA-256 checksum manifest")?;
     if !cs_resp.status().is_success() {
-        bail!("Checksum manifest download failed with HTTP {}", cs_resp.status());
+        bail!(
+            "Checksum manifest download failed with HTTP {}",
+            cs_resp.status()
+        );
     }
-    let cs_bytes = read_body_capped(cs_resp, MAX_CHECKSUM_MANIFEST_BYTES, "checksum manifest").await?;
+    let cs_bytes =
+        read_body_capped(cs_resp, MAX_CHECKSUM_MANIFEST_BYTES, "checksum manifest").await?;
     let cs_text = String::from_utf8_lossy(&cs_bytes);
     let expected_hex = parse_expected_sha256(&cs_text, asset_name)
         .context("Release checksum manifest did not contain expected SHA-256 entry")?;
@@ -542,7 +584,9 @@ async fn download_verified_update(info: &AppUpdateInfo) -> Result<(&str, Vec<u8>
     let cap = info
         .asset_size_bytes
         .filter(|&n| n > 0)
-        .map_or(MAX_UPDATE_DOWNLOAD_BYTES, |n| n.min(MAX_UPDATE_DOWNLOAD_BYTES));
+        .map_or(MAX_UPDATE_DOWNLOAD_BYTES, |n| {
+            n.min(MAX_UPDATE_DOWNLOAD_BYTES)
+        });
     let bytes = read_body_capped(resp, cap, "update payload").await?;
     let actual_hex = sha256_hex(&bytes);
     if !actual_hex.eq_ignore_ascii_case(&expected_hex) {
@@ -756,10 +800,15 @@ pub fn cleanup_old_updater_files() {
             // running (left behind by builds before the post-install cleanup existed).
             let staged_is_current = || {
                 let cur_len = std::fs::metadata(&cur).map(|m| m.len()).ok();
-                ["CrustyFin.exe", "extracted/CrustyFin.exe"].iter().any(|rel| {
-                    std::fs::metadata(updates_dir.join(rel)).map(|m| m.len()).ok() == cur_len
-                        && cur_len.is_some()
-                })
+                ["CrustyFin.exe", "extracted/CrustyFin.exe"]
+                    .iter()
+                    .any(|rel| {
+                        std::fs::metadata(updates_dir.join(rel))
+                            .map(|m| m.len())
+                            .ok()
+                            == cur_len
+                            && cur_len.is_some()
+                    })
             };
             // A staged update nobody installed for a week is stale (the next update check downloads
             // a fresh, re-verified copy anyway). Younger ones are kept: when replacing the running
@@ -837,23 +886,44 @@ mod tests {
     #[test]
     #[ignore = "network: downloads the latest CrustyFin release from GitHub"]
     fn live_latest_release_downloads_and_verifies() {
-        let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
         let info = rt.block_on(check_for_app_update()).expect("release check");
-        assert!(info.checksum_asset_url.is_some(), "latest release must publish SHA256SUMS.txt");
-        let (name, bytes) = rt.block_on(download_verified_update(&info)).expect("verified download");
-        assert!(bytes.len() > 1024 * 1024, "{name} is only {} bytes", bytes.len());
+        assert!(
+            info.checksum_asset_url.is_some(),
+            "latest release must publish SHA256SUMS.txt"
+        );
+        let (name, bytes) = rt
+            .block_on(download_verified_update(&info))
+            .expect("verified download");
+        assert!(
+            bytes.len() > 1024 * 1024,
+            "{name} is only {} bytes",
+            bytes.len()
+        );
         #[cfg(target_os = "windows")]
         if name.ends_with(".exe") {
             assert!(bytes.starts_with(b"MZ"));
         }
 
         // Same release, but the payload URL points at a different asset: must fail the checksum.
-        let release_base = info.asset_download_url.as_deref().unwrap().rsplit_once('/').unwrap().0;
+        let release_base = info
+            .asset_download_url
+            .as_deref()
+            .unwrap()
+            .rsplit_once('/')
+            .unwrap()
+            .0;
         let mut swapped = info.clone();
         swapped.asset_download_url = Some(format!("{release_base}/SHA256SUMS.txt"));
         swapped.asset_size_bytes = None;
         let err = rt.block_on(download_verified_update(&swapped)).unwrap_err();
-        assert!(format!("{err:#}").contains("SHA-256 verification failed"), "{err:#}");
+        assert!(
+            format!("{err:#}").contains("SHA-256 verification failed"),
+            "{err:#}"
+        );
     }
 
     #[test]
@@ -866,12 +936,16 @@ mod tests {
             published_at: None,
             asset_name: Some("CrustyFin.exe".into()),
             asset_download_url: Some(
-                "https://github.com/denindavis01/CrustyFin/releases/download/v9.9.9/CrustyFin.exe".into(),
+                "https://github.com/denindavis01/CrustyFin/releases/download/v9.9.9/CrustyFin.exe"
+                    .into(),
             ),
             asset_size_bytes: Some(30_000_000),
             checksum_asset_url: None,
         };
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
         let err = rt
             .block_on(download_and_install_app_update(&info))
             .expect_err("unverifiable update must be refused before any download");
@@ -911,7 +985,10 @@ mod tests {
         #[cfg(any(
             target_os = "windows",
             target_os = "macos",
-            all(not(any(target_os = "windows", target_os = "macos")), any(target_arch = "x86_64", target_arch = "aarch64"))
+            all(
+                not(any(target_os = "windows", target_os = "macos")),
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            )
         ))]
         assert!(picked.is_some());
         #[cfg(all(
@@ -943,8 +1020,7 @@ mod tests {
             Some("CrustyFin-x86_64.AppImage")
         );
         assert_eq!(
-            select_linux_x86_64_asset(&both, Some(OsStr::new("")))
-                .map(|a| a.name.as_str()),
+            select_linux_x86_64_asset(&both, Some(OsStr::new(""))).map(|a| a.name.as_str()),
             Some("CrustyFin-linux-x86_64.tar.gz")
         );
         assert_eq!(
@@ -962,7 +1038,10 @@ mod tests {
 
     #[test]
     fn validate_external_http_url_rejects_dangerous_schemes_and_injections() {
-        assert!(validate_external_http_url("https://github.com/denindavis01/CrustyFin/releases").is_ok());
+        assert!(
+            validate_external_http_url("https://github.com/denindavis01/CrustyFin/releases")
+                .is_ok()
+        );
         assert!(validate_external_http_url("http://192.168.1.20:8096").is_ok());
         assert!(validate_external_http_url("file:///C:/Windows/System32/cmd.exe").is_err());
         assert!(validate_external_http_url("javascript:alert(1)").is_err());
@@ -1017,12 +1096,16 @@ mod tests {
         assert_eq!(info.published_at.as_deref(), Some("2026-12-04"));
         assert_eq!(
             info.checksum_asset_url.as_deref(),
-            Some("https://github.com/denindavis01/CrustyFin/releases/download/v99.0.0/SHA256SUMS.txt")
+            Some(
+                "https://github.com/denindavis01/CrustyFin/releases/download/v99.0.0/SHA256SUMS.txt"
+            )
         );
         #[cfg(target_os = "windows")]
         assert_eq!(
             info.asset_download_url.as_deref(),
-            Some("https://github.com/denindavis01/CrustyFin/releases/download/v99.0.0/CrustyFin.exe")
+            Some(
+                "https://github.com/denindavis01/CrustyFin/releases/download/v99.0.0/CrustyFin.exe"
+            )
         );
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
         assert_eq!(info.asset_download_url, None);

@@ -178,11 +178,8 @@ pub fn render_movies_catalog(
                                         .as_deref()
                                         .map(|x| x.eq_ignore_ascii_case(&g_clone))
                                         .unwrap_or(false);
-                                    s.movies_genre = if is_same {
-                                        None
-                                    } else {
-                                        Some(g_clone.clone())
-                                    };
+                                    s.movies_genre =
+                                        if is_same { None } else { Some(g_clone.clone()) };
                                     cx.notify();
                                 });
                             },
@@ -474,52 +471,61 @@ pub fn render_sort_dropdown(
                     .flex_col()
                     .gap(px(metrics.s(2.)))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .children(CatalogSortBy::all().into_iter().enumerate().map(|(i, opt)| {
-                        let is_sel = opt == current;
-                        let st_pick = st_menu.clone();
-                        div()
-                            .id(SharedString::from(format!("{trigger_id}-opt-{i}")))
-                            .cursor(CursorStyle::PointingHand)
-                            .min_h(px(metrics.s(30.)))
-                            .px(px(metrics.s(10.)))
-                            .py(px(metrics.s(5.)))
-                            .rounded(px(metrics.s(7.)))
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(metrics.s(8.)))
-                            .bg(if is_sel {
-                                colors::ink_alpha(0.14)
-                            } else {
-                                colors::ink_alpha(0.0)
-                            })
-                            .hover(|st| st.bg(colors::ink_alpha(0.09)))
-                            .on_click(move |_, _, cx| {
-                                st_pick.update(cx, |s, cx| {
-                                    s.set_catalog_sort(scope, opt, cx);
-                                });
-                            })
-                            .child(
+                    .children(
+                        CatalogSortBy::all()
+                            .into_iter()
+                            .enumerate()
+                            .map(|(i, opt)| {
+                                let is_sel = opt == current;
+                                let st_pick = st_menu.clone();
                                 div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_size(px(metrics.t(12.)))
-                                    .font_weight(if is_sel {
-                                        gpui::FontWeight::BOLD
+                                    .id(SharedString::from(format!("{trigger_id}-opt-{i}")))
+                                    .cursor(CursorStyle::PointingHand)
+                                    .min_h(px(metrics.s(30.)))
+                                    .px(px(metrics.s(10.)))
+                                    .py(px(metrics.s(5.)))
+                                    .rounded(px(metrics.s(7.)))
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(metrics.s(8.)))
+                                    .bg(if is_sel {
+                                        colors::ink_alpha(0.14)
                                     } else {
-                                        gpui::FontWeight::MEDIUM
+                                        colors::ink_alpha(0.0)
                                     })
-                                    .text_color(if is_sel {
-                                        colors::text_primary()
-                                    } else {
-                                        colors::text_secondary()
+                                    .hover(|st| st.bg(colors::ink_alpha(0.09)))
+                                    .on_click(move |_, _, cx| {
+                                        st_pick.update(cx, |s, cx| {
+                                            s.set_catalog_sort(scope, opt, cx);
+                                        });
                                     })
-                                    .child(opt.label()),
-                            )
-                            .when(is_sel, |row| {
-                                row.child(icon(IconName::Check, metrics.s(12.5), colors::accent()))
-                            })
-                    })),
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_size(px(metrics.t(12.)))
+                                            .font_weight(if is_sel {
+                                                gpui::FontWeight::BOLD
+                                            } else {
+                                                gpui::FontWeight::MEDIUM
+                                            })
+                                            .text_color(if is_sel {
+                                                colors::text_primary()
+                                            } else {
+                                                colors::text_secondary()
+                                            })
+                                            .child(opt.label()),
+                                    )
+                                    .when(is_sel, |row| {
+                                        row.child(icon(
+                                            IconName::Check,
+                                            metrics.s(12.5),
+                                            colors::accent(),
+                                        ))
+                                    })
+                            }),
+                    ),
             ))
         })
 }
@@ -561,11 +567,7 @@ pub fn filter_pill(
             if active {
                 colors::accent()
             } else {
-                lerp_hsla(
-                    gpui::rgba(0x00000000).into(),
-                    colors::pill_hover(),
-                    hover_t,
-                )
+                lerp_hsla(gpui::rgba(0x00000000).into(), colors::pill_hover(), hover_t)
             },
             if active {
                 colors::accent()
@@ -850,11 +852,8 @@ pub fn render_custom_collection_catalog(
                                         .as_deref()
                                         .map(|x| x.eq_ignore_ascii_case(&g_clone))
                                         .unwrap_or(false);
-                                    s.custom_genre = if is_same {
-                                        None
-                                    } else {
-                                        Some(g_clone.clone())
-                                    };
+                                    s.custom_genre =
+                                        if is_same { None } else { Some(g_clone.clone()) };
                                     cx.notify();
                                 });
                             },
@@ -866,7 +865,9 @@ pub fn render_custom_collection_catalog(
             if filtered.is_empty() && is_loading {
                 col.child(
                     crate::ui::components::loading_skeleton::render_poster_grid_skeleton(
-                        "cust-skel", metrics, 2,
+                        "cust-skel",
+                        metrics,
+                        2,
                     ),
                 )
             } else if filtered.is_empty() {

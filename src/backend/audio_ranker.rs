@@ -44,13 +44,15 @@ pub fn detect_native_language_codes(item: &MediaItem) -> Vec<String> {
             codes.push("fre".to_string());
         } else if loc_l.contains("germany") {
             codes.push("ger".to_string());
-        } else if loc_l.contains("spain") || loc_l.contains("mexico") || loc_l.contains("argentina") {
+        } else if loc_l.contains("spain") || loc_l.contains("mexico") || loc_l.contains("argentina")
+        {
             codes.push("spa".to_string());
         } else if loc_l.contains("italy") {
             codes.push("ita".to_string());
         } else if loc_l.contains("korea") {
             codes.push("kor".to_string());
-        } else if loc_l.contains("china") || loc_l.contains("hong kong") || loc_l.contains("taiwan") {
+        } else if loc_l.contains("china") || loc_l.contains("hong kong") || loc_l.contains("taiwan")
+        {
             codes.push("chi".to_string());
         } else if loc_l.contains("russia") {
             codes.push("rus".to_string());
@@ -61,15 +63,17 @@ pub fn detect_native_language_codes(item: &MediaItem) -> Vec<String> {
             codes.push("mal".to_string());
             codes.push("tam".to_string());
             codes.push("tel".to_string());
-        } else if loc_l.contains("united states") || loc_l.contains("united kingdom") || loc_l.contains("canada") || loc_l.contains("australia") {
+        } else if loc_l.contains("united states")
+            || loc_l.contains("united kingdom")
+            || loc_l.contains("canada")
+            || loc_l.contains("australia")
+        {
             codes.push("eng".to_string());
         }
     }
 
     if let Some(orig) = item.original_title.as_deref() {
-        let has_jp = orig.chars().any(|c| {
-            ('\u{3040}'..='\u{30FF}').contains(&c)
-        });
+        let has_jp = orig.chars().any(|c| ('\u{3040}'..='\u{30FF}').contains(&c));
         let has_kr = orig.chars().any(|c| ('\u{AC00}'..='\u{D7AF}').contains(&c));
         let has_cjk = orig.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c));
         let has_cyrillic = orig.chars().any(|c| ('\u{0400}'..='\u{04FF}').contains(&c));
@@ -193,7 +197,8 @@ pub fn score_and_rank_audio_tracks(
             }
 
             let codec_l = track.codec.to_lowercase();
-            if codec_l.contains("truehd") || codec_l.contains("dts-hd") || codec_l.contains("flac") {
+            if codec_l.contains("truehd") || codec_l.contains("dts-hd") || codec_l.contains("flac")
+            {
                 score += 80;
             } else if codec_l.contains("eac3") || codec_l.contains("atmos") {
                 score += 60;
@@ -208,7 +213,10 @@ pub fn score_and_rank_audio_tracks(
             }
 
             let reason = if reasons.is_empty() {
-                track.display_title.clone().unwrap_or_else(|| track.codec.to_uppercase())
+                track
+                    .display_title
+                    .clone()
+                    .unwrap_or_else(|| track.codec.to_uppercase())
             } else {
                 reasons.join(" • ")
             };
@@ -254,7 +262,11 @@ pub fn score_audio_track(
     native_codes: &[String],
 ) -> i32 {
     let mut score = 0;
-    let track_lang = track.language.as_deref().map(normalize_language_code).unwrap_or_default();
+    let track_lang = track
+        .language
+        .as_deref()
+        .map(normalize_language_code)
+        .unwrap_or_default();
     let pref_norm = normalize_language_code(preferred_lang);
 
     // 1. Language matching
@@ -273,7 +285,7 @@ pub fn score_audio_track(
     } else if channels >= 6 {
         score += 200; // 5.1
     } else if channels >= 2 {
-        score += 50;  // Stereo
+        score += 50; // Stereo
     }
 
     // 3. Codec fidelity
@@ -355,7 +367,11 @@ pub fn select_preferred_subtitle_track(
     // If mode is forced, look for forced subtitle matching preferred language
     if mode == "forced" {
         for t in &sub_tracks {
-            let t_lang = t.language.as_deref().map(normalize_language_code).unwrap_or_default();
+            let t_lang = t
+                .language
+                .as_deref()
+                .map(normalize_language_code)
+                .unwrap_or_default();
             if t.is_forced.unwrap_or(false) && (t_lang == pref_norm || pref_norm == "any") {
                 return Some(t.index);
             }
@@ -365,7 +381,11 @@ pub fn select_preferred_subtitle_track(
 
     // Mode is "always": prefer non-forced subtitles in preferred language
     for t in &sub_tracks {
-        let t_lang = t.language.as_deref().map(normalize_language_code).unwrap_or_default();
+        let t_lang = t
+            .language
+            .as_deref()
+            .map(normalize_language_code)
+            .unwrap_or_default();
         if !t.is_forced.unwrap_or(false) && t_lang == pref_norm {
             return Some(t.index);
         }
@@ -373,7 +393,11 @@ pub fn select_preferred_subtitle_track(
 
     // Fallback: any subtitle in preferred language
     for t in &sub_tracks {
-        let t_lang = t.language.as_deref().map(normalize_language_code).unwrap_or_default();
+        let t_lang = t
+            .language
+            .as_deref()
+            .map(normalize_language_code)
+            .unwrap_or_default();
         if t_lang == pref_norm {
             return Some(t.index);
         }
@@ -381,14 +405,15 @@ pub fn select_preferred_subtitle_track(
 
     // If audio is in a foreign language and user prefers English/native, pick first default sub
     if let Some(alang) = audio_lang_norm
-        && alang != pref_norm {
-            for t in &sub_tracks {
-                if t.is_default.unwrap_or(false) {
-                    return Some(t.index);
-                }
+        && alang != pref_norm
+    {
+        for t in &sub_tracks {
+            if t.is_default.unwrap_or(false) {
+                return Some(t.index);
             }
-            return Some(sub_tracks[0].index);
         }
+        return Some(sub_tracks[0].index);
+    }
 
     // "Always" means always: a subtitle file without a language tag (common for an `.srt` saved
     // next to the video) is most likely in the viewer's language, so show it, as Jellyfin does.
@@ -409,7 +434,10 @@ pub fn select_preferred_subtitle_track(
 /// for it, which is a rebuffer. Prefers a full (not forced) track in `preferred_lang`, then any
 /// full track, then the first. Files stored next to the video are left out: they are not part of
 /// the stream, so turning one on costs nothing.
-pub fn select_hidden_subtitle_track(tracks: &[MediaStreamTrack], preferred_lang: &str) -> Option<i32> {
+pub fn select_hidden_subtitle_track(
+    tracks: &[MediaStreamTrack],
+    preferred_lang: &str,
+) -> Option<i32> {
     let embedded: Vec<&MediaStreamTrack> = tracks
         .iter()
         .filter(|t| t.stream_type.eq_ignore_ascii_case("Subtitle") && !t.is_external)
@@ -417,7 +445,10 @@ pub fn select_hidden_subtitle_track(tracks: &[MediaStreamTrack], preferred_lang:
     let pref_norm = normalize_language_code(preferred_lang);
     let full = |t: &&&MediaStreamTrack| !t.is_forced.unwrap_or(false);
     let in_language = |t: &&&MediaStreamTrack| {
-        t.language.as_deref().map(normalize_language_code).is_some_and(|l| l == pref_norm)
+        t.language
+            .as_deref()
+            .map(normalize_language_code)
+            .is_some_and(|l| l == pref_norm)
     };
     embedded
         .iter()
@@ -455,16 +486,28 @@ mod tests {
     fn always_mode_falls_back_to_an_untagged_subtitle_file() {
         // An `.srt` next to the video with no language tag, like a downloaded subtitle.
         let tracks = vec![sub(0, None, false, true)];
-        assert_eq!(select_preferred_subtitle_track(&tracks, "always", "eng", Some("eng")), Some(0));
+        assert_eq!(
+            select_preferred_subtitle_track(&tracks, "always", "eng", Some("eng")),
+            Some(0)
+        );
         // A track in the preferred language still wins over the untagged one.
         let tracks = vec![sub(0, None, false, true), sub(3, Some("eng"), false, false)];
-        assert_eq!(select_preferred_subtitle_track(&tracks, "always", "eng", Some("eng")), Some(3));
+        assert_eq!(
+            select_preferred_subtitle_track(&tracks, "always", "eng", Some("eng")),
+            Some(3)
+        );
         // Other languages and forced-only tracks are not shown by the fallback.
         let tracks = vec![sub(2, Some("fra"), false, false), sub(3, None, true, false)];
-        assert_eq!(select_preferred_subtitle_track(&tracks, "always", "eng", Some("eng")), None);
+        assert_eq!(
+            select_preferred_subtitle_track(&tracks, "always", "eng", Some("eng")),
+            None
+        );
         // Off stays off.
         let tracks = vec![sub(0, None, false, true)];
-        assert_eq!(select_preferred_subtitle_track(&tracks, "off", "eng", Some("eng")), None);
+        assert_eq!(
+            select_preferred_subtitle_track(&tracks, "off", "eng", Some("eng")),
+            None
+        );
     }
 
     #[test]
@@ -478,7 +521,10 @@ mod tests {
         ];
         assert_eq!(select_hidden_subtitle_track(&tracks, "eng"), Some(5));
         // No track in that language: the first full one.
-        let tracks = vec![sub(3, Some("eng"), true, false), sub(4, Some("fra"), false, false)];
+        let tracks = vec![
+            sub(3, Some("eng"), true, false),
+            sub(4, Some("fra"), false, false),
+        ];
         assert_eq!(select_hidden_subtitle_track(&tracks, "deu"), Some(4));
         // Only forced tracks: the first one.
         let tracks = vec![sub(3, Some("eng"), true, false)];

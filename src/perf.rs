@@ -21,7 +21,13 @@ struct Slot {
     max_ns: AtomicU64,
 }
 
-static SLOTS: [Slot; 3] = [const { Slot { count: AtomicU64::new(0), total_ns: AtomicU64::new(0), max_ns: AtomicU64::new(0) } }; 3];
+static SLOTS: [Slot; 3] = [const {
+    Slot {
+        count: AtomicU64::new(0),
+        total_ns: AtomicU64::new(0),
+        max_ns: AtomicU64::new(0),
+    }
+}; 3];
 static ENABLED: OnceLock<bool> = OnceLock::new();
 
 fn enabled() -> bool {

@@ -21,9 +21,8 @@ struct PreferIpv4Resolver;
 impl reqwest::dns::Resolve for PreferIpv4Resolver {
     fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
         Box::pin(async move {
-            let mut addrs: Vec<SocketAddr> = tokio::net::lookup_host((name.as_str(), 0))
-                .await?
-                .collect();
+            let mut addrs: Vec<SocketAddr> =
+                tokio::net::lookup_host((name.as_str(), 0)).await?.collect();
             sort_addrs_prefer_ipv4(&mut addrs);
             let iter: reqwest::dns::Addrs = Box::new(addrs.into_iter());
             Ok(iter)
@@ -98,8 +97,9 @@ pub fn build_reqwest_client_with_policy(
 // once any request to a server succeeds again the UI evicts those entries so they reload.
 
 const MAX_TRACKED_IMAGE_FAILURES: usize = 4096;
-static TRANSIENT_IMAGE_FAILURES: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<String>>> =
-    std::sync::LazyLock::new(Default::default);
+static TRANSIENT_IMAGE_FAILURES: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashSet<String>>,
+> = std::sync::LazyLock::new(Default::default);
 static IMAGE_RETRY_READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn is_transient_status(code: u16) -> bool {
@@ -107,7 +107,9 @@ fn is_transient_status(code: u16) -> bool {
 }
 
 fn record_transient_image_failure(uri: &str) {
-    let mut set = TRANSIENT_IMAGE_FAILURES.lock().unwrap_or_else(|e| e.into_inner());
+    let mut set = TRANSIENT_IMAGE_FAILURES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     if set.len() < MAX_TRACKED_IMAGE_FAILURES {
         set.insert(uri.to_string());
     }
@@ -160,7 +162,8 @@ pub struct ReqwestHttpClient {
 impl ReqwestHttpClient {
     pub fn new() -> Arc<Self> {
         let client = build_reqwest_client(Some(Duration::from_secs(15)));
-        let no_redirect_client = build_reqwest_client_with_redirect(Some(Duration::from_secs(15)), false);
+        let no_redirect_client =
+            build_reqwest_client_with_redirect(Some(Duration::from_secs(15)), false);
         Arc::new(Self {
             client,
             no_redirect_client,
@@ -207,9 +210,10 @@ impl HttpClient for ReqwestHttpClient {
             let mut builder = client.request(method, &uri);
             for (name, val) in req.headers() {
                 if let Ok(rn) = reqwest::header::HeaderName::from_bytes(name.as_str().as_bytes())
-                    && let Ok(rv) = reqwest::header::HeaderValue::from_bytes(val.as_bytes()) {
-                        builder = builder.header(rn, rv);
-                    }
+                    && let Ok(rv) = reqwest::header::HeaderValue::from_bytes(val.as_bytes())
+                {
+                    builder = builder.header(rn, rv);
+                }
             }
 
             let mut body_bytes = Vec::new();
@@ -265,7 +269,10 @@ mod tests {
     #[test]
     fn sort_addrs_prefer_ipv4_places_ipv4_before_ipv6() {
         let v6_a = SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), 443);
-        let v6_b = SocketAddr::new(IpAddr::V6("2606:4700:3036::ac43:a8b4".parse().unwrap()), 443);
+        let v6_b = SocketAddr::new(
+            IpAddr::V6("2606:4700:3036::ac43:a8b4".parse().unwrap()),
+            443,
+        );
         let v4_a = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(104, 21, 79, 22)), 443);
         let v4_b = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(172, 67, 168, 180)), 443);
 
@@ -299,7 +306,9 @@ mod tests {
     }
 
     fn redirect_to(location: &str) -> String {
-        format!("HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        format!(
+            "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        )
     }
 
     const OK_RESPONSE: &str = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";

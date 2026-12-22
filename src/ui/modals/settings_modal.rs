@@ -1,10 +1,10 @@
+use crate::ui::widgets::ellipsis_text::ellipsis;
 use gpui::{
     Animation, AnimationExt, App, AppContext, Bounds, Context, CursorStyle, Element, ElementId,
     Entity, GlobalElementId, InspectorElementId, IntoElement, LayoutId, MouseButton, Pixels,
-    SharedString, Style, Subscription, Window, div, linear_color_stop, linear_gradient,
-    prelude::*, px,
+    SharedString, Style, Subscription, Window, div, linear_color_stop, linear_gradient, prelude::*,
+    px,
 };
-use crate::ui::widgets::ellipsis_text::ellipsis;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -14,8 +14,7 @@ use crate::backend::{
     models::{
         ColorSchemeMode, CustomThemeSpec, FontScaleMode, HERO_HEIGHT_PCT_DEFAULT,
         HERO_HEIGHT_PCT_MAX, HERO_HEIGHT_PCT_MIN, HomeSectionKind, InterfaceFontMode,
-        PlaybackEngineMode, UiScaleMode, built_in_theme_presets,
-        format_hex_rgb, parse_hex_rgb,
+        PlaybackEngineMode, UiScaleMode, built_in_theme_presets, format_hex_rgb, parse_hex_rgb,
     },
     mpv_runner::{
         self, DetectedSystemPlayer, InbuiltLibMpvStatus, MpvInstallSource, MpvLocalStatus,
@@ -131,26 +130,29 @@ impl SettingsModal {
         false
     }
 
-    pub fn new(app_state: Entity<CrustyFinState>, tab: SettingsTab, cx: &mut Context<Self>) -> Self {
-        let custom_saved = app_state
-            .read(cx)
-            .mpv_settings
-            .custom_player_path
-            .clone();
+    pub fn new(
+        app_state: Entity<CrustyFinState>,
+        tab: SettingsTab,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let custom_saved = app_state.read(cx).mpv_settings.custom_player_path.clone();
         let custom_player_input = cx.new(|cx| {
             let mut inp = TextInput::new(cx)
-                .with_placeholder("Path to custom player binary (e.g. C:\\Program Files\\VideoLAN\\VLC\\vlc.exe)")
+                .with_placeholder(
+                    "Path to custom player binary (e.g. C:\\Program Files\\VideoLAN\\VLC\\vlc.exe)",
+                )
                 .monospace(true);
             if !custom_saved.is_empty() {
                 inp = inp.with_initial_value(custom_saved);
             }
             inp
         });
-        let sub_custom_player = cx.subscribe(&custom_player_input, |this, _, ev: &TextInputEvent, cx| {
-            if matches!(ev, TextInputEvent::Submit(_)) {
-                this.save_custom_player_path(cx);
-            }
-        });
+        let sub_custom_player =
+            cx.subscribe(&custom_player_input, |this, _, ev: &TextInputEvent, cx| {
+                if matches!(ev, TextInputEvent::Submit(_)) {
+                    this.save_custom_player_path(cx);
+                }
+            });
 
         let custom_accent_rgb: u32 = 0x38BDF8;
         let custom_tint_rgb: u32 = 0x131B26;
@@ -171,13 +173,17 @@ impl SettingsModal {
                 .with_initial_value(format_hex_rgb(custom_tint_rgb))
                 .monospace(true)
         });
-        let sub_theme_name = cx.subscribe(&custom_theme_name_input, |this, _, ev: &TextInputEvent, cx| {
-            if matches!(ev, TextInputEvent::Submit(_)) {
-                this.save_custom_theme_from_creator(cx);
-            }
-        });
-        let sub_theme_accent = cx.subscribe(&custom_theme_accent_input, |this, _, ev: &TextInputEvent, cx| {
-            match ev {
+        let sub_theme_name = cx.subscribe(
+            &custom_theme_name_input,
+            |this, _, ev: &TextInputEvent, cx| {
+                if matches!(ev, TextInputEvent::Submit(_)) {
+                    this.save_custom_theme_from_creator(cx);
+                }
+            },
+        );
+        let sub_theme_accent = cx.subscribe(
+            &custom_theme_accent_input,
+            |this, _, ev: &TextInputEvent, cx| match ev {
                 TextInputEvent::Change(txt) => {
                     if let Some(rgb) = parse_hex_rgb(txt) {
                         this.custom_accent_rgb = rgb;
@@ -187,10 +193,11 @@ impl SettingsModal {
                 TextInputEvent::Submit(_) => {
                     this.save_custom_theme_from_creator(cx);
                 }
-            }
-        });
-        let sub_theme_tint = cx.subscribe(&custom_theme_tint_input, |this, _, ev: &TextInputEvent, cx| {
-            match ev {
+            },
+        );
+        let sub_theme_tint = cx.subscribe(
+            &custom_theme_tint_input,
+            |this, _, ev: &TextInputEvent, cx| match ev {
                 TextInputEvent::Change(txt) => {
                     if let Some(rgb) = parse_hex_rgb(txt) {
                         this.custom_tint_rgb = rgb;
@@ -200,8 +207,8 @@ impl SettingsModal {
                 TextInputEvent::Submit(_) => {
                     this.save_custom_theme_from_creator(cx);
                 }
-            }
-        });
+            },
+        );
 
         let mpv_status = mpv_runner::detect_mpv_status();
         let libmpv_status = mpv_runner::detect_libmpv_status();
@@ -290,7 +297,11 @@ impl SettingsModal {
         let cleaned = raw.trim_matches('"').trim_matches('\'').to_string();
         if cleaned.is_empty() {
             self.app_state.update(cx, |s, cx| {
-                s.show_toast("Enter an executable path before saving custom player", true, cx);
+                s.show_toast(
+                    "Enter an executable path before saving custom player",
+                    true,
+                    cx,
+                );
             });
             return;
         }
@@ -308,7 +319,11 @@ impl SettingsModal {
             s.mpv_settings.custom_player_path = cleaned;
             s.mpv_settings.external_player_id = "custom".to_string();
             if let Err(err) = s.cache.set_mpv_settings(&s.mpv_settings) {
-                s.show_toast(format!("Failed saving custom player setting: {err:#}"), true, cx);
+                s.show_toast(
+                    format!("Failed saving custom player setting: {err:#}"),
+                    true,
+                    cx,
+                );
                 return;
             }
             cx.notify();
@@ -372,7 +387,8 @@ impl SettingsModal {
                         this.libmpv_msg = Some((msg, false));
                     }
                     Err(e) => {
-                        this.libmpv_msg = Some((crate::backend::jellyfin::user_facing_error(&e), true));
+                        this.libmpv_msg =
+                            Some((crate::backend::jellyfin::user_facing_error(&e), true));
                     }
                 }
                 cx.notify();
@@ -386,7 +402,10 @@ impl SettingsModal {
             return;
         }
         self.libmpv_installing = true;
-        self.libmpv_msg = Some(("Downloading & installing inbuilt libmpv engine...".into(), false));
+        self.libmpv_msg = Some((
+            "Downloading & installing inbuilt libmpv engine...".into(),
+            false,
+        ));
         let cached = self.libmpv_latest.clone();
         cx.notify();
 
@@ -415,7 +434,8 @@ impl SettingsModal {
                     }
                     Err(e) => {
                         this.libmpv_status = mpv_runner::detect_libmpv_status();
-                        this.libmpv_msg = Some((crate::backend::jellyfin::user_facing_error(&e), true));
+                        this.libmpv_msg =
+                            Some((crate::backend::jellyfin::user_facing_error(&e), true));
                     }
                 }
                 cx.notify();
@@ -434,10 +454,11 @@ impl SettingsModal {
         cx.notify();
 
         cx.spawn(async move |this, cx| {
-            let res = crate::tokio_rt::run_tokio(async move {
-                mpv_runner::check_latest_mpv_release().await
-            })
-            .await;
+            let res =
+                crate::tokio_rt::run_tokio(
+                    async move { mpv_runner::check_latest_mpv_release().await },
+                )
+                .await;
 
             let _ = this.update(cx, |this, cx| {
                 this.mpv_checking = false;
@@ -456,7 +477,8 @@ impl SettingsModal {
                         this.mpv_msg = Some((msg, false));
                     }
                     Err(e) => {
-                        this.mpv_msg = Some((crate::backend::jellyfin::user_facing_error(&e), true));
+                        this.mpv_msg =
+                            Some((crate::backend::jellyfin::user_facing_error(&e), true));
                     }
                 }
                 cx.notify();
@@ -491,15 +513,14 @@ impl SettingsModal {
                     Ok((rel, status)) => {
                         this.mpv_status = status;
                         this.mpv_latest = Some(rel.clone());
-                        this.mpv_msg = Some((
-                            format!("Installed MPV {} cleanly", rel.tag_name),
-                            false,
-                        ));
+                        this.mpv_msg =
+                            Some((format!("Installed MPV {} cleanly", rel.tag_name), false));
                         this.flash_saved(cx);
                     }
                     Err(e) => {
                         this.mpv_status = mpv_runner::detect_mpv_status();
-                        this.mpv_msg = Some((crate::backend::jellyfin::user_facing_error(&e), true));
+                        this.mpv_msg =
+                            Some((crate::backend::jellyfin::user_facing_error(&e), true));
                     }
                 }
                 cx.notify();
@@ -517,10 +538,11 @@ impl SettingsModal {
         cx.notify();
 
         cx.spawn(async move |this, cx| {
-            let res = crate::tokio_rt::run_tokio(async move {
-                app_updater::check_for_app_update().await
-            })
-            .await;
+            let res =
+                crate::tokio_rt::run_tokio(
+                    async move { app_updater::check_for_app_update().await },
+                )
+                .await;
 
             let _ = this.update(cx, |this, cx| {
                 this.app_checking = false;
@@ -529,7 +551,8 @@ impl SettingsModal {
                         this.app_update = Some(info);
                     }
                     Err(e) => {
-                        this.app_msg = Some((crate::backend::jellyfin::user_facing_error(&e), true));
+                        this.app_msg =
+                            Some((crate::backend::jellyfin::user_facing_error(&e), true));
                     }
                 }
                 cx.notify();
@@ -546,7 +569,8 @@ impl SettingsModal {
             self.check_app_update(cx);
             return;
         };
-        const CONFIRM_PROMPT: &str = "Click Install Update again to download, replace app & restart CrustyFin";
+        const CONFIRM_PROMPT: &str =
+            "Click Install Update again to download, replace app & restart Jadua Media";
         if self.app_msg.as_ref().map(|(m, _)| m.as_str()) != Some(CONFIRM_PROMPT) {
             self.app_msg = Some((CONFIRM_PROMPT.into(), false));
             cx.notify();
@@ -567,17 +591,22 @@ impl SettingsModal {
                 this.app_installing = false;
                 match res {
                     Ok(AppUpdateApplyResult::Restarting) => {
-                        this.app_msg = Some(("Update installed — restarting CrustyFin...".into(), false));
+                        this.app_msg =
+                            Some(("Update installed — restarting Jadua Media...".into(), false));
                         should_quit = true;
                     }
                     Ok(AppUpdateApplyResult::Revealed(path)) => {
                         this.app_msg = Some((
-                            format!("Downloaded update to {} (close & launch new build)", path.display()),
+                            format!(
+                                "Downloaded update to {} (close & launch new build)",
+                                path.display()
+                            ),
                             false,
                         ));
                     }
                     Err(e) => {
-                        this.app_msg = Some((crate::backend::jellyfin::user_facing_error(&e), true));
+                        this.app_msg =
+                            Some((crate::backend::jellyfin::user_facing_error(&e), true));
                     }
                 }
                 cx.notify();
@@ -589,7 +618,12 @@ impl SettingsModal {
         .detach();
     }
 
-    fn update_slider_from_x(&mut self, slider: ThemeSlider, mouse_x: Pixels, cx: &mut Context<Self>) {
+    fn update_slider_from_x(
+        &mut self,
+        slider: ThemeSlider,
+        mouse_x: Pixels,
+        cx: &mut Context<Self>,
+    ) {
         let (bounds, min_pct, max_pct) = match slider {
             ThemeSlider::Contrast => (self.contrast_slider_bounds.get(), 50.0_f32, 125.0_f32),
             ThemeSlider::GlassOpacity => (self.glass_slider_bounds.get(), 35.0_f32, 100.0_f32),
@@ -616,10 +650,18 @@ impl SettingsModal {
             ThemeSlider::Contrast => self.app_state.read(cx).theme_prefs.contrast_pct,
             ThemeSlider::GlassOpacity => self.app_state.read(cx).theme_prefs.glass_opacity_pct,
             ThemeSlider::HomeHeroHeight => {
-                self.app_state.read(cx).home_prefs.normalized().home_hero_height_pct
+                self.app_state
+                    .read(cx)
+                    .home_prefs
+                    .normalized()
+                    .home_hero_height_pct
             }
             ThemeSlider::DetailsHeroHeight => {
-                self.app_state.read(cx).home_prefs.normalized().details_hero_height_pct
+                self.app_state
+                    .read(cx)
+                    .home_prefs
+                    .normalized()
+                    .details_hero_height_pct
             }
         };
         if next_val != current {
@@ -656,7 +698,12 @@ impl SettingsModal {
     }
 
     fn save_custom_theme_from_creator(&mut self, cx: &mut Context<Self>) {
-        let raw_name = self.custom_theme_name_input.read(cx).text().trim().to_string();
+        let raw_name = self
+            .custom_theme_name_input
+            .read(cx)
+            .text()
+            .trim()
+            .to_string();
         let name = if raw_name.is_empty() {
             "Custom Theme".to_string()
         } else {
@@ -745,17 +792,25 @@ impl SettingsModal {
                                         .hover(|s| s.bg(colors::pill_hover()))
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.app_state.update(cx, |s, cx| match slider_kind {
-                                                ThemeSlider::HomeHeroHeight => {
-                                                    s.set_home_hero_height_pct(HERO_HEIGHT_PCT_DEFAULT, cx)
-                                                }
-                                                ThemeSlider::DetailsHeroHeight => {
-                                                    s.set_details_hero_height_pct(HERO_HEIGHT_PCT_DEFAULT, cx)
-                                                }
+                                                ThemeSlider::HomeHeroHeight => s
+                                                    .set_home_hero_height_pct(
+                                                        HERO_HEIGHT_PCT_DEFAULT,
+                                                        cx,
+                                                    ),
+                                                ThemeSlider::DetailsHeroHeight => s
+                                                    .set_details_hero_height_pct(
+                                                        HERO_HEIGHT_PCT_DEFAULT,
+                                                        cx,
+                                                    ),
                                                 _ => {}
                                             });
                                             this.flash_saved(cx);
                                         }))
-                                        .child(icon(IconName::RotateCcw, metrics.s(11.), colors::text_muted())),
+                                        .child(icon(
+                                            IconName::RotateCcw,
+                                            metrics.s(11.),
+                                            colors::text_muted(),
+                                        )),
                                 )
                             }),
                     )
@@ -816,10 +871,7 @@ impl SettingsModal {
                                     .border_color(colors::border_faint())
                                     .overflow_hidden()
                                     .child(
-                                        div()
-                                            .h_full()
-                                            .w(gpui::relative(frac))
-                                            .bg(colors::accent()),
+                                        div().h_full().w(gpui::relative(frac)).bg(colors::accent()),
                                     ),
                             )
                             .child(
@@ -3799,7 +3851,7 @@ impl Render for SettingsModal {
                                                     .text_size(px(metrics.t(11.)))
                                                     .text_color(colors::text_muted())
                                                     .child(if is_inbuilt_mode {
-                                                        "Streams video directly inside the CrustyFin window using libmpv with integrated seek, audio, and subtitle controls."
+                                                        "Streams video directly inside the Jadua Media window using libmpv with integrated seek, audio, and subtitle controls."
                                                     } else {
                                                         "Launches an external player installed on your machine (MPV, VLC, MPC-HC, PotPlayer, IINA, or a custom binary)."
                                                     }),
@@ -5370,7 +5422,10 @@ fn series_intro_row(
     cx: &mut Context<SettingsModal>,
 ) -> impl IntoElement {
     let set_choice = |series_id: String, auto_skip: Option<bool>| {
-        move |this: &mut SettingsModal, _: &gpui::ClickEvent, _: &mut Window, cx: &mut Context<SettingsModal>| {
+        move |this: &mut SettingsModal,
+              _: &gpui::ClickEvent,
+              _: &mut Window,
+              cx: &mut Context<SettingsModal>| {
             this.app_state.update(cx, |s, cx| {
                 match auto_skip {
                     Some(v) => {
@@ -5424,7 +5479,10 @@ fn series_intro_row(
         ))
         .child(
             div()
-                .id(SharedString::from(format!("st-intro-show-rm-{}", series_id)))
+                .id(SharedString::from(format!(
+                    "st-intro-show-rm-{}",
+                    series_id
+                )))
                 .cursor(CursorStyle::PointingHand)
                 .size(px(26.))
                 .rounded(px(6.))

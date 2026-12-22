@@ -14,8 +14,8 @@ use gpui::{App, AsyncApp, Entity, WeakEntity, Window};
 
 use crate::backend::inbuilt_player::PlayerSnapshot;
 use crate::backend::models::MediaItem;
-use crate::ui::components::inbuilt_player_view::InbuiltPipView;
 use crate::ui::app_state::{CrustyFinState, compute_next_music_index};
+use crate::ui::components::inbuilt_player_view::InbuiltPipView;
 
 /// How often the panel is brought up to date while something plays.
 const PLAYING_TICK: Duration = Duration::from_millis(500);

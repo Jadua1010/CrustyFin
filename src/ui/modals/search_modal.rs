@@ -1,8 +1,8 @@
+use crate::ui::widgets::ellipsis_text::ellipsis;
 use gpui::{
     AnimationExt, AppContext, Context, CursorStyle, Entity, Focusable, IntoElement, KeyDownEvent,
     ObjectFit, SharedString, SharedUri, Subscription, Window, div, img, prelude::*, px,
 };
-use crate::ui::widgets::ellipsis_text::ellipsis;
 use std::collections::HashSet;
 
 use crate::backend::models::MediaItem;

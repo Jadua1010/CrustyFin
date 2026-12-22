@@ -1,8 +1,8 @@
+use crate::ui::widgets::ellipsis_text::ellipsis;
 use gpui::{
     CursorStyle, Entity, IntoElement, MouseButton, SharedString, div, linear_color_stop,
     linear_gradient, prelude::*, px,
 };
-use crate::ui::widgets::ellipsis_text::ellipsis;
 
 use crate::ui::app_state::{
     CatalogFilterMode, ContextMenuState, CrustyFinState, HomeRow, collect_sorted_genres,
@@ -11,9 +11,7 @@ use crate::ui::app_state::{
 use crate::ui::components::catalog_movies::{filter_pill, genre_pill, render_sort_dropdown};
 use crate::ui::components::continue_watching::remove_from_row_button;
 use crate::ui::icons::{IconName, icon};
-use crate::ui::theme::{
-    DisplayMetrics, colors, hover_glow, hover_pill_layer, lerp_hsla, radii,
-};
+use crate::ui::theme::{DisplayMetrics, colors, hover_glow, hover_pill_layer, lerp_hsla, radii};
 use crate::ui::transitions;
 use crate::ui::widgets::cover_image::cover_img;
 use crate::ui::widgets::media_card::render_poster_card_scaled;

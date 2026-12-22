@@ -104,7 +104,10 @@ pub fn virtual_grid(
     let (top_pad, bottom_pad) = if built == (0..rows) {
         (0.0, 0.0)
     } else {
-        (built.start as f32 * stride, (rows - built.end) as f32 * stride)
+        (
+            built.start as f32 * stride,
+            (rows - built.end) as f32 * stride,
+        )
     };
     let first = built.start * cols as usize;
     let end = (built.end * cols as usize).min(count);
@@ -114,7 +117,9 @@ pub fn virtual_grid(
         .w_full()
         .flex()
         .flex_col()
-        .when(top_pad > 0.0, |d| d.child(div().flex_shrink_0().h(px(top_pad))))
+        .when(top_pad > 0.0, |d| {
+            d.child(div().flex_shrink_0().h(px(top_pad)))
+        })
         .child(
             div()
                 .relative()
@@ -137,7 +142,14 @@ pub fn virtual_grid(
                                 window.request_animation_frame();
                             }
                             MEASURED.with_borrow_mut(|m| {
-                                m.insert(id, Measured { content_top, stride, cols });
+                                m.insert(
+                                    id,
+                                    Measured {
+                                        content_top,
+                                        stride,
+                                        cols,
+                                    },
+                                );
                             });
                         },
                         |_, _, _, _| {},
@@ -148,7 +160,9 @@ pub fn virtual_grid(
                     .size_full(),
                 ),
         )
-        .when(bottom_pad > 0.0, |d| d.child(div().flex_shrink_0().h(px(bottom_pad))))
+        .when(bottom_pad > 0.0, |d| {
+            d.child(div().flex_shrink_0().h(px(bottom_pad)))
+        })
 }
 
 /// The page's scroll offset as laid out, for a canvas's prepaint. It can differ from the offset
@@ -160,7 +174,8 @@ fn laid_out_scroll_y(window: &gpui::Window) -> f32 {
 /// Whether a measured section is far enough off screen to stand in a spacer: more than half a
 /// window beyond either edge, and measured at this window size (Home's hero follows the height).
 fn section_is_far(m: Option<Section>, scroll_y: f32, viewport_h: f32, viewport_w: f32) -> bool {
-    let Some(m) = m.filter(|m| m.viewport_w == viewport_w && m.viewport_h == viewport_h && m.height > 0.0)
+    let Some(m) =
+        m.filter(|m| m.viewport_w == viewport_w && m.viewport_h == viewport_h && m.height > 0.0)
     else {
         return false;
     };
@@ -251,7 +266,14 @@ pub fn lazy_section(key: SharedString, build: impl FnOnce() -> AnyElement) -> An
 /// Which of `count` items, `stride` apart with `pad` of padding on each side and `gap` between
 /// them, a strip `width` wide and scrolled to `offset_x` (zero or negative) should build.
 /// Everything until it has a width.
-fn strip_range(width: f32, offset_x: f32, count: usize, pad: f32, stride: f32, gap: f32) -> Range<usize> {
+fn strip_range(
+    width: f32,
+    offset_x: f32,
+    count: usize,
+    pad: f32,
+    stride: f32,
+    gap: f32,
+) -> Range<usize> {
     if width <= 0.0 || stride <= 0.0 || count == 0 {
         return 0..count;
     }
@@ -282,7 +304,14 @@ pub fn strip_items(
     // the window's width this frame is never narrower: building for it covers what will show.
     let (_, _, viewport_w) = FRAME.get();
     let width = f32::from(handle.bounds().size.width).max(viewport_w);
-    let range = strip_range(width, f32::from(handle.offset().x), count, lead, stride, gap);
+    let range = strip_range(
+        width,
+        f32::from(handle.offset().x),
+        count,
+        lead,
+        stride,
+        gap,
+    );
     let mut out = Vec::with_capacity(range.len() + 2);
     if range.start > 0 {
         out.push(spacer_w(range.start as f32 * stride - gap));
@@ -327,7 +356,12 @@ mod tests {
     #[test]
     fn sections_stand_in_only_when_far_and_measured_at_this_width() {
         let m = |top: f32| {
-            Some(Section { content_top: top, height: 400.0, viewport_w: 1440.0, viewport_h: 900.0 })
+            Some(Section {
+                content_top: top,
+                height: 400.0,
+                viewport_w: 1440.0,
+                viewport_h: 900.0,
+            })
         };
         // Window 900 tall: a section starting at 1300 is within half a window below.
         assert!(!section_is_far(m(1300.0), 0.0, 900.0, 1440.0));
@@ -342,14 +376,22 @@ mod tests {
     }
 
     fn m(content_top: f32, stride: f32) -> Option<Measured> {
-        Some(Measured { content_top, stride, cols: 6 })
+        Some(Measured {
+            content_top,
+            stride,
+            cols: 6,
+        })
     }
 
     #[test]
     fn builds_everything_until_measured() {
         assert_eq!(rows_to_build(None, 6, 40, 0.0, 900.0), 0..40);
         // A new column count changes the row height: measure again.
-        let other_cols = Some(Measured { content_top: 200.0, stride: 400.0, cols: 5 });
+        let other_cols = Some(Measured {
+            content_top: 200.0,
+            stride: 400.0,
+            cols: 5,
+        });
         assert_eq!(rows_to_build(other_cols, 6, 40, 0.0, 900.0), 0..40);
     }
 
@@ -360,7 +402,10 @@ mod tests {
         // Scrolled 4000 px: rows 9 to 11 are on screen.
         assert_eq!(rows_to_build(m(200.0, 400.0), 6, 40, -4000.0, 900.0), 8..13);
         // Near the end the range stops at the last row.
-        assert_eq!(rows_to_build(m(200.0, 400.0), 6, 40, -15600.0, 900.0), 37..40);
+        assert_eq!(
+            rows_to_build(m(200.0, 400.0), 6, 40, -15600.0, 900.0),
+            37..40
+        );
     }
 
     #[test]

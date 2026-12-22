@@ -30,7 +30,10 @@ pub fn validate_and_normalize_server_url(raw: &str) -> Result<String, String> {
     if normalized.is_empty() {
         return Err("Server URL cannot be empty".to_string());
     }
-    if normalized.chars().any(|c| c.is_control() || c.is_whitespace()) {
+    if normalized
+        .chars()
+        .any(|c| c.is_control() || c.is_whitespace())
+    {
         return Err("Server URL must not contain whitespace or control characters".to_string());
     }
     let parsed = url::Url::parse(&normalized).map_err(|e| format!("Invalid server URL: {}", e))?;
@@ -96,9 +99,10 @@ pub fn validate_dual_endpoints(
         (None, Some(first))
     };
     if let (Some(l), Some(r)) = (&local_ep, &remote_ep)
-        && server_urls_equal(l, r) {
-            remote_ep = None;
-        }
+        && server_urls_equal(l, r)
+    {
+        remote_ep = None;
+    }
     Ok((local_ep, remote_ep))
 }
 
@@ -128,16 +132,17 @@ pub fn validate_remote_image_url(raw: &str) -> Result<String, String> {
         return Err("Image URL must include a valid host".to_string());
     };
     let lower = host.to_ascii_lowercase();
-    if lower == "localhost"
-        || lower.ends_with(".localhost")
-        || lower == "metadata.google.internal"
+    if lower == "localhost" || lower.ends_with(".localhost") || lower == "metadata.google.internal"
     {
         return Err("Refusing loopback or metadata image URL host".to_string());
     }
-    if let Ok(ip) = host.trim_matches(|c| c == '[' || c == ']').parse::<IpAddr>()
-        && is_blocked_ssrf_ip(ip) {
-            return Err("Refusing loopback, link-local, or unspecified IP image URL".to_string());
-        }
+    if let Ok(ip) = host
+        .trim_matches(|c| c == '[' || c == ']')
+        .parse::<IpAddr>()
+        && is_blocked_ssrf_ip(ip)
+    {
+        return Err("Refusing loopback, link-local, or unspecified IP image URL".to_string());
+    }
     Ok(parsed.to_string())
 }
 
@@ -145,9 +150,7 @@ fn is_blocked_ssrf_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => v4.is_loopback() || v4.is_link_local() || v4.is_unspecified(),
         IpAddr::V6(v6) => {
-            v6.is_loopback()
-                || v6.is_unspecified()
-                || ((v6.segments()[0] & 0xffc0) == 0xfe80)
+            v6.is_loopback() || v6.is_unspecified() || ((v6.segments()[0] & 0xffc0) == 0xfe80)
         }
     }
 }
@@ -186,7 +189,9 @@ pub fn redact_secrets_in_text(text: &str) -> String {
 
 /// Query parameters that carry a Jellyfin access token (`api_key`, `ApiKey`, `token`).
 pub fn is_token_query_key(key: &str) -> bool {
-    key.eq_ignore_ascii_case("api_key") || key.eq_ignore_ascii_case("apikey") || key.eq_ignore_ascii_case("token")
+    key.eq_ignore_ascii_case("api_key")
+        || key.eq_ignore_ascii_case("apikey")
+        || key.eq_ignore_ascii_case("token")
 }
 
 /// Strip sensitive `api_key` / `ApiKey` / `token` query parameters from a URL string.
@@ -333,9 +338,10 @@ pub fn client_host_label() -> Option<String> {
 /// instead of registering duplicate Jellyfin devices.
 pub fn client_device_id(fallback_server_url: &str) -> String {
     if let Some(id) = CLIENT_DEVICE_ID.get()
-        && !id.is_empty() {
-            return id.clone();
-        }
+        && !id.is_empty()
+    {
+        return id.clone();
+    }
     if let Some(host) = client_host_label() {
         return format!(
             "{}-{}",
@@ -396,7 +402,11 @@ pub fn is_probable_local_url(url: &str) -> bool {
 /// Derive a deterministic per-server-endpoint identifier.
 pub fn device_id_for_server(server_url: &str) -> String {
     let origin = server_origin(server_url).to_ascii_lowercase();
-    format!("{}-{}", client_device_prefix(), fnv1a64_hex(origin.as_bytes()))
+    format!(
+        "{}-{}",
+        client_device_prefix(),
+        fnv1a64_hex(origin.as_bytes())
+    )
 }
 
 /// Build a Jellyfin item image URL.
@@ -472,7 +482,12 @@ pub fn build_stream_url_with_options(
 /// A channel from `/LiveTv/Channels` (asked for with `addCurrentProgram=true`).
 pub fn normalize_live_tv_channel(v: &Value, server_url: &str) -> Option<LiveTvChannel> {
     let id = v["Id"].as_str().filter(|s| !s.is_empty())?.to_string();
-    let text = |x: &Value| x.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    let text = |x: &Value| {
+        x.as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
     let logo_url = v["ImageTags"]["Primary"]
         .as_str()
         .map(|tag| build_image_url(server_url, &id, "Primary", Some(tag), Some(300), Some(90)))
@@ -539,10 +554,17 @@ pub fn live_stream_from_playback_info(
             query.join("&")
         )
     } else {
-        let path = src["TranscodingUrl"].as_str().filter(|p| p.starts_with('/'))?;
+        let path = src["TranscodingUrl"]
+            .as_str()
+            .filter(|p| p.starts_with('/'))?;
         format!("{clean}{path}")
     };
-    Some(LiveStreamInfo { media_source_id, live_stream_id, play_session_id, url })
+    Some(LiveStreamInfo {
+        media_source_id,
+        live_stream_id,
+        play_session_id,
+        url,
+    })
 }
 
 /// URL of a subtitle stream the server delivers on its own (an external `.srt`/`.ass` file next
@@ -602,7 +624,10 @@ pub fn plain_text_overview(raw: &str) -> String {
         out.push_str(&rest[..lt]);
         let after = &rest[lt + 1..];
         let is_tag = after.starts_with(|c: char| c.is_ascii_alphabetic() || c == '/' || c == '!');
-        match after.find('>').filter(|&gt| is_tag && gt <= 200 && !after[..gt].contains('<')) {
+        match after
+            .find('>')
+            .filter(|&gt| is_tag && gt <= 200 && !after[..gt].contains('<'))
+        {
             Some(gt) => {
                 let name = after[..gt]
                     .trim_start_matches('/')
@@ -630,9 +655,11 @@ pub fn plain_text_overview(raw: &str) -> String {
         .replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&amp;", "&");
-    let decoded = ["[i]", "[/i]", "[b]", "[/b]", "[u]", "[/u]", "[I]", "[/I]", "[B]", "[/B]", "[U]", "[/U]"]
-        .iter()
-        .fold(decoded, |s, tag| s.replace(tag, ""));
+    let decoded = [
+        "[i]", "[/i]", "[b]", "[/b]", "[u]", "[/u]", "[I]", "[/I]", "[B]", "[/B]", "[U]", "[/U]",
+    ]
+    .iter()
+    .fold(decoded, |s, tag| s.replace(tag, ""));
     // Trim each line and allow at most one blank line between paragraphs.
     let mut cleaned = String::with_capacity(decoded.len());
     let mut blank_run = 0;
@@ -655,24 +682,64 @@ pub fn plain_text_overview(raw: &str) -> String {
 
 pub fn normalize_jellyfin_item(item: &Value, server_url: &str) -> MediaItem {
     let clean_server = normalize_server_url(server_url);
-    let id = item["Id"].as_str().or(item["id"].as_str()).unwrap_or_default().to_string();
-    let name = item["Name"].as_str().or(item["name"].as_str()).unwrap_or("Untitled").to_string();
-    let media_type = item["Type"].as_str().or(item["item_type"].as_str()).map(|s| s.to_string());
-    let series_name = item["SeriesName"].as_str().or(item["series_name"].as_str()).map(|s| s.to_string());
-    let series_id = item["SeriesId"].as_str().or(item["series_id"].as_str()).map(|s| s.to_string());
+    let id = item["Id"]
+        .as_str()
+        .or(item["id"].as_str())
+        .unwrap_or_default()
+        .to_string();
+    let name = item["Name"]
+        .as_str()
+        .or(item["name"].as_str())
+        .unwrap_or("Untitled")
+        .to_string();
+    let media_type = item["Type"]
+        .as_str()
+        .or(item["item_type"].as_str())
+        .map(|s| s.to_string());
+    let series_name = item["SeriesName"]
+        .as_str()
+        .or(item["series_name"].as_str())
+        .map(|s| s.to_string());
+    let series_id = item["SeriesId"]
+        .as_str()
+        .or(item["series_id"].as_str())
+        .map(|s| s.to_string());
     let season_id = item["SeasonId"].as_str().map(|s| s.to_string());
     let season_number = item["SeasonNumber"]
         .as_i64()
         .or(item["season_number"].as_i64())
         .or(item["ParentIndexNumber"].as_i64())
         .map(|n| n as i32);
-    let episode_number = item["IndexNumber"].as_i64().or(item["episode_number"].as_i64()).map(|n| n as i32);
-    let album_artist = item["AlbumArtist"].as_str().or(item["album_artist"].as_str()).map(|s| s.to_string());
-    let year = item["ProductionYear"].as_i64().or(item["year"].as_i64()).unwrap_or(0) as i32;
-    let overview = plain_text_overview(item["Overview"].as_str().or(item["overview"].as_str()).unwrap_or_default());
-    let original_title = item["OriginalTitle"].as_str().or(item["original_title"].as_str()).map(|s| s.to_string());
-    let date_created = item["DateCreated"].as_str().or(item["date_created"].as_str()).map(|s| s.to_string());
-    let premiere_date = item["PremiereDate"].as_str().or(item["premiere_date"].as_str()).map(|s| s.to_string());
+    let episode_number = item["IndexNumber"]
+        .as_i64()
+        .or(item["episode_number"].as_i64())
+        .map(|n| n as i32);
+    let album_artist = item["AlbumArtist"]
+        .as_str()
+        .or(item["album_artist"].as_str())
+        .map(|s| s.to_string());
+    let year = item["ProductionYear"]
+        .as_i64()
+        .or(item["year"].as_i64())
+        .unwrap_or(0) as i32;
+    let overview = plain_text_overview(
+        item["Overview"]
+            .as_str()
+            .or(item["overview"].as_str())
+            .unwrap_or_default(),
+    );
+    let original_title = item["OriginalTitle"]
+        .as_str()
+        .or(item["original_title"].as_str())
+        .map(|s| s.to_string());
+    let date_created = item["DateCreated"]
+        .as_str()
+        .or(item["date_created"].as_str())
+        .map(|s| s.to_string());
+    let premiere_date = item["PremiereDate"]
+        .as_str()
+        .or(item["premiere_date"].as_str())
+        .map(|s| s.to_string());
     let community_rating = item["CommunityRating"].as_f64().map(|f| f as f32);
     let official_rating = item["OfficialRating"].as_str().map(|s| s.to_string());
 
@@ -715,12 +782,18 @@ pub fn normalize_jellyfin_item(item: &Value, server_url: &str) -> MediaItem {
 
     // Image tags & URLs
     let image_tags = &item["ImageTags"];
-    let primary_tag = image_tags["Primary"].as_str().or(item["PrimaryImageTag"].as_str());
+    let primary_tag = image_tags["Primary"]
+        .as_str()
+        .or(item["PrimaryImageTag"].as_str());
     let backdrop_tags = item["BackdropImageTags"].as_array();
     let has_empty_backdrop_tags = backdrop_tags.is_some_and(|arr| arr.is_empty());
-    let first_backdrop_tag = backdrop_tags.and_then(|arr| arr.first()).and_then(|v| v.as_str());
+    let first_backdrop_tag = backdrop_tags
+        .and_then(|arr| arr.first())
+        .and_then(|v| v.as_str());
     let parent_backdrop_tags = item["ParentBackdropImageTags"].as_array();
-    let first_parent_backdrop_tag = parent_backdrop_tags.and_then(|arr| arr.first()).and_then(|v| v.as_str());
+    let first_parent_backdrop_tag = parent_backdrop_tags
+        .and_then(|arr| arr.first())
+        .and_then(|v| v.as_str());
     let parent_backdrop_id = item["ParentBackdropItemId"]
         .as_str()
         .or(item["parent_backdrop_item_id"].as_str());
@@ -748,7 +821,14 @@ pub fn normalize_jellyfin_item(item: &Value, server_url: &str) -> MediaItem {
     let album_primary_tag = item["AlbumPrimaryImageTag"].as_str();
 
     let poster_url = if let Some(tag) = primary_tag {
-        build_image_url(&clean_server, &id, "Primary", Some(tag), Some(340), Some(90))
+        build_image_url(
+            &clean_server,
+            &id,
+            "Primary",
+            Some(tag),
+            Some(340),
+            Some(90),
+        )
     } else if let Some(sid) = &series_id {
         build_image_url(&clean_server, sid, "Primary", None, Some(340), Some(90))
     } else if let Some(aid) = album_id_ref {
@@ -765,7 +845,14 @@ pub fn normalize_jellyfin_item(item: &Value, server_url: &str) -> MediaItem {
     };
 
     let backdrop_url = if let Some(tag) = first_backdrop_tag {
-        build_image_url(&clean_server, &id, "Backdrop/0", Some(tag), Some(1920), Some(85))
+        build_image_url(
+            &clean_server,
+            &id,
+            "Backdrop/0",
+            Some(tag),
+            Some(1920),
+            Some(85),
+        )
     } else if let Some(p_id) = parent_backdrop_id {
         build_image_url(
             &clean_server,
@@ -794,16 +881,47 @@ pub fn normalize_jellyfin_item(item: &Value, server_url: &str) -> MediaItem {
     };
 
     let logo_url = if let Some(tag) = logo_tag {
-        Some(build_image_url(&clean_server, &id, "Logo", Some(tag), Some(800), Some(90)))
-    } else { parent_logo_id.map(|p_id| build_image_url(&clean_server, p_id, "Logo", None, Some(800), Some(90))) };
+        Some(build_image_url(
+            &clean_server,
+            &id,
+            "Logo",
+            Some(tag),
+            Some(800),
+            Some(90),
+        ))
+    } else {
+        parent_logo_id
+            .map(|p_id| build_image_url(&clean_server, p_id, "Logo", None, Some(800), Some(90)))
+    };
 
     let thumb_url = if let Some(tag) = thumb_tag {
-        Some(build_image_url(&clean_server, &id, "Thumb", Some(tag), Some(1920), Some(90)))
+        Some(build_image_url(
+            &clean_server,
+            &id,
+            "Thumb",
+            Some(tag),
+            Some(1920),
+            Some(90),
+        ))
     } else if is_episode && primary_tag.is_some() {
         // In Jellyfin, an Episode's Primary image IS the 16:9 episode thumbnail frame!
-        Some(build_image_url(&clean_server, &id, "Primary", primary_tag, Some(800), Some(90)))
+        Some(build_image_url(
+            &clean_server,
+            &id,
+            "Primary",
+            primary_tag,
+            Some(800),
+            Some(90),
+        ))
     } else if let Some(p_id) = parent_thumb_id {
-        Some(build_image_url(&clean_server, p_id, "Thumb", parent_thumb_tag, Some(1920), Some(90)))
+        Some(build_image_url(
+            &clean_server,
+            p_id,
+            "Thumb",
+            parent_thumb_tag,
+            Some(1920),
+            Some(90),
+        ))
     } else if is_episode {
         Some(poster_url.clone())
     } else {
@@ -840,10 +958,22 @@ pub fn normalize_jellyfin_item(item: &Value, server_url: &str) -> MediaItem {
 
             if stream_type.eq_ignore_ascii_case("Video") {
                 let vr = s["VideoRange"].as_str().unwrap_or_default().to_uppercase();
-                let vrt = s["VideoRangeType"].as_str().unwrap_or_default().to_uppercase();
-                let dt = s["DisplayTitle"].as_str().unwrap_or_default().to_uppercase();
-                let ct = s["ColorTransfer"].as_str().unwrap_or_default().to_lowercase();
-                let cp = s["ColorPrimaries"].as_str().unwrap_or_default().to_lowercase();
+                let vrt = s["VideoRangeType"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_uppercase();
+                let dt = s["DisplayTitle"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_uppercase();
+                let ct = s["ColorTransfer"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_lowercase();
+                let cp = s["ColorPrimaries"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_lowercase();
                 let has_dovi_title = s["VideoDoViTitle"].as_str().is_some();
                 let is_hdr_flag = s["IsHDR"].as_bool().unwrap_or(false);
 
@@ -870,40 +1000,54 @@ pub fn normalize_jellyfin_item(item: &Value, server_url: &str) -> MediaItem {
                     || dt.contains("2160P")
                     || dt.contains("UHD");
 
-                let is_1440p = !is_4k && (
-                    width.map(|w| w >= 2400).unwrap_or(false)
-                    || height.map(|h| h >= 1350).unwrap_or(false)
-                    || dt.contains("1440P")
-                    || dt.contains("2K")
-                );
+                let is_1440p = !is_4k
+                    && (width.map(|w| w >= 2400).unwrap_or(false)
+                        || height.map(|h| h >= 1350).unwrap_or(false)
+                        || dt.contains("1440P")
+                        || dt.contains("2K"));
 
-                let is_1080p = !is_4k && !is_1440p && (
-                    width.map(|w| w >= 1600).unwrap_or(false)
-                    || height.map(|h| h >= 900).unwrap_or(false)
-                    || dt.contains("1080P")
-                    || dt.contains("FHD")
-                );
+                let is_1080p = !is_4k
+                    && !is_1440p
+                    && (width.map(|w| w >= 1600).unwrap_or(false)
+                        || height.map(|h| h >= 900).unwrap_or(false)
+                        || dt.contains("1080P")
+                        || dt.contains("FHD"));
 
-                let is_720p = !is_4k && !is_1440p && !is_1080p && (
-                    width.map(|w| w >= 1100).unwrap_or(false)
-                    || height.map(|h| h >= 650).unwrap_or(false)
-                    || dt.contains("720P")
-                    || dt.contains("HD")
-                );
+                let is_720p = !is_4k
+                    && !is_1440p
+                    && !is_1080p
+                    && (width.map(|w| w >= 1100).unwrap_or(false)
+                        || height.map(|h| h >= 650).unwrap_or(false)
+                        || dt.contains("720P")
+                        || dt.contains("HD"));
 
-                let is_480p = !is_4k && !is_1440p && !is_1080p && !is_720p && (
-                    width.map(|w| w > 0).unwrap_or(false)
-                    || height.map(|h| h > 0).unwrap_or(false)
-                    || dt.contains("480P")
-                    || dt.contains("SD")
-                );
+                let is_480p = !is_4k
+                    && !is_1440p
+                    && !is_1080p
+                    && !is_720p
+                    && (width.map(|w| w > 0).unwrap_or(false)
+                        || height.map(|h| h > 0).unwrap_or(false)
+                        || dt.contains("480P")
+                        || dt.contains("SD"));
 
                 let candidate_res = if is_4k {
-                    if is_hdr { "4K HDR".to_string() } else { "4K".to_string() }
+                    if is_hdr {
+                        "4K HDR".to_string()
+                    } else {
+                        "4K".to_string()
+                    }
                 } else if is_1440p {
-                    if is_hdr { "1440p HDR".to_string() } else { "1440p".to_string() }
+                    if is_hdr {
+                        "1440p HDR".to_string()
+                    } else {
+                        "1440p".to_string()
+                    }
                 } else if is_1080p {
-                    if is_hdr { "1080p HDR".to_string() } else { "1080p".to_string() }
+                    if is_hdr {
+                        "1080p HDR".to_string()
+                    } else {
+                        "1080p".to_string()
+                    }
                 } else if is_720p {
                     "720p".to_string()
                 } else if is_480p {
@@ -916,9 +1060,9 @@ pub fn normalize_jellyfin_item(item: &Value, server_url: &str) -> MediaItem {
                     && (resolution.is_empty()
                         || candidate_res.starts_with("4K")
                         || (candidate_res.starts_with("1080p") && !resolution.starts_with("4K")))
-                    {
-                        resolution = candidate_res;
-                    }
+                {
+                    resolution = candidate_res;
+                }
             }
 
             if stream_type.eq_ignore_ascii_case("Audio") && audio_codec == "AAC Stereo" {
@@ -1001,20 +1145,38 @@ pub fn normalize_jellyfin_item(item: &Value, server_url: &str) -> MediaItem {
         }
     }
 
-    if media_streams.is_empty() && !media_sources.is_empty()
+    if media_streams.is_empty()
+        && !media_sources.is_empty()
         && let Some(first_src) = media_sources.first()
-            && !first_src.media_streams.is_empty() {
-                media_streams = first_src.media_streams.clone();
-            }
+        && !first_src.media_streams.is_empty()
+    {
+        media_streams = first_src.media_streams.clone();
+    }
 
-    if resolution.is_empty() && (is_episode || media_type.as_deref().map(|t| t.eq_ignore_ascii_case("Movie")).unwrap_or(false)) {
+    if resolution.is_empty()
+        && (is_episode
+            || media_type
+                .as_deref()
+                .map(|t| t.eq_ignore_ascii_case("Movie"))
+                .unwrap_or(false))
+    {
         let top_w = item["Width"].as_i64().map(|w| w as i32);
         let top_h = item["Height"].as_i64().map(|h| h as i32);
         if top_w.is_some() || top_h.is_some() {
-            let is_4k = top_w.map(|w| w >= 3200).unwrap_or(false) || top_h.map(|h| h >= 1800).unwrap_or(false);
-            let is_1080p = !is_4k && (top_w.map(|w| w >= 1600).unwrap_or(false) || top_h.map(|h| h >= 900).unwrap_or(false));
-            let is_720p = !is_4k && !is_1080p && (top_w.map(|w| w >= 1100).unwrap_or(false) || top_h.map(|h| h >= 650).unwrap_or(false));
-            let is_480p = !is_4k && !is_1080p && !is_720p && (top_w.map(|w| w >= 640).unwrap_or(false) || top_h.map(|h| h >= 420).unwrap_or(false));
+            let is_4k = top_w.map(|w| w >= 3200).unwrap_or(false)
+                || top_h.map(|h| h >= 1800).unwrap_or(false);
+            let is_1080p = !is_4k
+                && (top_w.map(|w| w >= 1600).unwrap_or(false)
+                    || top_h.map(|h| h >= 900).unwrap_or(false));
+            let is_720p = !is_4k
+                && !is_1080p
+                && (top_w.map(|w| w >= 1100).unwrap_or(false)
+                    || top_h.map(|h| h >= 650).unwrap_or(false));
+            let is_480p = !is_4k
+                && !is_1080p
+                && !is_720p
+                && (top_w.map(|w| w >= 640).unwrap_or(false)
+                    || top_h.map(|h| h >= 420).unwrap_or(false));
             if is_4k {
                 resolution = "4K".to_string();
             } else if is_1080p {
@@ -1088,7 +1250,11 @@ pub fn normalize_jellyfin_item(item: &Value, server_url: &str) -> MediaItem {
         playback_position_seconds,
         total_duration_seconds,
         overview,
-        tagline: item["Taglines"].as_array().and_then(|a| a.first()).and_then(|v| v.as_str()).map(|s| s.to_string()),
+        tagline: item["Taglines"]
+            .as_array()
+            .and_then(|a| a.first())
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string()),
         original_title,
         genres,
         backdrop_url,
@@ -1102,12 +1268,28 @@ pub fn normalize_jellyfin_item(item: &Value, server_url: &str) -> MediaItem {
         direct_play_supported: true,
         media_type,
         stream_url: None,
-        media_sources: if media_sources.is_empty() { None } else { Some(media_sources) },
-        media_streams: if media_streams.is_empty() { None } else { Some(media_streams) },
-        people: if people.is_empty() { None } else { Some(people) },
+        media_sources: if media_sources.is_empty() {
+            None
+        } else {
+            Some(media_sources)
+        },
+        media_streams: if media_streams.is_empty() {
+            None
+        } else {
+            Some(media_streams)
+        },
+        people: if people.is_empty() {
+            None
+        } else {
+            Some(people)
+        },
         community_rating,
         official_rating,
-        production_locations: if production_locations.is_empty() { None } else { Some(production_locations) },
+        production_locations: if production_locations.is_empty() {
+            None
+        } else {
+            Some(production_locations)
+        },
         date_created,
         premiere_date,
         album: item["Album"].as_str().map(|s| s.to_string()),
@@ -1151,12 +1333,31 @@ pub fn normalize_season_item(season: &Value, server_url: &str) -> SeasonItem {
     let series_id = season["SeriesId"].as_str().unwrap_or_default().to_string();
     let series_name = season["SeriesName"].as_str().map(|s| s.to_string());
     // Unknown seasons must never be merged with Season 1 or specials (0).
-    let season_number = season["IndexNumber"].as_i64().and_then(|n| i32::try_from(n).ok()).unwrap_or(-1);
+    let season_number = season["IndexNumber"]
+        .as_i64()
+        .and_then(|n| i32::try_from(n).ok())
+        .unwrap_or(-1);
     let overview = season["Overview"].as_str().map(plain_text_overview);
     let is_played = season["UserData"]["Played"].as_bool();
-    let primary_image_tag = season["ImageTags"]["Primary"].as_str().map(|s| s.to_string());
-    let poster_url = Some(build_image_url(&clean, &id, "Primary", primary_image_tag.as_deref(), Some(600), Some(90)));
-    let backdrop_url = Some(build_image_url(&clean, &series_id, "Backdrop/0", None, Some(1920), Some(85)));
+    let primary_image_tag = season["ImageTags"]["Primary"]
+        .as_str()
+        .map(|s| s.to_string());
+    let poster_url = Some(build_image_url(
+        &clean,
+        &id,
+        "Primary",
+        primary_image_tag.as_deref(),
+        Some(600),
+        Some(90),
+    ));
+    let backdrop_url = Some(build_image_url(
+        &clean,
+        &series_id,
+        "Backdrop/0",
+        None,
+        Some(1920),
+        Some(85),
+    ));
 
     SeasonItem {
         origin_user_id: None,
@@ -1197,12 +1398,19 @@ mod tests {
         .unwrap();
         assert_eq!(ch.name, "BBC One");
         assert_eq!(ch.number.as_deref(), Some("1"));
-        assert!(ch.logo_url.as_deref().is_some_and(|u| u.contains("/Items/c1/Images/Primary")));
+        assert!(
+            ch.logo_url
+                .as_deref()
+                .is_some_and(|u| u.contains("/Items/c1/Images/Primary"))
+        );
         let prog = ch.program.unwrap();
         assert_eq!(prog.name, "News at Ten");
         assert_eq!(prog.episode_title, None);
         assert_eq!((prog.end.unwrap() - prog.start.unwrap()).num_minutes(), 30);
-        assert!(normalize_live_tv_channel(&serde_json::json!({ "Name": "no id" }), "http://h").is_none());
+        assert!(
+            normalize_live_tv_channel(&serde_json::json!({ "Name": "no id" }), "http://h")
+                .is_none()
+        );
 
         // Direct: the tuner stream, tied to the opened live stream and play session.
         let direct = live_stream_from_playback_info(
@@ -1290,7 +1498,9 @@ mod tests {
         assert!(validate_and_normalize_server_url("https://user:pass@jelly.example.com").is_err());
         assert!(validate_and_normalize_server_url("https://jelly.example.com:99999").is_err());
         assert!(validate_and_normalize_server_url("https://jelly.example.com?q=1").is_err());
-        assert!(!is_probable_local_url("https://user:pass@jelly.example.com"));
+        assert!(!is_probable_local_url(
+            "https://user:pass@jelly.example.com"
+        ));
 
         assert!(validate_remote_image_url("https://image.tmdb.org/t/p/original/abc.jpg").is_ok());
         assert!(validate_remote_image_url("http://127.0.0.1:8096/Items/1/Images/Primary").is_err());
@@ -1298,24 +1508,53 @@ mod tests {
         assert!(validate_remote_image_url("http://[::1]/secret").is_err());
         assert!(validate_remote_image_url("file:///etc/passwd").is_err());
 
-        let redacted = redact_url_token("http://192.168.2.104:8096/Videos/1/stream?Static=true&api_key=SECRET123&MediaSourceId=ms1");
+        let redacted = redact_url_token(
+            "http://192.168.2.104:8096/Videos/1/stream?Static=true&api_key=SECRET123&MediaSourceId=ms1",
+        );
         assert!(!redacted.contains("SECRET123"));
         assert!(redacted.contains("REDACTED"));
-        let stripped = strip_url_api_key("http://192.168.2.104:8096/Videos/1/stream?Static=true&api_key=SECRET123");
+        let stripped = strip_url_api_key(
+            "http://192.168.2.104:8096/Videos/1/stream?Static=true&api_key=SECRET123",
+        );
         assert!(!stripped.contains("SECRET123"));
         assert!(!stripped.contains("api_key"));
         let line = r#"GET http://h/Items/1/Images/Primary?tag=a&api_key=0123abcdEF&x=1 Authorization: MediaBrowser Token="deadbeef99" X-Emby-Token: cafe01 é"#;
         let red = redact_secrets_in_text(line);
-        assert!(!red.contains("0123abcdEF") && !red.contains("deadbeef99") && !red.contains("cafe01"), "{red}");
-        assert!(red.contains("tag=a&api_key=[REDACTED]&x=1") && red.ends_with(" é"), "{red}");
+        assert!(
+            !red.contains("0123abcdEF") && !red.contains("deadbeef99") && !red.contains("cafe01"),
+            "{red}"
+        );
+        assert!(
+            red.contains("tag=a&api_key=[REDACTED]&x=1") && red.ends_with(" é"),
+            "{red}"
+        );
         // Modern `ApiKey` spelling is treated as a secret too.
-        assert!(!redact_url_token("http://h:8096/Videos/1/stream?ApiKey=SECRET123").contains("SECRET123"));
-        assert!(!strip_url_api_key("http://h:8096/Videos/1/stream?apikey=SECRET123").contains("SECRET123"));
+        assert!(
+            !redact_url_token("http://h:8096/Videos/1/stream?ApiKey=SECRET123")
+                .contains("SECRET123")
+        );
+        assert!(
+            !strip_url_api_key("http://h:8096/Videos/1/stream?apikey=SECRET123")
+                .contains("SECRET123")
+        );
         // Image and stream URLs never embed the access token.
-        let img = build_image_url("http://h:8096", "abc", "Primary", Some("t1"), Some(300), Some(90));
-        assert_eq!(img, "http://h:8096/Items/abc/Images/Primary?quality=90&tag=t1&maxWidth=300");
+        let img = build_image_url(
+            "http://h:8096",
+            "abc",
+            "Primary",
+            Some("t1"),
+            Some(300),
+            Some(90),
+        );
+        assert_eq!(
+            img,
+            "http://h:8096/Items/abc/Images/Primary?quality=90&tag=t1&maxWidth=300"
+        );
         let stream = build_stream_url_with_options("http://h:8096", "abc", Some("ms1"), false);
-        assert_eq!(stream, "http://h:8096/Videos/abc/stream?Static=true&MediaSourceId=ms1");
+        assert_eq!(
+            stream,
+            "http://h:8096/Videos/abc/stream?Static=true&MediaSourceId=ms1"
+        );
         // External subtitle files: text formats keep their format, VobSub can't be streamed alone.
         assert_eq!(
             build_subtitle_stream_url("http://h:8096/", "abc", Some("ms1"), 0, "subrip").as_deref(),
@@ -1325,7 +1564,10 @@ mod tests {
             build_subtitle_stream_url("http://h:8096", "abc", None, 3, "ASS").as_deref(),
             Some("http://h:8096/Videos/abc/abc/Subtitles/3/Stream.ass")
         );
-        assert_eq!(build_subtitle_stream_url("http://h:8096", "abc", None, 2, "dvdsub"), None);
+        assert_eq!(
+            build_subtitle_stream_url("http://h:8096", "abc", None, 2, "dvdsub"),
+            None
+        );
 
         // Ensure "DVD" / "DVDRip" doesn't trigger false HDR badge and missing dimensions stay empty
         let dvd_item = serde_json::json!({
@@ -1375,12 +1617,24 @@ mod tests {
             plain_text_overview("as \"cowboys\".<br>Meet Spike.<br/>Source: AnimeNfo<br />Note"),
             "as \"cowboys\".\nMeet Spike.\nSource: AnimeNfo\nNote"
         );
-        assert_eq!(plain_text_overview("<p>One</p><p>Two &amp; three</p>"), "One\n\nTwo & three");
-        assert_eq!(plain_text_overview("Tom &amp; Jerry <i>classic</i>"), "Tom & Jerry classic");
-        assert_eq!(plain_text_overview("words: \"[i]Not The End.[/i]\""), "words: \"Not The End.\"");
+        assert_eq!(
+            plain_text_overview("<p>One</p><p>Two &amp; three</p>"),
+            "One\n\nTwo & three"
+        );
+        assert_eq!(
+            plain_text_overview("Tom &amp; Jerry <i>classic</i>"),
+            "Tom & Jerry classic"
+        );
+        assert_eq!(
+            plain_text_overview("words: \"[i]Not The End.[/i]\""),
+            "words: \"Not The End.\""
+        );
         assert_eq!(plain_text_overview("Track [1] stays"), "Track [1] stays");
         // Not tags: comparisons and stray brackets survive.
-        assert_eq!(plain_text_overview("x < y and 3<4 > 2"), "x < y and 3<4 > 2");
+        assert_eq!(
+            plain_text_overview("x < y and 3<4 > 2"),
+            "x < y and 3<4 > 2"
+        );
         assert_eq!(plain_text_overview("  plain text  "), "plain text");
     }
 
@@ -1392,16 +1646,34 @@ mod tests {
     fn server_addresses_sort_into_home_and_away_in_either_order() {
         let home = normalize_server_url("http://192.168.1.20:8096");
         let away = normalize_server_url("https://jellyfin.example.com");
-        assert_eq!(eps("http://192.168.1.20:8096", ""), (Some(home.clone()), None));
-        assert_eq!(eps("https://jellyfin.example.com", ""), (None, Some(away.clone())));
+        assert_eq!(
+            eps("http://192.168.1.20:8096", ""),
+            (Some(home.clone()), None)
+        );
+        assert_eq!(
+            eps("https://jellyfin.example.com", ""),
+            (None, Some(away.clone()))
+        );
         // Only the second box filled in.
-        assert_eq!(eps("", "http://192.168.1.20:8096"), (Some(home.clone()), None));
+        assert_eq!(
+            eps("", "http://192.168.1.20:8096"),
+            (Some(home.clone()), None)
+        );
         // Both, either way round.
         let both = (Some(home.clone()), Some(away.clone()));
-        assert_eq!(eps("http://192.168.1.20:8096", "https://jellyfin.example.com"), both);
-        assert_eq!(eps("https://jellyfin.example.com", "http://192.168.1.20:8096"), both);
+        assert_eq!(
+            eps("http://192.168.1.20:8096", "https://jellyfin.example.com"),
+            both
+        );
+        assert_eq!(
+            eps("https://jellyfin.example.com", "http://192.168.1.20:8096"),
+            both
+        );
         // The same address twice is one address.
-        assert_eq!(eps("http://192.168.1.20:8096", "http://192.168.1.20:8096/"), (Some(home), None));
+        assert_eq!(
+            eps("http://192.168.1.20:8096", "http://192.168.1.20:8096/"),
+            (Some(home), None)
+        );
         assert!(validate_dual_endpoints("  ", "").is_err());
     }
 }
