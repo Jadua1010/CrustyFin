@@ -584,7 +584,8 @@ this.mpv_msg = Some((
             self.check_app_update(cx);
             return;
         };
-let confirm_prompt = tr("Click Install Update again to download, replace app & restart CrustyFin");
+        let confirm_prompt =
+            tr("Click Install Update again to download, replace app & restart Jadua Media Client");
         if self.app_msg.as_ref().map(|(m, _)| m.as_str()) != Some(confirm_prompt) {
             self.app_msg = Some((confirm_prompt.into(), false));
             cx.notify();
@@ -605,12 +606,18 @@ let confirm_prompt = tr("Click Install Update again to download, replace app & r
                 this.app_installing = false;
                 match res {
                     Ok(AppUpdateApplyResult::Restarting) => {
-this.app_msg = Some((tr("Update installed — restarting CrustyFin...").into(), false));
+                        this.app_msg = Some((
+                            tr("Update installed — restarting Jadua Media Client...").into(),
+                            false,
+                        ));
                         should_quit = true;
                     }
                     Ok(AppUpdateApplyResult::Revealed(path)) => {
                         this.app_msg = Some((
-trf("Downloaded update to {} (close & launch new build)", &[&path.display()]),
+                            trf(
+                                "Downloaded update to {} (close & launch new build)",
+                                &[&path.display()],
+                            ),
                             false,
                         ));
                     }
@@ -3209,7 +3216,7 @@ impl Render for SettingsModal {
                                                 div()
                                                     .text_size(px(crate::ui::theme::ft(11.)))
                                                     .text_color(colors::text_muted())
-                                                    .child(tr("Uses the intro timestamps your server provides, for example from the Intro Skipper plugin. Applies to the built-in player. When you skip an intro yourself, CrustyFin asks whether to skip that show's intros automatically.")),
+                                                    .child(tr("Uses the intro timestamps your server provides, for example from the Intro Skipper plugin. Applies to the built-in player. When you skip an intro yourself, Jadua Media Client asks whether to skip that show's intros automatically.")),
                                             )
                                             .when(!prefs.series_intro_choices.is_empty(), |col| {
                                                 let mut shows: Vec<_> = prefs
@@ -4141,7 +4148,7 @@ impl Render for SettingsModal {
                                                     .text_size(px(metrics.t(11.)))
                                                     .text_color(colors::text_muted())
                                                     .child(if is_inbuilt_mode {
-tr("Streams video directly inside the CrustyFin window using libmpv with integrated seek, audio, and subtitle controls.")
+tr("Streams video directly inside the Jadua Media Client window using libmpv with integrated seek, audio, and subtitle controls.")
                                                     } else {
                                                         tr("Launches an external player installed on your machine (MPV, VLC, MPC-HC, PotPlayer, IINA, or a custom binary).")
                                                     }),
@@ -4866,7 +4873,7 @@ tr("Streams video directly inside the CrustyFin window using libmpv with integra
                                             }),
                                         )
                                     })
-                                    // CrustyFin App Updater calling back to GitHub
+                                    // Jadua Media Client updater calling back to GitHub
                                     .child(
                                         div()
                                             .p(px(metrics.s(16.)))

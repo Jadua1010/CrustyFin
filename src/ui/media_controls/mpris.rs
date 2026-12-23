@@ -230,7 +230,7 @@ impl Root {
 
     #[zbus(property(emits_changed_signal = "const"))]
     fn identity(&self) -> String {
-        "CrustyFin".into()
+        "Jadua Media Client".into()
     }
 
     #[zbus(property(emits_changed_signal = "const"))]
@@ -324,7 +324,7 @@ impl Player {
 
     fn open_uri(&self, _uri: String) -> zbus::fdo::Result<()> {
         Err(zbus::fdo::Error::NotSupported(
-            "CrustyFin plays from its own library".into(),
+            "Jadua Media Client plays from its own library".into(),
         ))
     }
 
@@ -957,7 +957,10 @@ mod tests {
         controls.show(Some(&episode(true, 100.0)));
         eventually("the bus name", || on_bus().then_some(()));
         let signals = signals(&client);
-        assert_eq!(root_text(&client, "Identity").as_deref(), Some("CrustyFin"));
+        assert_eq!(
+            root_text(&client, "Identity").as_deref(),
+            Some("Jadua Media Client")
+        );
         assert_eq!(
             root_text(&client, "DesktopEntry").as_deref(),
             Some(DESKTOP_ENTRY)

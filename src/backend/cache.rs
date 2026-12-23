@@ -207,7 +207,14 @@ pub fn default_cache_dir() -> PathBuf {
         })
         .unwrap_or_else(private_temp_fallback_base);
 
-    base.join("CrustyFin")
+    #[cfg(target_os = "windows")]
+    {
+        base.join("JaduaMedia")
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        base.join("CrustyFin")
+    }
 }
 
 fn private_temp_fallback_base() -> PathBuf {

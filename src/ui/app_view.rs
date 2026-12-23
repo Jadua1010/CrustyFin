@@ -32,7 +32,7 @@ use crate::ui::components::{
     recently_added::render_recently_added_feed,
     top_nav::render_top_nav,
 };
-use crate::ui::icons::{IconName, icon};
+use crate::ui::icons::{IconName, app_wide_logo, icon};
 use crate::ui::modals::{
     dashboard_modal::ServerDashboardModal, edit_images_modal::EditImagesModal,
     edit_metadata_modal::EditMetadataModal, media_info_modal::MediaInfoModal,
@@ -50,6 +50,9 @@ use crate::ui::widgets::window_frame;
 /// Base text sizes (before font scaling) of the session-long search inputs.
 const SEARCH_INPUT_TEXT_PX: f32 = 12.0;
 const EPISODE_SEARCH_TEXT_PX: f32 = 11.5;
+const STARTUP_SPLASH_MINIMUM_MS: u64 = 900;
+const STARTUP_SPLASH_FADE_MS: u64 = 500;
+const STARTUP_BACKDROP_WAIT_LIMIT_MS: u64 = 10_000;
 
 #[derive(Clone)]
 enum MountedModal {
@@ -63,8 +66,17 @@ enum MountedModal {
     MediaInfo(Entity<MediaInfoModal>),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StartupSplashPhase {
+    Visible,
+    Fading,
+    Hidden,
+}
+
 pub struct CrustyFinApp {
     state: Entity<CrustyFinState>,
+    startup_splash_phase: StartupSplashPhase,
+    startup_backdrop_ready: bool,
     discover_page: Option<Entity<SeerrPage>>,
     focus_handle: FocusHandle,
     main_image_cache: Entity<RetainAllImageCache>,
@@ -249,6 +261,8 @@ impl CrustyFinApp {
 
         let mut app = Self {
             state,
+            startup_splash_phase: StartupSplashPhase::Visible,
+            startup_backdrop_ready: false,
             discover_page: None,
             focus_handle: cx.focus_handle(),
             main_image_cache,
@@ -290,6 +304,57 @@ impl CrustyFinApp {
         };
         app.sync_discover_page(cx);
         app.sync_modal(cx);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(STARTUP_SPLASH_MINIMUM_MS))
+                .await;
+            let mut backdrop_waited_ms = 0;
+            loop {
+                let mut is_initializing = true;
+                let mut backdrop_ready = false;
+                if this
+                    .update(cx, |this, cx| {
+                        let state = this.state.read(cx);
+                        is_initializing = state.is_initializing || state.is_loading_content;
+                        backdrop_ready = this.startup_backdrop_ready
+                            || backdrop_waited_ms >= STARTUP_BACKDROP_WAIT_LIMIT_MS;
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+                if !is_initializing && backdrop_ready {
+                    break;
+                }
+                if !is_initializing {
+                    backdrop_waited_ms = backdrop_waited_ms.saturating_add(200);
+                }
+                cx.background_executor()
+                    .timer(Duration::from_millis(200))
+                    .await;
+            }
+            if this
+                .update(cx, |this, cx| {
+                    if this.startup_splash_phase == StartupSplashPhase::Visible {
+                        this.startup_splash_phase = StartupSplashPhase::Fading;
+                        cx.notify();
+                    }
+                })
+                .is_err()
+            {
+                return;
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(STARTUP_SPLASH_FADE_MS))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.startup_splash_phase == StartupSplashPhase::Fading {
+                    this.startup_splash_phase = StartupSplashPhase::Hidden;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
         app
     }
 
@@ -1042,6 +1107,8 @@ impl Render for CrustyFinApp {
             raw_pal.blend_from_neutral(t)
         });
 
+        let startup_splash_visible = self.startup_splash_phase != StartupSplashPhase::Hidden;
+        let startup_splash_fading = self.startup_splash_phase == StartupSplashPhase::Fading;
         let state = self.state.read(cx);
         let win_handle = window.window_handle();
         let need_win_handle = state.main_window_handle != Some(win_handle);
@@ -1049,6 +1116,44 @@ impl Render for CrustyFinApp {
             self.state.update(cx, |s, _| {
                 s.main_window_handle = Some(win_handle);
             });
+        }
+        if startup_splash_visible && !self.startup_backdrop_ready {
+            let (is_initializing, is_loading_content, primary_uri, fallback_uri) = {
+                let state = self.state.read(cx);
+                let hero = if state.hero_items.is_empty() {
+                    None
+                } else {
+                    state
+                        .hero_items
+                        .get(state.hero_index % state.hero_items.len())
+                };
+                let primary_uri = hero.and_then(|item| {
+                    let uri = if item.backdrop_url.is_empty() {
+                        &item.poster_url
+                    } else {
+                        &item.backdrop_url
+                    };
+                    (!uri.is_empty()).then(|| uri.clone())
+                });
+                let fallback_uri = hero.map(|item| item.poster_url.clone()).unwrap_or_default();
+                (
+                    state.is_initializing,
+                    state.is_loading_content,
+                    primary_uri,
+                    fallback_uri,
+                )
+            };
+            if !is_initializing && !is_loading_content {
+                self.startup_backdrop_ready = primary_uri.as_ref().map_or(true, |primary| {
+                    startup_hero_backdrop_ready(
+                        primary,
+                        &fallback_uri,
+                        &self.main_image_cache,
+                        window,
+                        cx,
+                    )
+                });
+            }
         }
         let state = self.state.read(cx);
         let vp = window.viewport_size();
@@ -1861,6 +1966,41 @@ impl Render for CrustyFinApp {
             )
             .children(frame_bar)
             .children(frame_edges)
+            .when(startup_splash_visible, |root| {
+                let logo_width = (metrics.vw * 0.78).min(metrics.s(680.0));
+                let logo_height = logo_width * 378.0 / 1302.0;
+                let logo = app_wide_logo(logo_width, logo_height).with_animation(
+                    "startup-wide-logo-pulse",
+                    Animation::new(Duration::from_millis(1500))
+                        .repeat()
+                        .with_easing(gpui::pulsating_between(0.94, 1.0)),
+                    move |logo, delta| {
+                        logo.w(px(logo_width * delta))
+                            .h(px(logo_height * delta))
+                            .opacity(delta)
+                    },
+                );
+                let splash = div()
+                    .id("startup-splash-screen")
+                    .absolute()
+                    .inset_0()
+                    .bg(colors::black())
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(logo);
+
+                if startup_splash_fading {
+                    root.child(splash.with_animation(
+                        "startup-splash-fade-out",
+                        Animation::new(Duration::from_millis(STARTUP_SPLASH_FADE_MS))
+                            .with_easing(gpui::ease_out_quint()),
+                        |el, delta| el.opacity(1.0 - delta),
+                    ))
+                } else {
+                    root.child(splash)
+                }
+            })
     }
 }
 
@@ -1904,6 +2044,29 @@ fn resolve_backdrop_ambient(
         }
     }
     AmbientPagePalette::neutral()
+}
+
+fn startup_hero_backdrop_ready(
+    primary_uri: &str,
+    fallback_uri: &str,
+    cache: &Entity<RetainAllImageCache>,
+    window: &mut Window,
+    cx: &mut gpui::App,
+) -> bool {
+    let primary = Resource::Uri(SharedUri::from(primary_uri.to_string()));
+    match cache.update(cx, |cache, cx| cache.load(&primary, window, cx)) {
+        Some(Ok(_)) => true,
+        Some(Err(_)) => {
+            if fallback_uri.is_empty() || fallback_uri == primary_uri {
+                return true;
+            }
+            let fallback = Resource::Uri(SharedUri::from(fallback_uri.to_string()));
+            cache
+                .update(cx, |cache, cx| cache.load(&fallback, window, cx))
+                .is_some()
+        }
+        None => false,
+    }
 }
 
 fn render_playlists_view(

@@ -1590,15 +1590,15 @@ mod tests {
     }
 
     #[test]
-    fn resolved_theme_default_crustyfin_matches_original_palette_exact() {
+    fn resolved_theme_default_jadua_media_uses_requested_palette() {
         let prefs = ThemePreferences::default().normalized();
         let resolved = ResolvedTheme::from_prefs(&prefs, false);
         assert!(!resolved.is_light);
-        assert_eq!(resolved.canvas, Hsla::from(gpui::rgb(0x0D0D0F)));
-        assert_eq!(resolved.surface, Hsla::from(gpui::rgb(0x17171A)));
-        assert_eq!(resolved.surface_recessed, Hsla::from(gpui::rgb(0x121215)));
-        assert_eq!(resolved.accent, Hsla::from(gpui::rgb(0xFFFFFF)));
-        assert_eq!(resolved.on_accent, Hsla::from(gpui::rgb(0x000000)));
+        assert_eq!(resolved.canvas, Hsla::from(gpui::rgb(0x0B0D12)));
+        assert_eq!(resolved.surface, Hsla::from(gpui::rgb(0x141720)));
+        assert_eq!(resolved.surface_recessed, Hsla::from(gpui::rgb(0x101219)));
+        assert_eq!(resolved.accent, Hsla::from(gpui::rgb(0x3D36B2)));
+        assert_eq!(resolved.on_accent, Hsla::from(gpui::rgb(0xFFFFFF)));
         assert_eq!(resolved.interface_font, "Outfit");
     }
 

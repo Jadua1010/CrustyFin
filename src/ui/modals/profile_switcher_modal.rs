@@ -13,7 +13,7 @@ use crate::backend::{
     jellyfin::JellyfinAuthResponse,
     models::{JellyfinPublicUser, JellyfinServer, JellyfinSession},
     normalizer::{
-        build_user_avatar_url, is_probable_local_url, normalize_server_url, server_urls_equal,
+        build_user_avatar_url, normalize_server_url, server_urls_equal,
     },
 };
 use crate::ui::app_state::{ActiveModal, CrustyFinState};
@@ -34,8 +34,6 @@ enum ProfileViewMode {
     Password,
     ManualLogin,
     QuickConnect,
-    AddServer,
-    EditServer,
 }
 
 #[derive(Debug, Clone)]
@@ -59,7 +57,6 @@ pub struct ProfileSwitcherModal {
     is_logging_in: bool,
     error_msg: Option<String>,
     ping_states: HashMap<String, ServerPingState>,
-    delete_confirm_server_id: Option<String>,
     /// The profile (`profile_key`) whose Sign out or Forget was clicked once; a second click
     /// within a few seconds acts.
     armed_profile: Option<String>,
@@ -77,9 +74,6 @@ pub struct ProfileSwitcherModal {
     pass_input: Entity<TextInput>,
     manual_user_input: Entity<TextInput>,
     manual_pass_input: Entity<TextInput>,
-    srv_name_input: Entity<TextInput>,
-    srv_addr_input: Entity<TextInput>,
-    srv_alt_input: Entity<TextInput>,
     _subs: Vec<Subscription>,
 }
 
@@ -102,14 +96,6 @@ fn user_of(profile: &JellyfinSession) -> JellyfinPublicUser {
         has_password: Some(true),
         server_id: profile.server_id.clone(),
     }
-}
-
-/// Whether an address sends passwords unencrypted over the internet.
-fn is_plain_http_off_lan(raw: &str) -> bool {
-    let url = normalize_server_url(raw.trim());
-    !url.is_empty()
-        && url.to_ascii_lowercase().starts_with("http://")
-        && !is_probable_local_url(&url)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -324,7 +310,7 @@ impl ProfileSwitcherModal {
     /// Escape inside this dialog: backs out of what is open within it and returns `true`, or
     /// returns `false` when nothing is, so the dialog itself closes.
     pub fn back_out(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.delete_confirm_server_id.take().is_some() || self.armed_profile.take().is_some() {
+        if self.armed_profile.take().is_some() {
             cx.notify();
             return true;
         }
@@ -360,25 +346,7 @@ impl ProfileSwitcherModal {
                 .password(true)
                 .text_size(px(ft(13.)))
         });
-        let srv_name_input = cx.new(|cx| {
-            TextInput::new(cx)
-                .with_placeholder(tr("Uses the server's own name"))
-                .text_size(px(ft(13.)))
-        });
-        let srv_addr_input = cx.new(|cx| {
-            TextInput::new(cx)
-.with_placeholder(tr("http://192.168.1.100:8096 or https://jellyfin.example.com"))
-                .monospace(true)
-                .text_size(px(ft(13.)))
-        });
-        let srv_alt_input = cx.new(|cx| {
-            TextInput::new(cx)
-                .with_placeholder(tr("Optional"))
-                .monospace(true)
-                .text_size(px(ft(13.)))
-        });
-
-        let mut subs = vec![
+        let subs = vec![
             cx.subscribe(&pass_input, |this, _, ev: &TextInputEvent, cx| {
                 if matches!(ev, TextInputEvent::Submit(_)) {
                     this.submit_password_login(cx);
@@ -390,15 +358,6 @@ impl ProfileSwitcherModal {
                 }
             }),
         ];
-        for input in [&srv_name_input, &srv_addr_input, &srv_alt_input] {
-            subs.push(cx.subscribe(input, |this, _, ev: &TextInputEvent, cx| {
-                if matches!(ev, TextInputEvent::Submit(_)) {
-                    let is_edit = this.mode == ProfileViewMode::EditServer;
-                    this.save_new_or_edited_server(is_edit, cx);
-                }
-            }));
-        }
-
         let state = app_state.read(cx);
         let requested = sign_in_to.as_deref().and_then(|url| {
             state
@@ -429,7 +388,6 @@ impl ProfileSwitcherModal {
             is_logging_in: false,
             error_msg: None,
             ping_states: HashMap::new(),
-            delete_confirm_server_id: None,
             armed_profile: None,
             adding_to_unified: false,
             enable_library_after_link: false,
@@ -439,9 +397,6 @@ impl ProfileSwitcherModal {
             pass_input,
             manual_user_input,
             manual_pass_input,
-            srv_name_input,
-            srv_addr_input,
-            srv_alt_input,
             _subs: subs,
         };
         modal.ping_all_servers(cx);
@@ -616,7 +571,6 @@ impl ProfileSwitcherModal {
         self.qc_status = None;
         self.error_msg = None;
         self.adding_to_unified = false;
-        self.delete_confirm_server_id = None;
         self.mode = ProfileViewMode::Home;
         cx.notify();
     }
@@ -717,53 +671,6 @@ impl ProfileSwitcherModal {
             i.focus(window);
         });
         self.mode = ProfileViewMode::Password;
-        cx.notify();
-    }
-
-    fn open_server_form(
-        &mut self,
-        edit: Option<JellyfinServer>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let (addr, alt, name) = match edit.as_ref() {
-            Some(srv) => {
-                let (l, r) = srv.normalized_endpoints();
-                match l {
-                    Some(l) => (Some(l), r, srv.name.clone()),
-                    None => (r, None, srv.name.clone()),
-                }
-            }
-            None => (
-                Some(crate::backend::REQUIRED_JELLYFIN_URL.to_string()),
-                None,
-                "Jadua Media".to_string(),
-            ),
-        };
-        let set = |input: &Entity<TextInput>, text: Option<String>, cx: &mut Context<Self>| {
-            input.update(cx, |i, cx| match text {
-                Some(t) => i.set_text(t, cx),
-                None => i.clear(cx),
-            });
-        };
-        set(&self.srv_addr_input, addr, cx);
-        set(&self.srv_alt_input, alt, cx);
-        set(
-            &self.srv_name_input,
-            Some(name).filter(|n| !n.is_empty()),
-            cx,
-        );
-        self.srv_addr_input.update(cx, |i, _| i.focus(window));
-        self.error_msg = None;
-        self.delete_confirm_server_id = None;
-        self.mode = if edit.is_some() {
-            ProfileViewMode::EditServer
-        } else {
-            ProfileViewMode::AddServer
-        };
-        if let Some(srv) = edit {
-            self.target_server = Some(srv);
-        }
         cx.notify();
     }
 
@@ -1055,188 +962,6 @@ impl ProfileSwitcherModal {
         self.login_with_credentials(user, pass, cx);
     }
 
-    fn save_new_or_edited_server(&mut self, is_edit: bool, cx: &mut Context<Self>) {
-        if self.is_logging_in {
-            return;
-        }
-        let raw_addr = self.srv_addr_input.read(cx).text().trim().to_string();
-        let raw_alt = self.srv_alt_input.read(cx).text().trim().to_string();
-        let name = self.srv_name_input.read(cx).text().trim().to_string();
-        if !crate::backend::normalizer::server_urls_equal(
-            &raw_addr,
-            crate::backend::REQUIRED_JELLYFIN_URL,
-        ) || !raw_alt.is_empty()
-        {
-            self.error_msg = Some(format!(
-                "Jadua Media only connects to {}.",
-                crate::backend::REQUIRED_JELLYFIN_URL
-            ));
-            cx.notify();
-            return;
-        }
-        let (local_ep, remote_ep) =
-            match crate::backend::normalizer::validate_dual_endpoints(&raw_addr, &raw_alt) {
-                Ok(eps) => eps,
-                Err(msg) => {
-                    self.error_msg = Some(msg);
-                    cx.notify();
-                    return;
-                }
-            };
-
-        let jf = self.app_state.read(cx).jellyfin.clone();
-        let cache = self.app_state.read(cx).cache.clone();
-        let existing_srv = if is_edit {
-            self.target_server.clone()
-        } else {
-            None
-        };
-
-        let expected = match existing_srv
-            .as_ref()
-            .map(|s| cache.jellyfin_id(s))
-            .unwrap_or_else(|| cache.expected_identity(local_ep.as_deref(), remote_ep.as_deref()))
-        {
-            Ok(v) => v,
-            Err(_) => {
-                self.error_msg = Some(tr("Could not read the saved server identity").into());
-                cx.notify();
-                return;
-            }
-        };
-        self.is_logging_in = true;
-        self.error_msg = None;
-        cx.notify();
-
-        cx.spawn(async move |this, cx| {
-            let l_req = local_ep.clone();
-            let r_req = remote_ep.clone();
-            let res = crate::tokio_rt::run_tokio(async move {
-                jf.resolve_verified_endpoint(l_req.as_deref(), r_req.as_deref(), expected.as_deref())
-                    .await
-            })
-            .await;
-
-            let _ = this.update(cx, |this, cx| {
-                this.is_logging_in = false;
-                match res {
-                    Ok(ep) => {
-                        let candidate = JellyfinServer {
-                            id: existing_srv
-                                .as_ref()
-                                .map(|s| s.id.clone())
-                                .unwrap_or_else(|| crate::backend::cache::server_endpoint_id(&ep.url)),
-                            name: if name.is_empty() {
-                                ep.info.server_name.clone()
-                            } else {
-                                name
-                            },
-                            url: ep.url.clone(),
-                            local_url: local_ep.clone(),
-                            remote_url: remote_ep.clone(),
-                            last_connected: Some(chrono::Utc::now().to_rfc3339()),
-                            last_user_id: existing_srv.as_ref().and_then(|s| s.last_user_id.clone()),
-                            last_username: existing_srv.as_ref().and_then(|s| s.last_username.clone()),
-                            ping_ms: Some(ep.ping_ms),
-                            version: Some(ep.info.version.clone()),
-                        };
-                        let saved_res = if let Some(prev) = existing_srv.as_ref() {
-                            cache.update_server_by_id(&prev.id, &candidate, &ep.info.id)
-                        } else {
-                            cache.upsert_server_endpoints(&candidate, Some(&ep.info.id), false)
-                        };
-                        let Ok(saved_srv) = saved_res else {
-                            this.error_msg = Some(tr("Could not save this server. Check for duplicate addresses or a different server identity.").into());
-                            cx.notify();
-                            return;
-                        };
-                        let matched_active = existing_srv
-                            .as_ref()
-                            .map(|prev| {
-                                this.app_state
-                                    .read(cx)
-                                    .active_session
-                                    .as_ref()
-                                    .map(|a| prev.matches_url(&a.server_url))
-                                    .unwrap_or(false)
-                            })
-                            .unwrap_or(false);
-                        if matched_active {
-                            this.app_state.update(cx, |s, _| {
-                                if let Some(sess) = s.active_session.as_mut() {
-                                    sess.server_url = saved_srv.url.clone();
-                                    sess.server_name = Some(saved_srv.name.clone());
-                                    sess.local_url = saved_srv.local_url.clone();
-                                    sess.remote_url = saved_srv.remote_url.clone();
-                                    let _ = s.cache.set_active_session(Some(sess));
-                                }
-                                s.persist_from_cache();
-                            });
-                        } else {
-                            this.app_state.update(cx, |s, _| s.persist_from_cache());
-                        }
-                        this.app_state
-                            .update(cx, |s, cx| s.saved_accounts_changed(matched_active, cx));
-                        this.ping_all_servers(cx);
-                        if is_edit {
-                            this.target_server = Some(saved_srv);
-                            this.mode = ProfileViewMode::Home;
-                        } else {
-                            // A server is only useful once someone signs in to it.
-                            this.select_target_server(saved_srv, true, cx);
-                        }
-                    }
-                    Err(e) => {
-                        this.error_msg = Some(crate::backend::jellyfin::user_facing_error(&e));
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    fn remove_target_server(&mut self, cx: &mut Context<Self>) {
-        let Some(s) = self.target_server.clone() else {
-            return;
-        };
-        self.app_state.update(cx, |st, cx| {
-            if st.cache.remove_server(&s.id).is_err() {
-                st.show_toast(tr("Could not remove server"), true, cx);
-                return;
-            }
-            let removed_active = st
-                .active_session
-                .as_ref()
-                .map(|a| s.matches_url(&a.server_url))
-                .unwrap_or(false);
-            st.persist_from_cache();
-            if removed_active {
-                let _ = st.cache.set_active_session(None);
-                st.active_session = None;
-                st.federation_settings = Default::default();
-                st.apply_copy_choice();
-                st.session_auth_failed = false;
-                st.server_ping_ms = None;
-                st.server_version = None;
-                st.is_loading_content = false;
-                st.clear_server_session_content(cx);
-                st.content_generation = st.content_generation.wrapping_add(1);
-                if st.saved_servers.is_empty() {
-                    st.active_modal = Some(ActiveModal::StartupWizard);
-                }
-            } else {
-                st.saved_accounts_changed(false, cx);
-            }
-            cx.notify();
-        });
-        self.delete_confirm_server_id = None;
-        self.target_server = self.app_state.read(cx).saved_servers.first().cloned();
-        self.mode = ProfileViewMode::Home;
-        self.ping_all_servers(cx);
-        cx.notify();
-    }
-
     fn target_label(&self, cx: &Context<Self>) -> String {
         self.target_server
             .as_ref()
@@ -1301,16 +1026,6 @@ impl ProfileSwitcherModal {
                 signing_in,
                 purpose(tr("With Quick Connect").into()),
             ),
-            ProfileViewMode::AddServer => (
-                IconName::Server,
-                tr("Add a server").into(),
-                tr("Enter the address you use to reach Jellyfin").into(),
-            ),
-            ProfileViewMode::EditServer => (
-                IconName::Server,
-                trf("Edit {}", &[&target]),
-                tr("Its name and addresses on this device").into(),
-            ),
         }
     }
 }
@@ -1327,8 +1042,6 @@ impl Render for ProfileSwitcherModal {
             ProfileViewMode::Password => self.render_password_view(cx).into_any_element(),
             ProfileViewMode::ManualLogin => self.render_manual_login_view(cx).into_any_element(),
             ProfileViewMode::QuickConnect => self.render_quick_connect_view(cx).into_any_element(),
-            ProfileViewMode::AddServer => self.render_server_form(false, cx).into_any_element(),
-            ProfileViewMode::EditServer => self.render_server_form(true, cx).into_any_element(),
         };
 
         super::modal_backdrop("profile-modal-backdrop")
@@ -1719,16 +1432,7 @@ impl ProfileSwitcherModal {
             .flex()
             .flex_col()
             .gap(px(8.))
-.child(
-                section_header(tr("SERVERS")).child(
-                    button("pm-add-server-btn", Btn::Plain)
-                        .child(icon(IconName::Plus, 13., colors::text_primary()))
-                        .child(tr("Add server"))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_server_form(None, window, cx);
-                        })),
-                ),
-            )
+.child(section_header(tr("SERVERS")))
             .children(rows.into_iter().map(|(srv, label, is_active, signed_in)| {
                 let (local_ep, remote_ep) = srv.normalized_endpoints();
                 let addresses = [local_ep, remote_ep]
@@ -1759,7 +1463,6 @@ Some(ServerPingState::Offline) => {
                     _ => srv.version.clone(),
                 };
                 let sign_in_srv = srv.clone();
-                let edit_srv = srv.clone();
                 let sid = srv.id.clone();
 
                 div()
@@ -1853,18 +1556,6 @@ button(SharedString::from(format!("srv-signin-{sid}")), Btn::Primary)
                             )),
                         )
                     })
-                    .child(
-                        icon_button(
-                            SharedString::from(format!("srv-edit-{sid}")),
-                            IconName::Edit3,
-                            colors::text_secondary(),
-                        )
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| {
-                                this.open_server_form(Some(edit_srv.clone()), window, cx);
-                            },
-                        )),
-                    )
             }))
     }
 
@@ -2194,7 +1885,7 @@ button(SharedString::from(format!("srv-signin-{sid}")), Btn::Primary)
                     )
                 } else {
                     (
-                        trf("Signing in switches CrustyFin to {}.", &[&target_label]),
+                        trf("Signing in switches Jadua Media Client to {}.", &[&target_label]),
                         trf("Combine it with {} instead", &[&active_label]),
                     )
                 };
@@ -2536,83 +2227,4 @@ button(SharedString::from(format!("srv-signin-{sid}")), Btn::Primary)
             )
     }
 
-    fn render_server_form(&self, is_edit: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        let srv_id = self.target_server.as_ref().map(|s| s.id.clone());
-        let confirming_del = srv_id.is_some() && self.delete_confirm_server_id == srv_id;
-        let insecure = is_plain_http_off_lan(self.srv_addr_input.read(cx).text())
-            || is_plain_http_off_lan(self.srv_alt_input.read(cx).text());
-
-        div()
-            .p(px(24.))
-            .flex()
-            .flex_col()
-            .gap(px(16.))
-            .when_some(self.error_msg.clone(), |col, err| col.child(error_box(err)))
-.child(field(tr("Server address"), self.srv_addr_input.clone(), None))
-            .child(field(
-                tr("Name"),
-                self.srv_name_input.clone(),
-Some(tr("Optional. How the server appears in CrustyFin.")),
-            ))
-            .child(field(
-                tr("Other address"),
-                self.srv_alt_input.clone(),
-Some(tr("Optional. If you reach this server differently at home and away (say 192.168.1.20 and jellyfin.example.com), add the other one. CrustyFin uses the home address when it can.")),
-            ))
-            .when(insecure, |col| {
-                col.child(
-                    div()
-                        .px(px(12.))
-                        .py(px(8.))
-                        .rounded(radii::control())
-                        .bg(colors::amber_tint())
-                        .border_1()
-                        .border_color(colors::amber_border())
-                        .text_size(px(ft(12.)))
-                        .text_color(colors::amber_light())
-                        .child(tr("An address outside your home network starts with http://, so passwords would travel unencrypted. Use https:// if your server has it.")),
-                )
-            })
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(10.))
-                    .child(div().when(is_edit, |d| {
-                        if confirming_del {
-                            d.child(
-                                button("pm-confirm-del-srv", Btn::DangerArmed)
-                                    .child(tr("Click again to remove"))
-                                    .on_click(cx.listener(|this, _, _, cx| this.remove_target_server(cx))),
-                            )
-                        } else {
-                            d.child(
-                                button("pm-del-srv", Btn::Danger)
-                                    .child(icon(IconName::Trash2, 13., colors::red_light()))
-                                    .child(tr("Remove server"))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.delete_confirm_server_id =
-                                            this.target_server.as_ref().map(|s| s.id.clone());
-                                        cx.notify();
-                                    })),
-                            )
-                        }
-                    }))
-                    .child(
-                        button("pm-srv-save", Btn::Primary)
-                            .px(px(22.))
-                            .child(if self.is_logging_in {
-                                tr("Checking…")
-                            } else if is_edit {
-                                tr("Save")
-                            } else {
-                                tr("Add server")
-                            })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.save_new_or_edited_server(is_edit, cx);
-                            })),
-                    ),
-            )
-    }
 }

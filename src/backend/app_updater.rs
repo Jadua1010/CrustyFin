@@ -384,11 +384,23 @@ fn select_platform_app_asset(assets: &[GhReleaseAsset]) -> Option<&GhReleaseAsse
     {
         assets
             .iter()
-            .find(|a| a.name.eq_ignore_ascii_case("JaduaMediaClient.exe"))
+            .find(|a| a.name.eq_ignore_ascii_case("JaduaMediaClient_portable.exe"))
+            .or_else(|| {
+                assets.iter().find(|a| {
+                    a.name
+                        .eq_ignore_ascii_case("JaduaMediaClient-windows-x86_64_portable.zip")
+                })
+            })
             .or_else(|| {
                 assets
                     .iter()
-                    .find(|a| a.name.eq_ignore_ascii_case("JaduaMediaClient-windows-x86_64.zip"))
+                    .find(|a| a.name.eq_ignore_ascii_case("JaduaMediaClient.exe"))
+            })
+            .or_else(|| {
+                assets.iter().find(|a| {
+                    a.name
+                        .eq_ignore_ascii_case("JaduaMediaClient-windows-x86_64.zip")
+                })
             })
     }
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -951,9 +963,9 @@ mod tests {
             update_available: true,
             release_url: GITHUB_RELEASES_URL.into(),
             published_at: None,
-            asset_name: Some("JaduaMediaClient.exe".into()),
+            asset_name: Some("JaduaMediaClient_portable.exe".into()),
             asset_download_url: Some(
-                "https://github.com/Jadua1010/JaduaMediaClient/releases/download/v9.9.9/JaduaMediaClient.exe"
+                "https://github.com/Jadua1010/JaduaMediaClient/releases/download/v9.9.9/JaduaMediaClient_portable.exe"
                     .into(),
             ),
             asset_size_bytes: Some(30_000_000),
@@ -973,9 +985,20 @@ mod tests {
     fn selects_expected_platform_app_asset() {
         let assets = vec![
             GhReleaseAsset {
-                name: "JaduaMediaClient.exe".into(),
-                browser_download_url: "https://example.com/JaduaMediaClient.exe".into(),
+                name: "JaduaMediaClient-Setup.exe".into(),
+                browser_download_url: "https://example.com/JaduaMediaClient-Setup.exe".into(),
+                size: Some(40_000_000),
+            },
+            GhReleaseAsset {
+                name: "JaduaMediaClient_portable.exe".into(),
+                browser_download_url: "https://example.com/JaduaMediaClient_portable.exe".into(),
                 size: Some(27_000_000),
+            },
+            GhReleaseAsset {
+                name: "JaduaMediaClient-windows-x86_64_portable.zip".into(),
+                browser_download_url:
+                    "https://example.com/JaduaMediaClient-windows-x86_64_portable.zip".into(),
+                size: Some(80_000_000),
             },
             GhReleaseAsset {
                 name: "JaduaMediaClient-macos-arm64.app.zip".into(),
@@ -1008,6 +1031,11 @@ mod tests {
             )
         ))]
         assert!(picked.is_some());
+        #[cfg(target_os = "windows")]
+        assert_eq!(
+            picked.map(|a| a.name.as_str()),
+            Some("JaduaMediaClient_portable.exe")
+        );
         #[cfg(all(
             not(any(target_os = "windows", target_os = "macos")),
             not(any(target_arch = "x86_64", target_arch = "aarch64"))
@@ -1073,11 +1101,12 @@ mod tests {
         let payload = b"crustyfin-release-artifact";
         let actual = sha256_hex(payload);
         let manifest = format!(
-            "0000000000000000000000000000000000000000000000000000000000000000  other.zip\n{}  JaduaMediaClient-windows-x86_64.zip\n",
+            "0000000000000000000000000000000000000000000000000000000000000000  other.zip\n{}  JaduaMediaClient-windows-x86_64_portable.zip\n",
             actual
         );
         assert_eq!(
-            parse_expected_sha256(&manifest, "JaduaMediaClient-windows-x86_64.zip").as_deref(),
+            parse_expected_sha256(&manifest, "JaduaMediaClient-windows-x86_64_portable.zip")
+                .as_deref(),
             Some(actual.as_str())
         );
         assert_eq!(parse_expected_sha256(&manifest, "missing.exe"), None);
@@ -1091,8 +1120,8 @@ mod tests {
             published_at: Some("2026-12-04T00:00:00Z".into()),
             assets: vec![
                 GhReleaseAsset {
-                    name: "JaduaMediaClient.exe".into(),
-                    browser_download_url: "https://github.com/Jadua1010/JaduaMediaClient/releases/download/v99.0.0/JaduaMediaClient.exe".into(),
+                    name: "JaduaMediaClient_portable.exe".into(),
+                    browser_download_url: "https://github.com/Jadua1010/JaduaMediaClient/releases/download/v99.0.0/JaduaMediaClient_portable.exe".into(),
                     size: Some(30_000_000),
                 },
                 GhReleaseAsset {
@@ -1120,7 +1149,9 @@ mod tests {
         #[cfg(target_os = "windows")]
         assert_eq!(
             info.asset_download_url.as_deref(),
-            Some("https://github.com/Jadua1010/JaduaMediaClient/releases/download/v99.0.0/JaduaMediaClient.exe")
+            Some(
+                "https://github.com/Jadua1010/JaduaMediaClient/releases/download/v99.0.0/JaduaMediaClient_portable.exe"
+            )
         );
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
         assert_eq!(info.asset_download_url, None);

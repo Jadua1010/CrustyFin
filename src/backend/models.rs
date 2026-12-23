@@ -2463,6 +2463,21 @@ pub fn built_in_theme_presets() -> &'static [ThemePresetDef] {
         ThemePresetDef {
             id: "crustyfin",
             name: "Jadua Media",
+            is_monochrome_default: false,
+            dark_canvas_rgb: 0x0B0D12,
+            dark_surface_rgb: 0x141720,
+            dark_recessed_rgb: 0x101219,
+            dark_accent_rgb: 0x3D36B2,
+            light_canvas_rgb: 0xF3F5FA,
+            light_surface_rgb: 0xFFFFFF,
+            light_recessed_rgb: 0xE8ECF6,
+            light_accent_rgb: 0x3D36B2,
+            swatch_light_rgb: 0xD8D6F0,
+            swatch_dark_rgb: 0x3D36B2,
+        },
+        ThemePresetDef {
+            id: "t3-code",
+            name: "Slate",
             is_monochrome_default: true,
             dark_canvas_rgb: 0x0D0D0F,
             dark_surface_rgb: 0x17171A,
@@ -2474,21 +2489,6 @@ pub fn built_in_theme_presets() -> &'static [ThemePresetDef] {
             light_accent_rgb: 0x111115,
             swatch_light_rgb: 0xF4F4F6,
             swatch_dark_rgb: 0x17171A,
-        },
-        ThemePresetDef {
-            id: "t3-code",
-            name: "Fjord",
-            is_monochrome_default: false,
-            dark_canvas_rgb: 0x0B0D12,
-            dark_surface_rgb: 0x141720,
-            dark_recessed_rgb: 0x101219,
-            dark_accent_rgb: 0x5B8CFF,
-            light_canvas_rgb: 0xF3F5FA,
-            light_surface_rgb: 0xFFFFFF,
-            light_recessed_rgb: 0xE8ECF6,
-            light_accent_rgb: 0x2563EB,
-            swatch_light_rgb: 0xDBEAFE,
-            swatch_dark_rgb: 0x1D4ED8,
         },
         ThemePresetDef {
             id: "ocean",
@@ -3602,13 +3602,43 @@ mod tests {
             preset_names,
             vec![
                 ("crustyfin", "Jadua Media"),
-                ("t3-code", "Fjord"),
+                ("t3-code", "Slate"),
                 ("ocean", "Ocean"),
                 ("grove", "Grove"),
                 ("ember", "Ember"),
                 ("iris", "Obsidian"),
             ]
         );
+    }
+
+    #[test]
+    fn jadua_and_slate_presets_use_the_requested_palettes() {
+        let presets = built_in_theme_presets();
+        let jadua = presets.iter().find(|p| p.id == "crustyfin").unwrap();
+        let slate = presets.iter().find(|p| p.id == "t3-code").unwrap();
+
+        assert_eq!(jadua.name, "Jadua Media");
+        assert!(!jadua.is_monochrome_default);
+        assert_eq!(
+            (
+                jadua.dark_canvas_rgb,
+                jadua.dark_surface_rgb,
+                jadua.dark_recessed_rgb,
+                jadua.light_canvas_rgb,
+                jadua.light_surface_rgb,
+                jadua.light_recessed_rgb,
+            ),
+            (0x0B0D12, 0x141720, 0x101219, 0xF3F5FA, 0xFFFFFF, 0xE8ECF6)
+        );
+        assert_eq!(jadua.dark_accent_rgb, 0x3D36B2);
+        assert_eq!(jadua.light_accent_rgb, 0x3D36B2);
+
+        assert_eq!(slate.name, "Slate");
+        assert!(slate.is_monochrome_default);
+        assert_eq!(slate.dark_canvas_rgb, 0x0D0D0F);
+        assert_eq!(slate.dark_accent_rgb, 0xFFFFFF);
+        assert_eq!(slate.light_canvas_rgb, 0xF4F4F6);
+        assert_eq!(slate.light_accent_rgb, 0x111115);
     }
 
     #[test]

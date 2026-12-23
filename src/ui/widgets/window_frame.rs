@@ -183,7 +183,7 @@ pub fn title_bar(
                 .text_size(px(12.))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .text_color(fg)
-                .child("Jadua Media player")
+                .child("Jadua Media Client")
                 .on_mouse_down(MouseButton::Left, |event, window, cx| {
                     cx.stop_propagation();
                     // The second press of a double-click maximizes or restores at once, without

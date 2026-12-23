@@ -41,7 +41,7 @@ fn install_panic_hook() {
     std::panic::set_hook(Box::new(move |info| {
         let thread = std::thread::current();
         let report = format!(
-            "[{}] CrustyFin {} panic on thread '{}': {}\nBacktrace:\n{}\n",
+            "[{}] Jadua Media Client {} panic on thread '{}': {}\nBacktrace:\n{}\n",
             chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
             env!("CARGO_PKG_VERSION"),
             thread.name().unwrap_or("<unnamed>"),
@@ -88,11 +88,11 @@ fn main() {
                 cx.bind_keys([gpui::KeyBinding::new("cmd-q", Quit, None)]);
                 cx.on_action(|_: &Quit, cx| cx.quit());
                 cx.set_menus(vec![gpui::Menu {
-                    name: "Jadua Media player".into(),
+                    name: "Jadua Media Client".into(),
                     items: vec![
                         gpui::MenuItem::os_submenu("Services", gpui::SystemMenuType::Services),
                         gpui::MenuItem::separator(),
-                        gpui::MenuItem::action("Quit Jadua Media player", Quit),
+                        gpui::MenuItem::action("Quit Jadua Media Client", Quit),
                     ],
                 }]);
             }
@@ -161,7 +161,7 @@ fn main() {
                 });
                 app
             })
-            .expect("Failed to open CrustyFin main window");
+            .expect("Failed to open Jadua Media Client main window");
 
             cx.activate(true);
         });
@@ -302,7 +302,7 @@ pub(crate) fn set_native_title_bar_hidden(window: &Window, hidden: bool) {
 #[cfg(not(target_os = "windows"))]
 pub(crate) fn set_native_title_bar_hidden(_window: &Window, _hidden: bool) {}
 
-const MAIN_WINDOW_TITLE: &str = "Jadua Media player";
+const MAIN_WINDOW_TITLE: &str = "Jadua Media Client";
 
 /// Gives a new window its title on Linux. GPUI's Wayland backend ignores
 /// `TitlebarOptions::title`, so without this the compositor never gets a title and taskbars and
@@ -347,8 +347,8 @@ mod tests {
             "BadTitle — Picture-in-Picture"
         );
         assert_eq!(
-            linux_window_title("Jadua Media player"),
-            "Jadua Media player"
+            linux_window_title("Jadua Media Client"),
+            "Jadua Media Client"
         );
     }
 

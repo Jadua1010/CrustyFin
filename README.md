@@ -2,11 +2,11 @@
   <img src="assets/logo.svg" alt="Jadua Media" width="96" />
 </p>
 
-# Jadua Media player
+# Jadua Media Client
 
 A lightweight, fast native Jellyfin desktop client built in Rust, configured for Jadua Studios' Jellyfin and Seerr services.
 
-<img src="docs/screenshots/home-spotlight.png" alt="Jadua Media Home Spotlight (Grove Dark)" width="100%" />
+<img src="docs/screenshots/home-spotlight.png" alt="Jadua Media Home Spotlight (Grove Dark)" width="1600" />
 
 ## Philosophy
 
@@ -26,7 +26,7 @@ Most desktop media clients either wrap a heavy browser engine that wastes memory
 - **Smart Playback & Track Intelligence**: Configurable hardware video decoding (`NVDEC`, `D3D11VA`, `Vulkan`, `VideoToolbox`, or `Auto Safe`), tunable demuxer RAM cache sizes (`512` / `1024` / `2048 MB`), optional audio passthrough, and automatic language/track ranking for audio and subtitles.
 - **Seerr Discover & Requests**: Sign in through Seerr with your Jellyfin account to browse movies and series, see recommendations, search the full catalog (including titles not yet in Jellyfin), and submit requests.
 - **Unified Library, Multi-Server Failover & Quick Connect**: Link one saved profile per Jellyfin server into a **Unified Library** that combines tabs (same name, or every movie library in one tab and every show library in another) and merges matching titles across servers with selectable **Video Versions** or only the **best quality** copy, per-profile **Watched / Favorite** sync switches, dual LAN (`HTTP`) and remote (`HTTPS`) endpoint probing with automatic failover, passwordless **Quick Connect** sign-in, a **Profiles & Servers** management view, and global Quick Search (`Ctrl+K` / `Cmd+K`).
-- **Theming Engine & Ambient Personalization**: Supports **System**, **Light**, and **Dark** appearance modes, six curated presets (**Jadua Media**, **Fjord**, **Ocean**, **Grove**, **Ember**, **Obsidian**), custom hex theme cloning and editing, tunable contrast and glass opacity sliders, selectable interface fonts (**Outfit**, **System Sans**, **JetBrains Mono**), **Font Size Scaling** (`100%`–`140%`), and optional adaptive ambient page gradients sampled from each title's backdrop or album cover.
+- **Theming Engine & Ambient Personalization**: Supports **System**, **Light**, and **Dark** appearance modes, six curated presets (**Jadua Media**, **Slate**, **Ocean**, **Grove**, **Ember**, **Obsidian**), custom hex theme cloning and editing, tunable contrast and glass opacity sliders, selectable interface fonts (**Outfit**, **System Sans**, **JetBrains Mono**), **Font Size Scaling** (`100%`–`140%`), and optional adaptive ambient page gradients sampled from each title's backdrop or album cover.
 - **Customizable Home & Responsive Catalogs**: Full-bleed hero spotlight blending into Continue Watching and Next Up (with **Remove** + Undo directly on cards), independent **Home hero** and **Details backdrop** height sliders, a **Home card size** slider (`50%`–`130%`), optional **Info on hover** for Home's cards (synopsis, and the languages: original, dub, subtitles or multi-language), customizable Home section ordering and visibility per profile, background poster prefetching, virtualized card grids for smooth scrolling on massive libraries, and flexible display scaling (`Auto`, `90%`–`130%`).
 - **Movies, TV Shows, YouTube & Playlists**: Responsive catalog grids with instant search, sorting dropdowns, genre filtering, hover actions, Season/Episode drilldowns, and a dedicated 16:9 YouTube Archive view.
 - **English & French**: Menus, buttons and messages in English or Français (**Settings → Home & Interface**), switched without a restart.
@@ -43,19 +43,19 @@ Most desktop media clients either wrap a heavy browser engine that wastes memory
 <table>
   <tr>
     <td width="50%">
-      <img src="docs/screenshots/title-details.png" alt="Title Details with Ambient Backdrop Inheritance" width="100%" />
+      <img src="docs/screenshots/title-details.png" alt="Title Details with Ambient Backdrop Inheritance" width="1600" />
       <br />
       <sub><strong>Ambient Details Page</strong> — backdrop-derived gradient, clearlogo, version &amp; track preferences</sub>
     </td>
     <td width="50%">
-      <img src="docs/screenshots/inbuilt-player.png" alt="Inbuilt libmpv Player with Seek Cache and Picture-in-Picture Controls" width="100%" />
+      <img src="docs/screenshots/inbuilt-player.png" alt="Inbuilt libmpv Player with Seek Cache and Picture-in-Picture Controls" width="1600" />
       <br />
       <sub><strong>Inbuilt Player</strong> — hardware decoding, cache seek preview, subtitles, audio/speed &amp; Picture-in-Picture HUD</sub>
     </td>
   </tr>
   <tr>
     <td colspan="2" align="center">
-      <img src="docs/screenshots/music-player.png" alt="Music Album View and Persistent Cross-App Mini-Player" width="100%" />
+      <img src="docs/screenshots/music-player.png" alt="Music Album View and Persistent Cross-App Mini-Player" width="1600" />
       <br />
       <sub><strong>Music Album &amp; Persistent Mini-Player</strong> — album-derived ambient background, full tracklist &amp; docked playback controls</sub>
     </td>
@@ -69,19 +69,19 @@ Customize appearance mode (**System**, **Light**, **Dark**), switch between six 
 <table>
   <tr>
     <td colspan="2" align="center">
-      <img src="docs/screenshots/theming-presets.png" alt="Settings Color Scheme and Built-in Theme Presets" width="100%" />
+      <img src="docs/screenshots/theming-presets.png" alt="Settings Color Scheme and Built-in Theme Presets" width="1600" />
       <br />
-      <sub><strong>Color Schemes &amp; Built-in Presets</strong> — System, Light &amp; Dark modes paired with Jadua Media, Fjord, Ocean, Grove, Ember &amp; Obsidian</sub>
+      <sub><strong>Color Schemes &amp; Built-in Presets</strong> — System, Light &amp; Dark modes paired with Jadua Media, Slate, Ocean, Grove, Ember &amp; Obsidian</sub>
     </td>
   </tr>
   <tr>
     <td width="50%">
-      <img src="docs/screenshots/theming-custom-editor.png" alt="Custom Hex Theme Creator in Settings" width="100%" />
+      <img src="docs/screenshots/theming-custom-editor.png" alt="Custom Hex Theme Creator in Settings" width="1600" />
       <br />
       <sub><strong>Custom Theme Creator</strong> — customize accent colors, surface tints &amp; hex values with live preview</sub>
     </td>
     <td width="50%">
-      <img src="docs/screenshots/theming-controls.png" alt="Contrast, Glass Opacity, Ambient Backdrop Toggle &amp; Interface Fonts" width="100%" />
+      <img src="docs/screenshots/theming-controls.png" alt="Contrast, Glass Opacity, Ambient Backdrop Toggle &amp; Interface Fonts" width="1600" />
       <br />
       <sub><strong>Fine-Grained Controls</strong> — Contrast, Glass opacity, Backdrop inheritance toggle &amp; Outfit / System Sans / JetBrains Mono fonts</sub>
     </td>
@@ -93,26 +93,21 @@ Customize appearance mode (**System**, **Light**, **Dark**), switch between six 
 <table>
   <tr>
     <td width="50%">
-      <img src="docs/screenshots/home-spotlight.png" alt="Grove Dark Theme on Home Spotlight" width="100%" />
+      <img src="docs/screenshots/home-spotlight.png" alt="Grove Dark Theme on Home Spotlight" width="1600" />
       <br />
       <sub><strong>Grove (Dark)</strong> — Home Spotlight &amp; Continue Watching</sub>
     </td>
     <td width="50%">
-      <img src="docs/screenshots/theme-ember.png" alt="Ember Dark Theme on TV Shows" width="100%" />
+      <img src="docs/screenshots/theme-ember.png" alt="Ember Dark Theme on TV Shows" width="1600" />
       <br />
       <sub><strong>Ember (Dark)</strong> — Shows catalog &amp; Next Up</sub>
     </td>
   </tr>
   <tr>
     <td width="50%">
-      <img src="docs/screenshots/theme-obsidian.png" alt="Obsidian Dark Theme on Music Library" width="100%" />
+      <img src="docs/screenshots/theme-obsidian.png" alt="Obsidian Dark Theme on Music Library" width="1600" />
       <br />
       <sub><strong>Obsidian (Dark)</strong> — Dedicated Music Albums library</sub>
-    </td>
-    <td width="50%">
-      <img src="docs/screenshots/theme-fjord-light.png" alt="Fjord Light Theme on Movies Catalog" width="100%" />
-      <br />
-      <sub><strong>Fjord (Light)</strong> — Crisp Light mode across Movies catalog</sub>
     </td>
   </tr>
 </table>
@@ -181,7 +176,7 @@ The play/pause, next and previous keys on keyboards and headsets control it, as 
 - **Linux builds**: `pkg-config`, `libssl-dev`, `libasound2-dev`, `libclang-dev`, `libfontconfig-dev`, `libfreetype-dev`, `libvulkan-dev`, `libwayland-dev`, `libx11-dev`, `libx11-xcb-dev`, `libxcb1-dev`, `libxcb-render0-dev`, `libxcb-shape0-dev`, `libxcb-xfixes0-dev`, `libxkbcommon-dev`, `libxkbcommon-x11-dev`
 - **Playback Engine**:
   - **Windows / macOS**: Inbuilt `libmpv` and external MPV CLI can be installed and updated directly from **Settings → MPV Engine & Hardware**, or via a system [MPV](https://mpv.io/) install (`C:\Program Files\MPV Player\mpv.exe` on Windows, `brew install mpv`, MacPorts' `sudo port install mpv` or `/Applications/mpv.app` on macOS). mpv's own macOS builds need macOS 15 or later, so on macOS 12–14 Settings can't install the external MPV; install it with MacPorts instead.
-  - **The Windows zip** includes `libmpv` (mpv's official LGPL build), so music and the inbuilt player work straight away. The standalone `JaduaMediaClient.exe` doesn't; install the engine from Settings.
+  - **Windows installer and portable zip** include `libmpv` (mpv's official LGPL build), so music and the inbuilt player work straight away. The portable executable does not; install the engine from Settings.
   - **macOS releases** include `libmpv` (mpv 0.36, from [media-kit/libmpv-darwin-build](https://github.com/media-kit/libmpv-darwin-build), LGPL), so music and the inbuilt player work without Homebrew. When Homebrew's `mpv` is installed, Jadua Media uses its newer `libmpv` instead. The external MPV player bundled with them needs macOS 15 or later; on macOS 12–14, Jadua Media uses an mpv you install yourself instead, for example with MacPorts (`sudo port install mpv`).
   - **Linux**: Requires `glibc 2.39+` (Ubuntu 24.04+, Debian 13+, Fedora 40+, Arch/CachyOS) and system `mpv` / `libmpv2` (e.g., `sudo apt install mpv libmpv2` on Debian/Ubuntu, `sudo dnf install mpv mpv-libs` on Fedora, `sudo pacman -S mpv` on Arch/CachyOS).
     - Download either `JaduaMediaClient-x86_64.AppImage` (`chmod +x JaduaMediaClient-x86_64.AppImage && ./JaduaMediaClient-x86_64.AppImage`) or `JaduaMediaClient-linux-x86_64.tar.gz`, which includes `./install.sh` (`./install.sh --uninstall` to remove) to register the binary, icon, and `.desktop` entry for app menus and docks.
@@ -234,8 +229,8 @@ The native release binary is written to `target/release/crustyfin`.
 
 ### Automated CI & Releases
 
-[`.github/workflows/release.yml`](.github/workflows/release.yml) runs tests and builds artifacts on pushes to `main`, version tags, or manual **workflow_dispatch**. It publishes a GitHub Release for version tags:
-- **Windows (`x86_64`)**: `JaduaMediaClient-windows-x86_64.zip` *(with bundled MPV and `libmpv`)* and standalone `JaduaMediaClient.exe`
+[`.github/workflows/release.yml`](.github/workflows/release.yml) runs Linux tests on pushes to `main`. Version tags build all platforms and publish a GitHub Release; manual **workflow_dispatch** runs build all platforms without publishing:
+- **Windows (`x86_64`)**: `JaduaMediaClient-Setup.exe` installs per-user under `%LOCALAPPDATA%\JaduaMedia`, alongside its app data, with Start menu and desktop shortcuts and an uninstaller. `JaduaMediaClient-windows-x86_64_portable.zip` *(with bundled MPV and `libmpv`)* and `JaduaMediaClient_portable.exe` are the portable alternatives.
 - **macOS (`arm64` & `x86_64`)**: `JaduaMediaClient-macos-arm64.dmg` / `.app.zip` and `JaduaMediaClient-macos-x64.dmg` / `.app.zip` *(each with bundled `mpv.app` and `libmpv`)*
 - **Linux (`x86_64`)**: `JaduaMediaClient-x86_64.AppImage` and `JaduaMediaClient-linux-x86_64.tar.gz` *(both require system `mpv` / `libmpv2` and `glibc 2.39+`; the tarball includes `install.sh` for `.desktop` and dock integration)*
 
@@ -243,7 +238,7 @@ Pushing a version tag (e.g. `git tag v0.10.0 && git push origin v0.10.0`) automa
 
 ## App Data Location
 
-- **Windows**: `%LOCALAPPDATA%\CrustyFin`
+- **Windows**: `%LOCALAPPDATA%\JaduaMedia` (also contains the installed application files)
 - **macOS**: `~/Library/Application Support/CrustyFin`
 - **Linux / Unix**: `$XDG_DATA_HOME/CrustyFin` (or `~/.local/share/CrustyFin`)
 

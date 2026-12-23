@@ -76,7 +76,7 @@ pub fn build_reqwest_client_with_policy(
     redirect_policy: reqwest::redirect::Policy,
 ) -> reqwest::Client {
     let mut builder = reqwest::Client::builder()
-        .user_agent(concat!("CrustyFin/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("JaduaMediaClient/", env!("CARGO_PKG_VERSION")))
         .pool_max_idle_per_host(16)
         .connect_timeout(Duration::from_secs(5))
         .dns_resolver(Arc::new(PreferIpv4Resolver))
@@ -168,7 +168,7 @@ impl ReqwestHttpClient {
             client,
             no_redirect_client,
             user_agent: http_client::http::HeaderValue::from_static(concat!(
-                "CrustyFin/",
+                "JaduaMediaClient/",
                 env!("CARGO_PKG_VERSION")
             )),
             semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_IMAGE_HTTP)),

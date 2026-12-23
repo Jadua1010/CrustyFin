@@ -829,7 +829,7 @@ pub async fn install_or_update_libmpv(release: &MpvReleaseInfo) -> Result<Inbuil
             && e.kind() == std::io::ErrorKind::NotFound
         {
             bail!(
-                "Homebrew isn't installed, and CrustyFin uses it to install libmpv on a Mac. Install Homebrew from https://brew.sh, then run `brew install mpv` in Terminal."
+                "Homebrew isn't installed, and Jadua Media Client uses it to install libmpv on a Mac. Install Homebrew from https://brew.sh, then run `brew install mpv` in Terminal."
             );
         }
         out.context("Failed invoking Homebrew (`brew install mpv`) for libmpv")?;
@@ -1913,7 +1913,7 @@ fn spawn_vlc_at(
     cmd.arg("--http-host=127.0.0.1");
     cmd.arg(format!("--http-port={}", port));
     cmd.arg(format!("--http-password={}", password));
-    cmd.arg(format!("--meta-title=CrustyFin - {}", title));
+    cmd.arg(format!("--meta-title=Jadua Media Client - {}", title));
     if let Some(sec) = start_seconds
         && sec > 0
     {
@@ -2280,7 +2280,7 @@ fn spawn_mpv_at(
     let ipc_path = next_mpv_ipc_path("mpv");
 
     let mut cmd = Command::new(mpv_path);
-    cmd.arg(format!("--title=CrustyFin - {}", title));
+    cmd.arg(format!("--title=Jadua Media Client - {}", title));
     cmd.arg("--force-window=immediate");
     let hwdec_caps = crate::backend::models::HwdecCapabilities::detect();
     let resolved_hwdec = match hwdec {

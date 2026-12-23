@@ -222,8 +222,8 @@ mod platform {
             self.current = WakeMode::Off;
             let (kind, reason) = match mode {
                 WakeMode::Off => return,
-                WakeMode::System => ("PreventUserIdleSystemSleep", "CrustyFin is playing audio"),
-                WakeMode::Display => ("PreventUserIdleDisplaySleep", "CrustyFin is playing video"),
+                WakeMode::System => ("PreventUserIdleSystemSleep", "Jadua Media Client is playing audio"),
+                WakeMode::Display => ("PreventUserIdleDisplaySleep", "Jadua Media Client is playing video"),
             };
             let (Some(kind_cf), Some(reason_cf)) = (cf_string(kind), cf_string(reason)) else {
                 return;
@@ -379,7 +379,7 @@ mod platform {
             "/org/freedesktop/ScreenSaver",
             Some("org.freedesktop.ScreenSaver"),
             "Inhibit",
-            &("CrustyFin", reason),
+            &("Jadua Media Client", reason),
         )?;
         reply.body().deserialize::<u32>()
     }

@@ -392,8 +392,8 @@ impl Render for StartupWizardModal {
                             .rounded(radii::wizard())
                             .bg(linear_gradient(
                                 135.0,
-                                linear_color_stop(colors::with_alpha(colors::emerald(), 0.10), 0.0),
-                                linear_color_stop(colors::with_alpha(colors::emerald(), 0.0), 0.42),
+                                linear_color_stop(colors::with_alpha(colors::accent(), 0.10), 0.0),
+                                linear_color_stop(colors::with_alpha(colors::accent(), 0.0), 0.42),
                             )),
                     )
                     .child(
@@ -445,39 +445,19 @@ impl Render for StartupWizardModal {
                                                 div()
                                                     .flex()
                                                     .flex_col()
-                                                    .gap(px(2.))
                                                     .child(
                                                         div()
-                                                            .flex()
-                                                            .items_center()
-                                                            .gap(px(8.))
-                                                            .child(
-                                                                div()
-                                                                    .text_size(px(crate::ui::theme::ft(16.)))
-                                                                    .font_weight(gpui::FontWeight::BLACK)
-                                                                    .text_color(colors::text_primary())
-.child(tr("CrustyFin Setup")),
-                                                            )
-                                                            .child(
-                                                                div()
-                                                                    .px(px(8.))
-                                                                    .py(px(1.5))
-                                                                    .rounded(radii::pill())
-                                                                    .bg(colors::emerald_tint())
-                                                                    .border_1()
-                                                                    .border_color(colors::emerald_border())
-                                                                    .font_family(theme::FONT_MONO)
-                                                                    .text_size(px(crate::ui::theme::ft(9.)))
-                                                                    .font_weight(gpui::FontWeight::BOLD)
-                                                                    .text_color(colors::emerald_light())
-                                                                    .child(tr("WIZARD")),
-                                                            ),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .text_size(px(crate::ui::theme::ft(11.)))
-                                                            .text_color(colors::text_muted())
-                                                            .child(tr("First-time configuration & profile setup")),
+                                                            .text_size(px(crate::ui::theme::ft(16.)))
+                                                            .font_weight(gpui::FontWeight::BLACK)
+                                                            .text_color(colors::text_primary())
+                                                            .child(match self.step {
+                                                                WizardStep::Server => {
+                                                                    tr("Welcome to Jadua Media Client")
+                                                                }
+                                                                WizardStep::Profile | WizardStep::Ready => {
+                                                                    tr("Jadua Media Client Setup")
+                                                                }
+                                                            }),
                                                     ),
                                             ),
                                     )
@@ -526,27 +506,6 @@ impl StartupWizardModal {
             .flex()
             .flex_col()
             .gap(px(16.))
-            // Heading + Subtitle matching Tauri wizard
-            .child(
-                div()
-.flex()
-                    .flex_col()
-                    .gap(px(4.))
-                    .child(
-                        div()
-                            .text_size(px(crate::ui::theme::ft(22.)))
-                            .font_weight(gpui::FontWeight::BLACK)
-                            .text_color(colors::text_primary())
-                            .child(tr("Connect your Jellyfin Server")),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(crate::ui::theme::ft(13.)))
-                            .line_height(px(crate::ui::theme::flh(19.)))
-                            .text_color(colors::text_muted())
-                            .child(tr("Enter the address you use to reach Jellyfin. If you reach it differently at home and away, add the other address too; CrustyFin uses the home one when it can.")),
-                    ),
-            )
             .child(
                 div()
                     .flex()
@@ -561,8 +520,8 @@ impl StartupWizardModal {
                             .text_size(px(crate::ui::theme::ft(11.)))
                             .font_weight(gpui::FontWeight::BOLD)
                             .text_color(colors::text_muted())
-                            .child(icon(IconName::Wifi, 12., colors::emerald_light()))
-.child(tr("SERVER ADDRESS")),
+                            .child(icon(IconName::Wifi, 12., colors::accent()))
+                            .child(tr("SERVER ADDRESS")),
                     )
                     .child(
                         div()
@@ -580,7 +539,15 @@ impl StartupWizardModal {
                                     .border_color(colors::border_medium())
                                     .flex()
                                     .items_center()
-                                    .child(div().flex_1().h_full().flex().items_center().text_color(colors::text_primary()).child(crate::backend::REQUIRED_JELLYFIN_URL)),
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .h_full()
+                                            .flex()
+                                            .items_center()
+                                            .text_color(colors::text_primary())
+                                            .child(crate::backend::REQUIRED_JELLYFIN_URL),
+                                    ),
                             )
                             .child(
                                 div()
@@ -592,7 +559,10 @@ impl StartupWizardModal {
                                     .bg(colors::modal_wizard())
                                     .border_1()
                                     .border_color(colors::border_subtle())
-                                    .hover(|s| s.bg(colors::pill_hover()).border_color(colors::border_strong()))
+                                    .hover(|s| {
+                                        s.bg(colors::pill_hover())
+                                            .border_color(colors::border_strong())
+                                    })
                                     .flex()
                                     .items_center()
                                     .gap(px(8.))
@@ -603,69 +573,18 @@ impl StartupWizardModal {
                                         this.test_and_continue(false, cx);
                                     }))
                                     .child(if self.is_testing {
-                                        spinner("wiz-test-spinner", 14., colors::emerald_light())
+                                        spinner("wiz-test-spinner", 14., colors::accent())
                                             .into_any_element()
                                     } else {
-                                        icon(IconName::Wifi, 14., colors::emerald_light())
+                                        icon(IconName::Wifi, 14., colors::accent())
                                             .into_any_element()
                                     })
-                                    .child(if self.is_testing { tr("Testing...") } else { tr("Test") }),
+                                    .child(if self.is_testing {
+                                        tr("Testing...")
+                                    } else {
+                                        tr("Test")
+                                    }),
                             ),
-                    )
-                    .child(
-                        div()
-                            .pt(px(4.))
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .font_family(theme::FONT_MONO)
-                            .text_size(px(crate::ui::theme::ft(11.)))
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .text_color(colors::text_muted())
-                            .child(icon(IconName::ShieldCheck, 12., colors::emerald_light()))
-.child(tr("OTHER ADDRESS (OPTIONAL)")),
-                    )
-                    .child(
-                        div()
-                            .h(px(44.))
-                            .px(px(14.))
-                            .rounded(radii::control())
-                            .bg(colors::modal_wizard())
-                            .border_1()
-                            .border_color(colors::border_subtle())
-                            .flex()
-                            .items_center()
-                            .child(div().flex_1().h_full().flex().items_center().text_size(px(crate::ui::theme::ft(12.))).text_color(colors::text_muted()).child("Managed by Jadua Studios; alternate servers are disabled.")),
-                    )
-                    .when(
-                        {
-                            let r_norm = crate::backend::normalizer::normalize_server_url(
-                                self.remote_url_input.read(cx).text().trim(),
-                            );
-                            let p_norm = crate::backend::normalizer::normalize_server_url(
-                                self.url_input.read(cx).text().trim(),
-                            );
-                            (!r_norm.is_empty()
-                                && r_norm.to_ascii_lowercase().starts_with("http://")
-                                && !crate::backend::normalizer::is_probable_local_url(&r_norm))
-                                || (!p_norm.is_empty()
-                                    && p_norm.to_ascii_lowercase().starts_with("http://")
-                                    && !crate::backend::normalizer::is_probable_local_url(&p_norm))
-                        },
-                        |col| {
-                            col.child(
-                                div()
-                                    .px(px(10.))
-                                    .py(px(6.))
-                                    .rounded(px(8.))
-                                    .bg(colors::amber_tint())
-                                    .border_1()
-                                    .border_color(colors::amber_border())
-                                    .text_size(px(crate::ui::theme::ft(11.)))
-                                    .text_color(colors::amber_light())
-                                    .child(tr("An address outside your home network starts with http://, so passwords would travel unencrypted. Use https:// if your server has it.")),
-                            )
-                        },
                     ),
             )
             // Live test feedback banner
@@ -726,54 +645,6 @@ impl StartupWizardModal {
                         .child(div().flex_1().min_w_0().child(err.clone())),
                 )
             })
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(7.))
-                    .child(
-                        div()
-                            .font_family(theme::FONT_MONO)
-                            .text_size(px(crate::ui::theme::ft(11.)))
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .text_color(colors::text_muted())
-.child(tr("NAME (OPTIONAL)")),
-                    )
-                    .child(
-                        div()
-                            .h(px(44.))
-                            .px(px(14.))
-                            .rounded(radii::control())
-                            .bg(colors::modal_wizard())
-                            .border_1()
-                            .border_color(colors::border_subtle())
-                            .flex()
-                            .items_center()
-                            .child(div().flex_1().h_full().flex().items_center().text_color(colors::text_primary()).child("Jadua Media")),
-                    ),
-            )
-            // Quick Tips box
-            .child(
-                div()
-                    .p(px(14.))
-                    .rounded(radii::control())
-                    .bg(colors::ink_alpha(0.025))
-                    .border_1()
-                    .border_color(colors::border_faint())
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.))
-                    .child(
-                        div()
-                            .text_size(px(crate::ui::theme::ft(11.)))
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .text_color(colors::text_primary())
-.child(tr("Quick Tips:")),
-                    )
-                    .child(tip_row(tr("Running on same PC: use"), "http://localhost:8096"))
-                    .child(tip_row(tr("Local Home Network: use your server IP, like"), "http://192.168.1.100:8096"))
-                    .child(tip_row(tr("Remote access: enter your full domain, like"), "https://jellyfin.example.com")),
-            )
             // Continue CTA
             .child(
                 div()
@@ -976,12 +847,7 @@ impl StartupWizardModal {
                                             .h_full()
                                             .flex()
                                             .items_center()
-.gap(px(8.))
-                                            .text_size(px(crate::ui::theme::ft(13.)))
-                                            .font_weight(gpui::FontWeight::EXTRA_BOLD)
-                                            .text_color(colors::on_accent())
-                                            .child(icon(IconName::LogIn, 14., colors::on_accent()))
-                                            .child(if self.is_logging_in { tr("Signing in...") } else { tr("Sign In") }),
+                                            .child(self.manual_pass_input.clone()),
                                     ),
                             )
                             .child(
@@ -1356,27 +1222,9 @@ impl StartupWizardModal {
                         this.launch_crustyfin(cx);
                     }))
                     .child(icon(IconName::PlayFilled, 14., colors::on_accent()))
-.child(tr("Launch CrustyFin")),
+                    .child(tr("Launch Jadua Media Client")),
             )
     }
-}
-
-fn tip_row(prefix: &'static str, code: &'static str) -> impl IntoElement {
-    div()
-        .flex()
-        .items_center()
-        .gap(px(6.))
-        .text_size(px(crate::ui::theme::ft(11.)))
-        .text_color(colors::text_muted())
-        .child("•")
-        .child(prefix)
-        .child(
-            div()
-                .font_family(theme::FONT_MONO)
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(colors::text_primary())
-                .child(code),
-        )
 }
 
 fn step_pill(num: usize, label: &'static str, active_step: WizardStep) -> impl IntoElement {

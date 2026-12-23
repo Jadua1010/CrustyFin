@@ -848,7 +848,7 @@ impl SeerrPage {
                                     .text_size(px(13.))
                                     .line_height(px(19.))
                                     .text_color(colors::text_muted())
-                                    .child("CrustyFin will use your current Jellyfin session automatically. You can choose another account if needed."),
+                                    .child("Jadua Media Client will use your current Jellyfin session automatically. You can choose another account if needed."),
                             ),
                     )
                     .when_some(self.error.as_ref(), |body, error| {

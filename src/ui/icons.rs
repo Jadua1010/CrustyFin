@@ -209,3 +209,10 @@ pub fn app_logo(size_px: f32) -> Img {
         .size(px(size_px))
         .flex_shrink_0()
 }
+
+pub fn app_wide_logo(width_px: f32, height_px: f32) -> Img {
+    img(ImageSource::Resource(Resource::Embedded("WideLogo.png".into())))
+        .w(px(width_px))
+        .h(px(height_px))
+        .flex_shrink_0()
+}
