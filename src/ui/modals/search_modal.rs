@@ -1,4 +1,7 @@
-use crate::backend::seerr::{SeerrMedia, SeerrMediaInfo, SeerrService};
+use crate::backend::seerr::{
+    SeerrMedia, SeerrMediaInfo, SeerrService,
+};
+use crate::ui::components::discover_page::SeerrPage;
 use crate::ui::widgets::ellipsis_text::ellipsis;
 use gpui::{
     AnimationExt, AppContext, Context, CursorStyle, Entity, Focusable, IntoElement, KeyDownEvent,
@@ -19,6 +22,7 @@ use crate::ui::widgets::text_input::{TextInput, TextInputEvent};
 
 pub struct QuickSearchModal {
     app_state: Entity<CrustyFinState>,
+    seerr_page: Option<Entity<SeerrPage>>,
     input: Entity<TextInput>,
     selected_idx: usize,
     seerr: Option<SeerrService>,
@@ -33,7 +37,11 @@ pub struct QuickSearchModal {
 }
 
 impl QuickSearchModal {
-    pub fn new(app_state: Entity<CrustyFinState>, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        app_state: Entity<CrustyFinState>,
+        seerr_page: Option<Entity<SeerrPage>>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let (seerr, seerr_init_error) = {
             let state = app_state.read(cx);
             (state.seerr.clone(), state.seerr_init_error.clone())
@@ -55,6 +63,7 @@ impl QuickSearchModal {
         });
         Self {
             app_state,
+            seerr_page,
             input,
             selected_idx: 0,
             seerr,
@@ -127,8 +136,27 @@ impl QuickSearchModal {
             .get(self.selected_idx.saturating_sub(results.len()))
             .cloned()
         {
-            self.request_seerr(media, cx);
+            self.open_seerr_media(media, false, cx);
         }
+    }
+
+    fn open_seerr_media(&mut self, media: SeerrMedia, request: bool, cx: &mut Context<Self>) {
+        let Some(page) = self.seerr_page.clone() else {
+            self.seerr_error = Some("The Seerr details page is unavailable.".into());
+            cx.notify();
+            return;
+        };
+        self.app_state.update(cx, |state, cx| {
+            state.active_modal = None;
+            state.select_nav_view("discover", cx);
+        });
+        page.update(cx, |page, cx| {
+            if request {
+                page.request_media(media, cx);
+            } else {
+                page.open_media(media, cx);
+            }
+        });
     }
 
     fn search_seerr(&mut self, cx: &mut Context<Self>) {
@@ -186,6 +214,10 @@ impl QuickSearchModal {
         if media.request_status().is_some() {
             return;
         }
+        if media.media_type.as_deref() == Some("tv") {
+            self.open_seerr_media(media, true, cx);
+            return;
+        }
         let media_type = media.media_type.as_deref().unwrap_or("movie").to_string();
         let key = (media_type, media.id);
         if self.seerr_requesting.is_some() || self.seerr_requested.contains(&key) {
@@ -197,9 +229,10 @@ impl QuickSearchModal {
         self.seerr_requesting = Some(key.clone());
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let result =
-                crate::tokio_rt::run_tokio(async move { service.request_media(&media).await })
-                    .await;
+            let result = crate::tokio_rt::run_tokio(async move {
+                service.request_media(&media, None).await
+            })
+            .await;
             let _ = this.update(cx, |this, cx| {
                 this.seerr_requesting = None;
                 match result {
@@ -261,6 +294,10 @@ impl QuickSearchModal {
             } else {
                 gpui::rgba(0x00000000).into()
             })
+            .on_click(cx.listener({
+                let media = media.clone();
+                move |this, _, _, cx| this.open_seerr_media(media.clone(), false, cx)
+            }))
             .flex()
             .items_center()
             .gap(px(12.))
@@ -342,6 +379,7 @@ impl QuickSearchModal {
                     .font_weight(gpui::FontWeight::BOLD)
                     .text_color(colors::on_accent())
                     .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
                         this.request_seerr(request_media.clone(), cx)
                     }))
                     .child(if requesting {

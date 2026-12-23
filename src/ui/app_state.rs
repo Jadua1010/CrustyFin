@@ -1941,6 +1941,57 @@ impl CrustyFinState {
         self.library_loading.contains(&self.active_view_id)
     }
 
+    pub fn library_item_for_tmdb_id(&self, tmdb_id: i64) -> Option<MediaItem> {
+        let tmdb_id = tmdb_id.to_string();
+        self.movies_catalog
+            .iter()
+            .chain(self.library_items.values().flatten())
+            .chain(self.shows_catalog.iter())
+            .find(|item| item.provider_id("Tmdb") == Some(tmdb_id.as_str()))
+            .cloned()
+    }
+
+    pub fn open_library_item_by_tmdb_id(&mut self, tmdb_id: i64, cx: &mut Context<Self>) -> bool {
+        let tmdb_id_string = tmdb_id.to_string();
+        let matching_view = self.library_items.iter().find_map(|(view_id, items)| {
+            items
+                .iter()
+                .find(|item| item.provider_id("Tmdb") == Some(tmdb_id_string.as_str()))
+                .cloned()
+                .map(|item| (Some(view_id.clone()), item))
+        });
+        let Some((view_id, item)) = matching_view.or_else(|| {
+            self.library_item_for_tmdb_id(tmdb_id).map(|item| {
+                let item_category = if item.media_type.as_deref().is_some_and(|kind| {
+                    kind.eq_ignore_ascii_case("series") || kind.eq_ignore_ascii_case("tv")
+                }) {
+                    ViewCategory::TvShows
+                } else {
+                    ViewCategory::Movies
+                };
+                let view_id = if self.active_view_category() == item_category {
+                    Some(self.active_view_id.clone())
+                } else {
+                    self.library_views
+                        .iter()
+                        .find(|view| classify_library(view) == item_category)
+                        .map(|view| view.id.clone())
+                };
+                (view_id, item)
+            })
+        }) else {
+            return false;
+        };
+
+        if let Some(view_id) = view_id
+            && self.active_view_id != view_id
+        {
+            self.select_nav_view(view_id, cx);
+        }
+        self.open_details(item, cx);
+        true
+    }
+
     pub fn ordered_nav_views(&self) -> Vec<(LibraryView, bool)> {
         let hidden: HashSet<&str> = self
             .home_prefs

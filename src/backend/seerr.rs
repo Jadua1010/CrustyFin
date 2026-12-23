@@ -1,4 +1,7 @@
-use std::sync::{Arc, Mutex};
+use std::{
+    collections::HashSet,
+    sync::{Arc, Mutex},
+};
 
 use anyhow::{Context, Result, anyhow, bail};
 use futures::future::try_join_all;
@@ -13,6 +16,35 @@ pub struct SeerrService {
     client: reqwest::Client,
     account: Arc<Mutex<Option<String>>>,
     session_cookie: Arc<Mutex<Option<String>>>,
+}
+
+fn append_unique_requests(
+    requests: &mut Vec<SeerrMedia>,
+    page_requests: Vec<SeerrMedia>,
+    seen_request_ids: &mut HashSet<i64>,
+) -> usize {
+    let mut added = 0;
+    for request in page_requests {
+        let request_id = request
+            .request_info
+            .as_ref()
+            .map_or(request.id, |info| info.id);
+        if seen_request_ids.insert(request_id) {
+            requests.push(request);
+            added += 1;
+        }
+    }
+    added
+}
+
+fn parse_request_details(value: Value, id: i64) -> Result<SeerrMedia> {
+    let mut value = value;
+    if let Some(object) = value.as_object_mut()
+        && !object.contains_key("id")
+    {
+        object.insert("id".into(), json!(id));
+    }
+    parse_movie_media(value).context("Could not read Seerr request media details")
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -62,6 +94,39 @@ pub struct SeerrMedia {
     pub ratings: Option<Value>,
     #[serde(default)]
     pub media_info: Option<SeerrMediaInfo>,
+    #[serde(default, deserialize_with = "deserialize_vec_or_default")]
+    pub seasons: Vec<SeerrSeason>,
+    #[serde(skip)]
+    pub request_info: Option<SeerrRequestInfo>,
+}
+
+#[derive(Debug, Clone)]
+pub struct SeerrRequestInfo {
+    pub id: i64,
+    pub status: Option<u8>,
+    pub requested_by: Option<String>,
+}
+
+impl SeerrRequestInfo {
+    pub fn status_label(&self) -> Option<&'static str> {
+        match self.status {
+            Some(1) => Some("Pending approval"),
+            Some(2) => Some("Approved"),
+            Some(3) => Some("Declined"),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SeerrSeason {
+    #[serde(default)]
+    pub season_number: i64,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub episode_count: Option<i64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -120,6 +185,25 @@ pub struct SeerrDiscoverPage {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SeerrKeyword {
+    #[serde(deserialize_with = "deserialize_id")]
+    pub id: i64,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SeerrDiscoverFilters {
+    pub genres: Vec<i64>,
+    pub year_from: Option<i32>,
+    pub year_to: Option<i32>,
+    pub keywords: Vec<i64>,
+    pub certification: Option<String>,
+    pub certification_country: Option<String>,
+    pub original_language: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SeerrMediaInfo {
     #[serde(default, deserialize_with = "deserialize_optional_status")]
     pub status: Option<u8>,
@@ -131,11 +215,24 @@ pub enum SeerrRecommendationSeed {
     Tv(i64),
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SeerrSeasonSelection {
+    All,
+    Selected(Vec<i64>),
+}
+
 impl SeerrRecommendationSeed {
     fn endpoint(self) -> String {
         match self {
             Self::Movie(id) => format!("movie/{id}/recommendations"),
             Self::Tv(id) => format!("tv/{id}/recommendations"),
+        }
+    }
+
+    fn similar_endpoint(self) -> String {
+        match self {
+            Self::Movie(id) => format!("movie/{id}/similar"),
+            Self::Tv(id) => format!("tv/{id}/similar"),
         }
     }
 
@@ -329,7 +426,7 @@ impl SeerrService {
         &self,
         media_type: &str,
         page: u32,
-        genre: Option<i64>,
+        filters: &SeerrDiscoverFilters,
         sort_by: &str,
     ) -> Result<SeerrDiscoverPage> {
         let endpoint = match media_type {
@@ -337,12 +434,11 @@ impl SeerrService {
             "tv" => "discover/tv",
             _ => bail!("Unsupported Seerr category"),
         };
-        let page = page.to_string();
-        let genre_id = genre.map(|id| id.to_string());
-        let mut query = vec![("page", page.as_str()), ("sortBy", sort_by)];
-        if let Some(genre_id) = genre_id.as_deref() {
-            query.push(("genre", genre_id));
-        }
+        let query = discover_query(media_type, page, filters, sort_by)?;
+        let query = query
+            .iter()
+            .map(|(key, value)| (key.as_str(), value.as_str()))
+            .collect::<Vec<_>>();
         let mut results: SeerrDiscoverPage =
             serde_json::from_value(self.get_value(endpoint, &query).await?)
                 .with_context(|| format!("Could not read Seerr {endpoint} results"))?;
@@ -352,6 +448,24 @@ impl SeerrService {
                 .get_or_insert_with(|| media_type.to_string());
         }
         Ok(results)
+    }
+
+    pub async fn search_keywords(&self, query: &str) -> Result<Vec<SeerrKeyword>> {
+        let value = self
+            .get_value("search/keyword", &[("query", query.trim()), ("page", "1")])
+            .await?;
+        let entries = value
+            .get("results")
+            .or_else(|| value.get("data"))
+            .and_then(Value::as_array)
+            .or_else(|| value.as_array())
+            .ok_or_else(|| anyhow!("Seerr returned an unexpected keyword search response"))?;
+        entries
+            .iter()
+            .cloned()
+            .map(serde_json::from_value)
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .context("Could not read Seerr keyword search results")
     }
 
     pub async fn recommendations(
@@ -424,12 +538,20 @@ impl SeerrService {
         }
     }
 
-    pub async fn movie_recommendation_lists(
+    pub async fn tv_details(&self, id: i64) -> Result<SeerrMedia> {
+        let value = self.get_value(&format!("tv/{id}"), &[]).await?;
+        let value = value.get("media").cloned().unwrap_or(value);
+        let mut details = parse_tv_media(value, id)?;
+        details.media_type.get_or_insert_with(|| "tv".to_string());
+        Ok(details)
+    }
+
+    pub async fn recommendation_lists(
         &self,
-        id: i64,
+        seed: SeerrRecommendationSeed,
     ) -> Result<(Vec<SeerrMedia>, Vec<SeerrMedia>)> {
-        let recommendations_endpoint = format!("movie/{id}/recommendations");
-        let similar_endpoint = format!("movie/{id}/similar");
+        let recommendations_endpoint = seed.endpoint();
+        let similar_endpoint = seed.similar_endpoint();
         let (recommendations, similar) = futures::join!(
             self.get_results(&recommendations_endpoint, &[]),
             self.get_results(&similar_endpoint, &[])
@@ -438,70 +560,134 @@ impl SeerrService {
         let mut similar = match similar {
             Ok(similar) => similar,
             Err(error) => {
-                log::warn!("Could not load Seerr similar movies for {id}: {error:#}");
+                log::warn!("Could not load Seerr similar titles for {seed:?}: {error:#}");
                 Vec::new()
             }
         };
         for media in recommendations.iter_mut().chain(similar.iter_mut()) {
-            media.media_type.get_or_insert_with(|| "movie".to_string());
+            media
+                .media_type
+                .get_or_insert_with(|| seed.media_type().to_string());
         }
         Ok((recommendations, similar))
     }
 
     pub async fn search(&self, query: &str) -> Result<Vec<SeerrMedia>> {
-        self.get_results("search", &[("query", query), ("page", "1")])
+        let url = search_url(query)?;
+        let response = self
+            .client
+            .get(url)
+            .send()
             .await
+            .context("Could not load Seerr search results")?;
+        parse_results(read_json(response).await?, "search")
     }
 
     pub async fn requests(&self) -> Result<Vec<SeerrMedia>> {
-        let value = self
-            .get_value(
-                "request",
-                &[
-                    ("take", "50"),
-                    ("skip", "0"),
-                    ("filter", "all"),
-                    ("sort", "added"),
-                ],
-            )
-            .await?;
-        let requests = parse_requests(value)?;
-        try_join_all(requests.into_iter().map(|requested| async move {
+        let mut requests = Vec::new();
+        let mut seen_request_ids = HashSet::new();
+        let mut page = 0;
+        loop {
+            let page_requests = parse_requests(self.request_page(page).await?)?;
+            let page_size = page_requests.len();
+            let newly_added =
+                append_unique_requests(&mut requests, page_requests, &mut seen_request_ids);
+            if page_size < 50 || newly_added == 0 {
+                break;
+            }
+            page += 1;
+        }
+        let enriched = try_join_all(requests.into_iter().map(|requested| async move {
             let media_type = requested.media_type.as_deref().unwrap_or("movie");
-            anyhow::ensure!(
-                matches!(media_type, "movie" | "tv"),
-                "Seerr returned an unsupported request media type"
-            );
-            let value = self
+            if !matches!(media_type, "movie" | "tv") {
+                log::warn!(
+                    "Skipping Seerr request {} with unsupported media type {media_type}",
+                    requested.id
+                );
+                return anyhow::Ok(None);
+            }
+            let details = match self
                 .get_value(&format!("{media_type}/{}", requested.id), &[])
-                .await?;
-            let value = value.get("media").cloned().unwrap_or(value);
-            let details: SeerrMedia = serde_json::from_value(value)
-                .context("Could not read Seerr request media details")?;
+                .await
+            {
+                Ok(value) => {
+                    let value = value.get("media").cloned().unwrap_or(value);
+                    match parse_request_details(value, requested.id) {
+                        Ok(details) => details,
+                        Err(error) => {
+                            log::warn!(
+                                "Could not read Seerr request media details for {} {}: {error:#}",
+                                media_type,
+                                requested.id
+                            );
+                            requested.clone()
+                        }
+                    }
+                }
+                Err(error) => {
+                    log::warn!(
+                        "Could not load Seerr request media details for {} {}: {error:#}",
+                        media_type,
+                        requested.id
+                    );
+                    requested.clone()
+                }
+            };
             let details = merge_request_details(requested, details);
-            anyhow::ensure!(
-                details.display_title() != "Untitled",
-                "Seerr returned no title for a requested item"
-            );
-            Ok(details)
+            if details.display_title() == "Untitled" {
+                log::warn!("Seerr request {} has no media title", details.id);
+            }
+            anyhow::Ok(Some(details))
         }))
+        .await?;
+        Ok(enriched.into_iter().flatten().collect())
+    }
+
+    async fn request_page(&self, page: u32) -> Result<Value> {
+        let skip = (page * 50).to_string();
+        self.get_value(
+            "request",
+            &[
+                ("take", "50"),
+                ("skip", skip.as_str()),
+                ("filter", "all"),
+                ("sort", "added"),
+                ("sortDirection", "desc"),
+            ],
+        )
         .await
     }
 
-    pub async fn request_media(&self, media: &SeerrMedia) -> Result<()> {
+    pub async fn update_request_status(&self, request_id: i64, approve: bool) -> Result<()> {
+        let status = if approve { "approve" } else { "decline" };
+        let response = self
+            .client
+            .post(format!("{SEERR_URL}/api/v1/request/{request_id}/{status}"))
+            .send()
+            .await
+            .context("Could not update the Seerr request")?;
+        let status_code = response.status();
+        if !status_code.is_success() {
+            let body = response.text().await.unwrap_or_default();
+            bail!(
+                "Seerr returned HTTP {status_code}: {}",
+                body.chars().take(280).collect::<String>()
+            );
+        }
+        Ok(())
+    }
+
+    pub async fn request_media(
+        &self,
+        media: &SeerrMedia,
+        seasons: Option<SeerrSeasonSelection>,
+    ) -> Result<()> {
         let media_type = media.media_type.as_deref().unwrap_or("movie");
-        anyhow::ensure!(
-            matches!(media_type, "movie" | "tv"),
-            "Seerr returned an unsupported media type"
-        );
+        let payload = request_payload(media_type, media.id, seasons)?;
         let response = self
             .client
             .post(format!("{SEERR_URL}/api/v1/request"))
-            .json(&json!({
-                "mediaType": media_type,
-                "mediaId": media.id,
-                "is4k": false
-            }))
+            .json(&payload)
             .send()
             .await
             .context("Could not submit the Seerr request")?;
@@ -518,18 +704,7 @@ impl SeerrService {
 
     async fn get_results(&self, endpoint: &str, query: &[(&str, &str)]) -> Result<Vec<SeerrMedia>> {
         let value = self.get_value(endpoint, query).await?;
-        let entries = value
-            .get("results")
-            .or_else(|| value.get("data"))
-            .and_then(Value::as_array)
-            .or_else(|| value.as_array())
-            .ok_or_else(|| anyhow!("Seerr returned an unexpected {endpoint} response"))?;
-        entries
-            .iter()
-            .cloned()
-            .map(serde_json::from_value)
-            .collect::<std::result::Result<Vec<_>, _>>()
-            .with_context(|| format!("Could not read Seerr {endpoint} results"))
+        parse_results(value, endpoint)
     }
 
     async fn get_value(&self, endpoint: &str, query: &[(&str, &str)]) -> Result<Value> {
@@ -571,6 +746,7 @@ pub(crate) fn merge_request_details(requested: SeerrMedia, mut details: SeerrMed
     details.keywords = details.keywords.or(requested.keywords);
     details.homepage = details.homepage.or(requested.homepage);
     details.ratings = details.ratings.or(requested.ratings);
+    details.request_info = details.request_info.or(requested.request_info);
     if details
         .media_info
         .as_ref()
@@ -579,7 +755,112 @@ pub(crate) fn merge_request_details(requested: SeerrMedia, mut details: SeerrMed
     {
         details.media_info = requested.media_info;
     }
+    if details.seasons.is_empty() {
+        details.seasons = requested.seasons;
+    }
     details
+}
+
+fn request_payload(
+    media_type: &str,
+    media_id: i64,
+    seasons: Option<SeerrSeasonSelection>,
+) -> Result<Value> {
+    anyhow::ensure!(
+        matches!(media_type, "movie" | "tv"),
+        "Seerr returned an unsupported media type"
+    );
+    let mut payload = json!({
+        "mediaType": media_type,
+        "mediaId": media_id,
+        "is4k": false
+    });
+    if media_type == "tv" {
+        let seasons = seasons.ok_or_else(|| anyhow!("Select at least one season to request"))?;
+        let value = match seasons {
+            SeerrSeasonSelection::All => json!("all"),
+            SeerrSeasonSelection::Selected(mut seasons) => {
+                seasons.sort_unstable();
+                seasons.dedup();
+                anyhow::ensure!(!seasons.is_empty(), "Select at least one season to request");
+                json!(seasons)
+            }
+        };
+        payload["seasons"] = value;
+    }
+    Ok(payload)
+}
+
+fn search_url(query: &str) -> Result<reqwest::Url> {
+    let mut url = reqwest::Url::parse(&format!("{SEERR_URL}/api/v1/search"))
+        .context("Invalid Seerr search URL")?;
+    url.query_pairs_mut()
+        .append_pair("query", query.trim())
+        .append_pair("page", "1");
+    let query = url.query().unwrap_or_default().replace('+', "%20");
+    url.set_query(Some(&query));
+    Ok(url)
+}
+
+fn discover_query(
+    media_type: &str,
+    page: u32,
+    filters: &SeerrDiscoverFilters,
+    sort_by: &str,
+) -> Result<Vec<(String, String)>> {
+    let (date_from_key, date_to_key) = match media_type {
+        "movie" => ("primaryReleaseDateGte", "primaryReleaseDateLte"),
+        "tv" => ("firstAirDateGte", "firstAirDateLte"),
+        _ => bail!("Unsupported Seerr category"),
+    };
+    let mut query = vec![
+        ("page".to_string(), page.to_string()),
+        ("sortBy".to_string(), sort_by.to_string()),
+    ];
+
+    if !filters.genres.is_empty() {
+        let mut genres = filters.genres.clone();
+        genres.sort_unstable();
+        genres.dedup();
+        query.push((
+            "genre".to_string(),
+            genres
+                .iter()
+                .map(i64::to_string)
+                .collect::<Vec<_>>()
+                .join(","),
+        ));
+    }
+    if let Some(year) = filters.year_from {
+        query.push((date_from_key.to_string(), format!("{year}-01-01")));
+    }
+    if let Some(year) = filters.year_to {
+        query.push((date_to_key.to_string(), format!("{year}-12-31")));
+    }
+    if !filters.keywords.is_empty() {
+        let mut keywords = filters.keywords.clone();
+        keywords.sort_unstable();
+        keywords.dedup();
+        query.push((
+            "keywords".to_string(),
+            keywords
+                .iter()
+                .map(i64::to_string)
+                .collect::<Vec<_>>()
+                .join(","),
+        ));
+    }
+    if let Some(certification) = filters.certification.as_deref() {
+        query.push(("certification".to_string(), certification.to_string()));
+        if let Some(country) = filters.certification_country.as_deref() {
+            query.push(("certificationCountry".to_string(), country.to_string()));
+        }
+    }
+    if let Some(language) = filters.original_language.as_deref() {
+        query.push(("language".to_string(), language.to_string()));
+    }
+
+    Ok(query)
 }
 
 fn jellyfin_login_payload(username: &str, password: &str) -> Value {
@@ -587,6 +868,21 @@ fn jellyfin_login_payload(username: &str, password: &str) -> Value {
         "username": username,
         "password": password
     })
+}
+
+fn parse_results(value: Value, endpoint: &str) -> Result<Vec<SeerrMedia>> {
+    let entries = value
+        .get("results")
+        .or_else(|| value.get("data"))
+        .and_then(Value::as_array)
+        .or_else(|| value.as_array())
+        .ok_or_else(|| anyhow!("Seerr returned an unexpected {endpoint} response"))?;
+    entries
+        .iter()
+        .cloned()
+        .map(serde_json::from_value)
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .with_context(|| format!("Could not read Seerr {endpoint} results"))
 }
 
 async fn read_json(response: reqwest::Response) -> Result<Value> {
@@ -620,9 +916,7 @@ where
     Ok(Option::<String>::deserialize(deserializer)?.unwrap_or_default())
 }
 
-fn deserialize_vec_or_default<'de, D, T>(
-    deserializer: D,
-) -> std::result::Result<Vec<T>, D::Error>
+fn deserialize_vec_or_default<'de, D, T>(deserializer: D) -> std::result::Result<Vec<T>, D::Error>
 where
     D: serde::Deserializer<'de>,
     T: Deserialize<'de>,
@@ -630,9 +924,7 @@ where
     Ok(Option::<Vec<T>>::deserialize(deserializer)?.unwrap_or_default())
 }
 
-fn deserialize_optional_status<'de, D>(
-    deserializer: D,
-) -> std::result::Result<Option<u8>, D::Error>
+fn deserialize_optional_status<'de, D>(deserializer: D) -> std::result::Result<Option<u8>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
@@ -640,17 +932,20 @@ where
     let status = match value {
         None => None,
         Some(Value::Number(number)) => number.as_u64().and_then(|status| u8::try_from(status).ok()),
-        Some(Value::String(status)) => status.parse().ok().or_else(|| {
-            match status.to_ascii_uppercase().as_str() {
-                "UNKNOWN" => Some(1),
-                "PENDING" => Some(2),
-                "PROCESSING" => Some(3),
-                "PARTIALLY_AVAILABLE" => Some(4),
-                "AVAILABLE" => Some(5),
-                "DELETED" => Some(6),
-                _ => None,
-            }
-        }),
+        Some(Value::String(status)) => {
+            status
+                .parse()
+                .ok()
+                .or_else(|| match status.to_ascii_uppercase().as_str() {
+                    "UNKNOWN" => Some(1),
+                    "PENDING" => Some(2),
+                    "PROCESSING" => Some(3),
+                    "PARTIALLY_AVAILABLE" => Some(4),
+                    "AVAILABLE" => Some(5),
+                    "DELETED" => Some(6),
+                    _ => None,
+                })
+        }
         Some(_) => None,
     };
     Ok(status)
@@ -694,7 +989,19 @@ fn parse_movie_media(value: Value) -> Result<SeerrMedia> {
         homepage: parse_movie_field(object, "homepage"),
         ratings: None,
         media_info: parse_movie_field(object, "mediaInfo"),
+        seasons: parse_movie_field(object, "seasons").unwrap_or_default(),
+        request_info: None,
     })
+}
+
+fn parse_tv_media(value: Value, id: i64) -> Result<SeerrMedia> {
+    let mut value = value;
+    if let Some(object) = value.as_object_mut()
+        && !object.contains_key("id")
+    {
+        object.insert("id".into(), json!(id));
+    }
+    parse_movie_media(value).context("Could not read Seerr TV details")
 }
 
 fn parse_movie_field<T: DeserializeOwned>(
@@ -742,6 +1049,21 @@ fn parse_requests(value: Value) -> Result<Vec<SeerrMedia>> {
             }
             let mut media: SeerrMedia =
                 serde_json::from_value(normalized).context("Could not read Seerr request media")?;
+            media.request_info = Some(SeerrRequestInfo {
+                id: entry
+                    .get("id")
+                    .and_then(value_as_i64)
+                    .ok_or_else(|| anyhow!("Seerr request is missing its request ID"))?,
+                status: entry
+                    .get("status")
+                    .and_then(Value::as_u64)
+                    .and_then(|status| u8::try_from(status).ok()),
+                requested_by: entry
+                    .pointer("/requestedBy/displayName")
+                    .or_else(|| entry.pointer("/requestedBy/username"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+            });
             if media.media_info.is_none() {
                 media.media_info = Some(SeerrMediaInfo {
                     status: media_status.or(Some(2)),
@@ -781,9 +1103,13 @@ impl SeerrMedia {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
     use super::{
-        SeerrMedia, SeerrQuickConnect, SeerrRecommendationSeed, SeerrService,
-        jellyfin_login_payload, merge_request_details, parse_movie_media, parse_requests,
+        SeerrDiscoverFilters, SeerrMedia, SeerrQuickConnect, SeerrRecommendationSeed,
+        SeerrSeasonSelection, SeerrService, append_unique_requests, discover_query,
+        jellyfin_login_payload, merge_request_details, parse_movie_media, parse_request_details,
+        parse_requests, parse_tv_media, request_payload, search_url,
     };
 
     #[test]
@@ -828,6 +1154,10 @@ mod tests {
             SeerrRecommendationSeed::Tv(34).endpoint(),
             "tv/34/recommendations"
         );
+        assert_eq!(
+            SeerrRecommendationSeed::Tv(34).similar_endpoint(),
+            "tv/34/similar"
+        );
     }
 
     #[test]
@@ -844,6 +1174,98 @@ mod tests {
         assert_eq!(media.display_title(), "Example Series");
         assert_eq!(media.year(), Some("2025"));
         assert_eq!(media.media_type.as_deref(), Some("tv"));
+    }
+
+    #[test]
+    fn reads_tv_seasons_from_details() {
+        let media = parse_tv_media(
+            serde_json::json!({
+                "id": 123,
+                "name": "Example Series",
+                "keywords": [{ "id": 9, "name": "space opera" }],
+                "seasons": [
+                    { "seasonNumber": 1, "name": "Season 1", "episodeCount": 10 },
+                    { "seasonNumber": 2, "name": "Season 2", "episodeCount": 8 }
+                ]
+            }),
+            123,
+        )
+        .expect("Seerr TV details should deserialize");
+
+        assert_eq!(media.seasons.len(), 2);
+        assert_eq!(media.seasons[0].season_number, 1);
+        assert_eq!(media.seasons[1].episode_count, Some(8));
+        assert_eq!(media.keywords.unwrap().keywords[0].name, "space opera");
+    }
+
+    #[test]
+    fn search_url_encodes_spaces_and_special_characters_as_one_query() {
+        let url = search_url("  The Matrix: Resurrections & Dune #2/édition  ")
+            .expect("Seerr search URL should be valid");
+        let query = url
+            .query_pairs()
+            .find(|(key, _)| key == "query")
+            .expect("search query should be present");
+
+        assert_eq!(query.1, "The Matrix: Resurrections & Dune #2/édition");
+        assert!(url.query().unwrap().contains("%20"));
+        assert!(url.query().unwrap().contains("%26"));
+        assert!(url.query().unwrap().contains("%23"));
+    }
+
+    #[test]
+    fn discover_query_maps_filters_for_movies_and_series() {
+        let filters = SeerrDiscoverFilters {
+            genres: vec![18, 28, 18],
+            year_from: Some(2010),
+            year_to: Some(2020),
+            keywords: vec![9, 5, 9],
+            certification: Some("PG-13".into()),
+            certification_country: Some("US".into()),
+            original_language: Some("en".into()),
+        };
+        let movie_query = discover_query("movie", 2, &filters, "popularity.desc")
+            .expect("movie discover query should be built");
+        let series_query = discover_query("tv", 3, &filters, "first_air_date.desc")
+            .expect("series discover query should be built");
+
+        assert!(movie_query.contains(&("genre".into(), "18,28".into())));
+        assert!(movie_query.contains(&("keywords".into(), "5,9".into())));
+        assert!(movie_query.contains(&("primaryReleaseDateGte".into(), "2010-01-01".into())));
+        assert!(movie_query.contains(&("primaryReleaseDateLte".into(), "2020-12-31".into())));
+        assert!(movie_query.contains(&("certification".into(), "PG-13".into())));
+        assert!(movie_query.contains(&("certificationCountry".into(), "US".into())));
+        assert!(movie_query.contains(&("language".into(), "en".into())));
+        assert!(series_query.contains(&("firstAirDateGte".into(), "2010-01-01".into())));
+        assert!(series_query.contains(&("firstAirDateLte".into(), "2020-12-31".into())));
+    }
+
+    #[test]
+    fn tv_request_payload_supports_all_or_selected_seasons() {
+        assert_eq!(
+            request_payload("tv", 123, Some(SeerrSeasonSelection::All))
+                .expect("all-season request should build"),
+            serde_json::json!({
+                "mediaType": "tv",
+                "mediaId": 123,
+                "is4k": false,
+                "seasons": "all"
+            })
+        );
+        assert_eq!(
+            request_payload(
+                "tv",
+                123,
+                Some(SeerrSeasonSelection::Selected(vec![3, 1, 3]))
+            )
+            .expect("selected-season request should build"),
+            serde_json::json!({
+                "mediaType": "tv",
+                "mediaId": 123,
+                "is4k": false,
+                "seasons": [1, 3]
+            })
+        );
     }
 
     #[test]
@@ -957,7 +1379,9 @@ mod tests {
     fn reads_requested_media_and_download_status_from_request_records() {
         let media = parse_requests(serde_json::json!({
             "results": [{
+                "id": 910,
                 "status": 1,
+                "requestedBy": { "username": "viewer" },
                 "media": {
                     "tmdbId": 81,
                     "mediaType": "tv",
@@ -972,6 +1396,56 @@ mod tests {
         assert_eq!(media.len(), 1);
         assert_eq!(media[0].id, 81);
         assert_eq!(media[0].request_status(), Some("Downloading"));
+        let request = media[0]
+            .request_info
+            .as_ref()
+            .expect("request metadata should be retained");
+        assert_eq!(request.id, 910);
+        assert_eq!(request.status_label(), Some("Pending approval"));
+        assert_eq!(request.requested_by.as_deref(), Some("viewer"));
+    }
+
+    #[test]
+    fn request_history_deduplicates_by_request_id_not_media_id() {
+        let mut requests = parse_requests(serde_json::json!({
+            "results": [{
+                "id": 910,
+                "status": 1,
+                "media": { "tmdbId": 81, "mediaType": "movie", "title": "Same movie" }
+            }]
+        }))
+        .expect("first request page should parse");
+        let mut seen_request_ids = requests
+            .iter()
+            .filter_map(|request| request.request_info.as_ref().map(|info| info.id))
+            .collect::<HashSet<_>>();
+        let next_page = parse_requests(serde_json::json!({
+            "results": [
+                {
+                    "id": 911,
+                    "status": 2,
+                    "media": { "tmdbId": 81, "mediaType": "movie", "title": "Same movie" }
+                },
+                {
+                    "id": 910,
+                    "status": 1,
+                    "media": { "tmdbId": 81, "mediaType": "movie", "title": "Same movie" }
+                }
+            ]
+        }))
+        .expect("next request page should parse");
+
+        let added = append_unique_requests(&mut requests, next_page, &mut seen_request_ids);
+
+        assert_eq!(added, 1);
+        assert_eq!(requests.len(), 2);
+        assert_eq!(
+            requests
+                .iter()
+                .filter_map(|request| request.request_info.as_ref().map(|info| info.id))
+                .collect::<Vec<_>>(),
+            vec![910, 911]
+        );
     }
 
     #[test]
@@ -995,5 +1469,22 @@ mod tests {
         assert_eq!(media.display_title(), "In progress");
         assert_eq!(media.request_status(), Some("Downloading"));
         assert_eq!(media.vote_average, Some(8.3));
+    }
+
+    #[test]
+    fn parses_request_details_with_array_shaped_keywords() {
+        let media = parse_request_details(
+            serde_json::json!({
+                "id": 81,
+                "mediaType": "movie",
+                "title": "The Example",
+                "keywords": [{ "id": 12, "name": "space opera" }]
+            }),
+            81,
+        )
+        .expect("Seerr request details should support array-shaped keywords");
+
+        assert_eq!(media.display_title(), "The Example");
+        assert_eq!(media.keywords.unwrap().keywords[0].name, "space opera");
     }
 }

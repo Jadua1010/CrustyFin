@@ -359,21 +359,29 @@ impl CrustyFinApp {
     }
 
     fn sync_discover_page(&mut self, cx: &mut Context<Self>) {
-        let movie_id = self
+        let recommendation_seed = self
             .state
             .read(cx)
             .selected_media_for_details
             .as_ref()
-            .filter(|item| {
-                item.media_type
-                    .as_deref()
-                    .is_some_and(|kind| kind.eq_ignore_ascii_case("movie"))
-            })
-            .and_then(|item| item.provider_id("Tmdb"))
-            .and_then(|id| id.parse::<i64>().ok());
+            .and_then(|item| {
+                let id = item.provider_id("Tmdb")?.parse::<i64>().ok()?;
+                match item.media_type.as_deref() {
+                    Some(kind) if kind.eq_ignore_ascii_case("movie") => {
+                        Some(crate::backend::seerr::SeerrRecommendationSeed::Movie(id))
+                    }
+                    Some(kind)
+                        if kind.eq_ignore_ascii_case("series")
+                            || kind.eq_ignore_ascii_case("tv") =>
+                    {
+                        Some(crate::backend::seerr::SeerrRecommendationSeed::Tv(id))
+                    }
+                    _ => None,
+                }
+            });
         let should_mount = self.state.read(cx).active_view_category() == ViewCategory::Discover
             || self.state.read(cx).seerr.is_some()
-            || movie_id.is_some();
+            || recommendation_seed.is_some();
         if self.discover_page.is_none() && should_mount {
             let state = self.state.clone();
             let page = cx.new(|cx| SeerrPage::new(state, cx));
@@ -381,9 +389,11 @@ impl CrustyFinApp {
             self._subs.push(page_observer);
             self.discover_page = Some(page);
         }
-        if let (Some(page), Some(movie_id)) = (self.discover_page.as_ref(), movie_id) {
+        if let (Some(page), Some(recommendation_seed)) =
+            (self.discover_page.as_ref(), recommendation_seed)
+        {
             page.update(cx, |page, cx| {
-                page.ensure_movie_recommendations(movie_id, cx)
+                page.ensure_recommendations(recommendation_seed, cx)
             });
         }
         if let Some(page) = self.discover_page.as_ref() {
@@ -477,6 +487,7 @@ impl CrustyFinApp {
         if closing_modal {
             self.needs_root_focus = true;
         }
+        let seerr_page = self.discover_page.clone();
         self.mounted_modal = desired.map(|modal| {
             let st = self.state.clone();
             self.pending_modal_focus = true;
@@ -491,7 +502,9 @@ impl CrustyFinApp {
                     MountedModal::Settings(cx.new(|cx| SettingsModal::new(st, tab, cx)))
                 }
                 ActiveModal::QuickSearch => {
-                    MountedModal::QuickSearch(cx.new(|cx| QuickSearchModal::new(st, cx)))
+                    MountedModal::QuickSearch(cx.new(|cx| {
+                        QuickSearchModal::new(st, seerr_page.clone(), cx)
+                    }))
                 }
                 ActiveModal::ServerDashboard => {
                     MountedModal::ServerDashboard(cx.new(|cx| ServerDashboardModal::new(st, cx)))

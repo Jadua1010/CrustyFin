@@ -8,7 +8,8 @@ use gpui::{
 };
 
 use crate::backend::seerr::{
-    SeerrGenre, SeerrMedia, SeerrRecommendationSeed, SeerrService, SeerrVideo,
+    SeerrDiscoverFilters, SeerrGenre, SeerrKeyword, SeerrMedia, SeerrRecommendationSeed,
+    SeerrSeasonSelection, SeerrService, SeerrVideo,
 };
 use crate::ui::app_state::CrustyFinState;
 use crate::ui::icons::{IconName, icon, spinner};
@@ -21,8 +22,7 @@ enum SeerrTab {
     Movies,
     Series,
     Recommendations,
-    Requested,
-    Downloading,
+    Requests,
     Search,
 }
 
@@ -32,8 +32,7 @@ impl SeerrTab {
             Self::Movies => "Movies",
             Self::Series => "Series",
             Self::Recommendations => "For you",
-            Self::Requested => "Requested",
-            Self::Downloading => "Downloading",
+            Self::Requests => "Requests",
             Self::Search => "Search",
         }
     }
@@ -71,6 +70,11 @@ pub struct SeerrPage {
     username_input: Entity<TextInput>,
     password_input: Entity<TextInput>,
     search_input: Entity<TextInput>,
+    year_from_input: Entity<TextInput>,
+    year_to_input: Entity<TextInput>,
+    keyword_input: Entity<TextInput>,
+    original_language_input: Entity<TextInput>,
+    certification_country_input: Entity<TextInput>,
     tab: SeerrTab,
     results: Vec<SeerrMedia>,
     loaded_page: u32,
@@ -78,19 +82,31 @@ pub struct SeerrPage {
     loading_more: bool,
     genres: Vec<SeerrGenre>,
     genres_for: Option<SeerrTab>,
-    selected_genre: Option<i64>,
+    selected_genres: HashSet<i64>,
+    applied_filters: SeerrDiscoverFilters,
+    filter_panel_open: bool,
+    selected_keywords: Vec<SeerrKeyword>,
+    keyword_results: Vec<SeerrKeyword>,
+    keyword_error: Option<String>,
+    keyword_search_epoch: u64,
+    selected_certification: Option<String>,
+    keyword_loading: bool,
     selected_sort: SeerrSort,
     signed_in_as: Option<String>,
     quick_connect_status: Option<String>,
     loading: bool,
     error: Option<String>,
     requesting_id: Option<i64>,
+    reviewing_request_id: Option<i64>,
     requested_ids: HashSet<i64>,
     selected_media: Option<SeerrMedia>,
     selected_media_error: Option<String>,
     selected_media_loading: bool,
-    movie_recommendation_id: Option<i64>,
-    pending_movie_recommendation_id: Option<i64>,
+    season_request_open: bool,
+    season_request_all: bool,
+    selected_seasons: Vec<i64>,
+    recommendation_seed: Option<SeerrRecommendationSeed>,
+    pending_recommendation_seed: Option<SeerrRecommendationSeed>,
     movie_recommendations: Vec<SeerrMedia>,
     movie_similar: Vec<SeerrMedia>,
     movie_recommendations_loading: bool,
@@ -131,6 +147,15 @@ impl SeerrPage {
             TextInput::new(cx)
                 .with_placeholder("Search films and series, including titles not in your library")
         });
+        let year_from_input = cx.new(|cx| TextInput::new(cx).with_placeholder("Start year"));
+        let year_to_input = cx.new(|cx| TextInput::new(cx).with_placeholder("End year"));
+        let keyword_input = cx.new(|cx| TextInput::new(cx).with_placeholder("Search keywords"));
+        let original_language_input = cx.new(|cx| TextInput::new(cx).with_placeholder("e.g. en"));
+        let certification_country_input = cx.new(|cx| {
+            TextInput::new(cx)
+                .with_initial_value("US")
+                .with_placeholder("e.g. US")
+        });
 
         let sub_login = cx.subscribe(&password_input, |this, _, event: &TextInputEvent, cx| {
             if matches!(event, TextInputEvent::Submit(_)) {
@@ -140,6 +165,11 @@ impl SeerrPage {
         let sub_search = cx.subscribe(&search_input, |this, _, event: &TextInputEvent, cx| {
             if matches!(event, TextInputEvent::Submit(_)) {
                 this.search(cx);
+            }
+        });
+        let sub_keyword = cx.subscribe(&keyword_input, |this, _, event: &TextInputEvent, cx| {
+            if matches!(event, TextInputEvent::Submit(_)) {
+                this.search_keywords(cx);
             }
         });
 
@@ -160,6 +190,11 @@ impl SeerrPage {
             username_input,
             password_input,
             search_input,
+            year_from_input,
+            year_to_input,
+            keyword_input,
+            original_language_input,
+            certification_country_input,
             tab: SeerrTab::Movies,
             results: Vec::new(),
             loaded_page: 0,
@@ -167,19 +202,31 @@ impl SeerrPage {
             loading_more: false,
             genres: Vec::new(),
             genres_for: None,
-            selected_genre: None,
+            selected_genres: HashSet::new(),
+            applied_filters: SeerrDiscoverFilters::default(),
+            filter_panel_open: false,
+            selected_keywords: Vec::new(),
+            keyword_results: Vec::new(),
+            keyword_error: None,
+            keyword_search_epoch: 0,
+            selected_certification: None,
+            keyword_loading: false,
             selected_sort: SeerrSort::Popularity,
             signed_in_as,
             quick_connect_status: None,
             loading: false,
             error,
             requesting_id: None,
+            reviewing_request_id: None,
             requested_ids: HashSet::new(),
             selected_media: None,
             selected_media_error: None,
             selected_media_loading: false,
-            movie_recommendation_id: None,
-            pending_movie_recommendation_id: None,
+            season_request_open: false,
+            season_request_all: true,
+            selected_seasons: Vec::new(),
+            recommendation_seed: None,
+            pending_recommendation_seed: None,
             movie_recommendations: Vec::new(),
             movie_similar: Vec::new(),
             movie_recommendations_loading: false,
@@ -187,7 +234,7 @@ impl SeerrPage {
             show_password_login: false,
             request_epoch: 0,
             auth_attempted_session: None,
-            _subs: vec![sub_login, sub_search],
+            _subs: vec![sub_login, sub_search, sub_keyword],
         };
         if page.signed_in_as.is_some() {
             page.load_tab(SeerrTab::Movies, cx);
@@ -249,7 +296,7 @@ impl SeerrPage {
                         this.tab = SeerrTab::Movies;
                         this.error = None;
                         this.load_tab(SeerrTab::Movies, cx);
-                        this.retry_pending_movie_requests(cx);
+                        this.retry_pending_recommendations(cx);
                     }
                     Err(error) => this.error = Some(error.to_string()),
                 }
@@ -295,8 +342,7 @@ impl SeerrPage {
             cx.notify();
             return;
         };
-        self.auth_attempted_session =
-            Some(format!("{}:{}", session.server_url, session.user_id));
+        self.auth_attempted_session = Some(format!("{}:{}", session.server_url, session.user_id));
         self.password_input.update(cx, |input, cx| input.clear(cx));
         let remember_session = self.remember_session;
         self.loading = true;
@@ -344,7 +390,7 @@ impl SeerrPage {
                         this.tab = SeerrTab::Movies;
                         this.error = None;
                         this.load_tab(SeerrTab::Movies, cx);
-                        this.retry_pending_movie_requests(cx);
+                        this.retry_pending_recommendations(cx);
                     }
                     Err(error) => this.error = Some(error.to_string()),
                 }
@@ -382,14 +428,11 @@ impl SeerrPage {
         let load_genres = media_type.is_some() && self.genres_for != Some(tab);
         if load_genres {
             self.genres.clear();
-            self.selected_genre = None;
+            self.selected_genres.clear();
+            self.applied_filters.genres.clear();
             self.genres_for = None;
         }
-        let genre = if self.genres_for == Some(tab) {
-            self.selected_genre
-        } else {
-            None
-        };
+        let filters = self.applied_filters.clone();
         let sort_by = self.selected_sort.sort_by(tab);
         let recommendation_seeds = if tab == SeerrTab::Recommendations {
             self.recommendation_seeds(cx)
@@ -414,18 +457,18 @@ impl SeerrPage {
                 let results = async {
                     match tab {
                         SeerrTab::Movies => service
-                            .discover("movie", 1, genre, sort_by)
+                            .discover("movie", 1, &filters, sort_by)
                             .await
                             .map(|page| (page.results, Some((page.page, page.total_pages)))),
                         SeerrTab::Series => service
-                            .discover("tv", 1, genre, sort_by)
+                            .discover("tv", 1, &filters, sort_by)
                             .await
                             .map(|page| (page.results, Some((page.page, page.total_pages)))),
                         SeerrTab::Recommendations => service
                             .recommendations(&recommendation_seeds)
                             .await
                             .map(|results| (results, None)),
-                        SeerrTab::Requested | SeerrTab::Downloading => {
+                        SeerrTab::Requests => {
                             service.requests().await.map(|results| (results, None))
                         }
                         SeerrTab::Search => Ok((Vec::new(), None)),
@@ -441,19 +484,7 @@ impl SeerrPage {
                 }
                 this.loading = false;
                 match result {
-                    Ok((Ok((mut results, pagination)), genres)) => {
-                        if tab == SeerrTab::Requested {
-                            results.retain(|media| {
-                                matches!(
-                                    media.media_info.as_ref().and_then(|info| info.status),
-                                    Some(2 | 3 | 4)
-                                )
-                            });
-                        } else if tab == SeerrTab::Downloading {
-                            results.retain(|media| {
-                                media.media_info.as_ref().and_then(|info| info.status) == Some(3)
-                            });
-                        }
+                    Ok((Ok((results, pagination)), genres)) => {
                         this.results = results;
                         if let Some((page, total_pages)) = pagination {
                             this.loaded_page = page;
@@ -477,8 +508,184 @@ impl SeerrPage {
         .detach();
     }
 
-    fn select_genre(&mut self, genre: Option<i64>, cx: &mut Context<Self>) {
-        self.selected_genre = genre;
+    fn toggle_genre(&mut self, genre: i64, cx: &mut Context<Self>) {
+        if !self.selected_genres.insert(genre) {
+            self.selected_genres.remove(&genre);
+        }
+        cx.notify();
+    }
+
+    fn toggle_filter_panel(&mut self, cx: &mut Context<Self>) {
+        self.filter_panel_open = !self.filter_panel_open;
+        cx.notify();
+    }
+
+    fn toggle_keyword(&mut self, keyword: SeerrKeyword, cx: &mut Context<Self>) {
+        if let Some(index) = self
+            .selected_keywords
+            .iter()
+            .position(|selected| selected.id == keyword.id)
+        {
+            self.selected_keywords.remove(index);
+        } else {
+            self.selected_keywords.push(keyword);
+        }
+        cx.notify();
+    }
+
+    fn toggle_certification(&mut self, certification: &str, cx: &mut Context<Self>) {
+        if self.selected_certification.as_deref() == Some(certification) {
+            self.selected_certification = None;
+        } else {
+            self.selected_certification = Some(certification.to_string());
+        }
+        cx.notify();
+    }
+
+    fn set_original_language(&mut self, language: &str, cx: &mut Context<Self>) {
+        self.original_language_input
+            .update(cx, |input, cx| input.set_text(language, cx));
+        cx.notify();
+    }
+
+    fn search_keywords(&mut self, cx: &mut Context<Self>) {
+        self.keyword_search_epoch = self.keyword_search_epoch.wrapping_add(1);
+        let epoch = self.keyword_search_epoch;
+        self.keyword_loading = false;
+        let query = self.keyword_input.read(cx).text().trim().to_string();
+        if query.is_empty() {
+            self.keyword_error = Some("Enter a keyword to search.".into());
+            self.keyword_results.clear();
+            cx.notify();
+            return;
+        }
+        let Some(service) = self.service.clone() else {
+            self.keyword_error = Some("The Seerr connection could not be initialized.".into());
+            cx.notify();
+            return;
+        };
+        self.keyword_loading = true;
+        self.keyword_error = None;
+        self.keyword_results.clear();
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let result =
+                crate::tokio_rt::run_tokio(async move { service.search_keywords(&query).await })
+                    .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.keyword_search_epoch != epoch {
+                    return;
+                }
+                this.keyword_loading = false;
+                match result {
+                    Ok(results) => this.keyword_results = results,
+                    Err(error) => this.keyword_error = Some(error.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn apply_discover_filters(&mut self, cx: &mut Context<Self>) {
+        let year_from = match parse_discover_year(self.year_from_input.read(cx).text()) {
+            Ok(year) => year,
+            Err(error) => {
+                self.error = Some(error.to_string());
+                cx.notify();
+                return;
+            }
+        };
+        let year_to = match parse_discover_year(self.year_to_input.read(cx).text()) {
+            Ok(year) => year,
+            Err(error) => {
+                self.error = Some(error.to_string());
+                cx.notify();
+                return;
+            }
+        };
+        if matches!((year_from, year_to), (Some(from), Some(to)) if from > to) {
+            self.error = Some("The start year must not be later than the end year.".into());
+            cx.notify();
+            return;
+        }
+
+        let certification = self.selected_certification.clone();
+        let certification_country = self
+            .certification_country_input
+            .read(cx)
+            .text()
+            .trim()
+            .to_ascii_uppercase();
+        if certification.is_some()
+            && (certification_country.len() != 2
+                || !certification_country
+                    .bytes()
+                    .all(|byte| byte.is_ascii_uppercase()))
+        {
+            self.error = Some("Enter a two-letter rating country code, such as US.".into());
+            cx.notify();
+            return;
+        }
+
+        let original_language = self
+            .original_language_input
+            .read(cx)
+            .text()
+            .trim()
+            .to_ascii_lowercase();
+        if !original_language.is_empty()
+            && (original_language.len() != 2
+                || !original_language
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase()))
+        {
+            self.error = Some("Enter a two-letter original-language code, such as en.".into());
+            cx.notify();
+            return;
+        }
+
+        let mut genres = self.selected_genres.iter().copied().collect::<Vec<_>>();
+        genres.sort_unstable();
+        self.applied_filters = SeerrDiscoverFilters {
+            genres,
+            year_from,
+            year_to,
+            keywords: self
+                .selected_keywords
+                .iter()
+                .map(|keyword| keyword.id)
+                .collect(),
+            certification,
+            certification_country: self
+                .selected_certification
+                .as_ref()
+                .map(|_| certification_country),
+            original_language: (!original_language.is_empty()).then_some(original_language),
+        };
+        self.filter_panel_open = false;
+        self.results.clear();
+        self.load_tab(self.tab, cx);
+    }
+
+    fn clear_discover_filters(&mut self, cx: &mut Context<Self>) {
+        self.keyword_search_epoch = self.keyword_search_epoch.wrapping_add(1);
+        self.keyword_loading = false;
+        self.selected_genres.clear();
+        self.selected_keywords.clear();
+        self.keyword_results.clear();
+        self.keyword_error = None;
+        self.selected_certification = None;
+        self.applied_filters = SeerrDiscoverFilters::default();
+        self.year_from_input.update(cx, |input, cx| input.clear(cx));
+        self.year_to_input.update(cx, |input, cx| input.clear(cx));
+        self.keyword_input.update(cx, |input, cx| input.clear(cx));
+        self.original_language_input
+            .update(cx, |input, cx| input.clear(cx));
+        self.certification_country_input
+            .update(cx, |input, cx| input.set_text("US", cx));
+        self.error = None;
         self.results.clear();
         self.load_tab(self.tab, cx);
     }
@@ -505,7 +712,7 @@ impl SeerrPage {
         };
 
         let page = self.loaded_page + 1;
-        let genre = self.selected_genre;
+        let filters = self.applied_filters.clone();
         let sort_by = self.selected_sort.sort_by(self.tab);
         let epoch = self.request_epoch;
         self.loading_more = true;
@@ -514,7 +721,9 @@ impl SeerrPage {
 
         cx.spawn(async move |this, cx| {
             let result = crate::tokio_rt::run_tokio(async move {
-                let results = service.discover(media_type, page, genre, sort_by).await?;
+                let results = service
+                    .discover(media_type, page, &filters, sort_by)
+                    .await?;
                 anyhow::ensure!(
                     results.page == page,
                     "Seerr returned page {} when page {page} was requested",
@@ -630,6 +839,80 @@ impl SeerrPage {
         if self.requesting_id.is_some() || self.requested_ids.contains(&media.id) {
             return;
         }
+        if media.media_type.as_deref() == Some("tv") {
+            self.open_season_request(media, cx);
+            return;
+        }
+        self.submit_request(media, None, cx);
+    }
+
+    fn open_season_request(&mut self, media: SeerrMedia, cx: &mut Context<Self>) {
+        if self.requesting_id.is_some() || self.requested_ids.contains(&media.id) {
+            return;
+        }
+        if self.selected_media.as_ref().map(|selected| selected.id) != Some(media.id) {
+            self.open_details(media, cx);
+        }
+        self.season_request_open = true;
+        self.season_request_all = true;
+        self.selected_seasons.clear();
+        cx.notify();
+    }
+
+    fn set_request_all_seasons(&mut self, all: bool, cx: &mut Context<Self>) {
+        self.season_request_all = all;
+        if all {
+            self.selected_seasons.clear();
+        }
+        cx.notify();
+    }
+
+    fn toggle_requested_season(&mut self, season_number: i64, cx: &mut Context<Self>) {
+        self.season_request_all = false;
+        if let Some(index) = self
+            .selected_seasons
+            .iter()
+            .position(|selected| *selected == season_number)
+        {
+            self.selected_seasons.remove(index);
+        } else {
+            self.selected_seasons.push(season_number);
+            self.selected_seasons.sort_unstable();
+        }
+        cx.notify();
+    }
+
+    fn close_season_request(&mut self, cx: &mut Context<Self>) {
+        self.season_request_open = false;
+        self.season_request_all = true;
+        self.selected_seasons.clear();
+        cx.notify();
+    }
+
+    fn confirm_season_request(&mut self, cx: &mut Context<Self>) {
+        let Some(media) = self.selected_media.clone() else {
+            return;
+        };
+        let seasons = if self.season_request_all {
+            Some(SeerrSeasonSelection::All)
+        } else if self.selected_seasons.is_empty() {
+            self.error = Some("Select at least one season to request.".into());
+            cx.notify();
+            return;
+        } else {
+            Some(SeerrSeasonSelection::Selected(
+                self.selected_seasons.clone(),
+            ))
+        };
+        self.submit_request(media, seasons, cx);
+    }
+
+    fn submit_request(
+        &mut self,
+        media: SeerrMedia,
+        seasons: Option<SeerrSeasonSelection>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(service) = self.service.clone() else {
             self.error = Some("The Seerr connection could not be initialized.".into());
             cx.notify();
@@ -641,7 +924,7 @@ impl SeerrPage {
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = crate::tokio_rt::run_tokio(async move {
-                service.request_media(&media).await?;
+                service.request_media(&media, seasons).await?;
                 anyhow::Ok(media.id)
             })
             .await;
@@ -652,6 +935,9 @@ impl SeerrPage {
                 this.requesting_id = None;
                 match result {
                     Ok(id) => {
+                        this.season_request_open = false;
+                        this.season_request_all = true;
+                        this.selected_seasons.clear();
                         this.requested_ids.insert(id);
                         if let Some(media) = this.results.iter_mut().find(|item| item.id == id) {
                             media.media_info =
@@ -672,20 +958,66 @@ impl SeerrPage {
         .detach();
     }
 
+    fn review_request(&mut self, request_id: i64, approve: bool, cx: &mut Context<Self>) {
+        if self.reviewing_request_id.is_some() {
+            return;
+        }
+        let Some(service) = self.service.clone() else {
+            self.error = Some("The Seerr connection could not be initialized.".into());
+            cx.notify();
+            return;
+        };
+        self.reviewing_request_id = Some(request_id);
+        self.error = None;
+        let epoch = self.request_epoch;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = crate::tokio_rt::run_tokio(async move {
+                service.update_request_status(request_id, approve).await
+            })
+            .await;
+            let _ = this.update(cx, |this, cx| {
+                this.reviewing_request_id = None;
+                match result {
+                    Ok(()) => {
+                        if let Some(media) = this.results.iter_mut().find(|media| {
+                            media
+                                .request_info
+                                .as_ref()
+                                .is_some_and(|request| request.id == request_id)
+                        }) && let Some(request) = media.request_info.as_mut()
+                        {
+                            request.status = Some(if approve { 2 } else { 3 });
+                        }
+                    }
+                    Err(error) if this.request_epoch == epoch => {
+                        this.error = Some(error.to_string())
+                    }
+                    Err(_) => {}
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn begin_request(&mut self) -> u64 {
         self.request_epoch = self.request_epoch.wrapping_add(1);
         self.request_epoch
     }
 
     fn open_details(&mut self, media: SeerrMedia, cx: &mut Context<Self>) {
+        self.season_request_open = false;
+        self.season_request_all = true;
+        self.selected_seasons.clear();
         self.selected_media = Some(media);
         self.selected_media_error = None;
         self.selected_media_loading = true;
-        self.load_selected_movie_details(cx);
+        self.load_selected_media_details(cx);
         cx.notify();
     }
 
-    fn load_selected_movie_details(&mut self, cx: &mut Context<Self>) {
+    fn load_selected_media_details(&mut self, cx: &mut Context<Self>) {
         let Some(media) = self.selected_media.clone() else {
             return;
         };
@@ -696,15 +1028,22 @@ impl SeerrPage {
             return;
         };
         let media_type = media.media_type.as_deref().unwrap_or("movie");
-        if media_type != "movie" {
+        if !matches!(media_type, "movie" | "tv") {
             self.selected_media_loading = false;
             return;
         }
         let id = media.id;
+        let media_type = media_type.to_string();
         let epoch = self.request_epoch;
         cx.spawn(async move |this, cx| {
-            let result =
-                crate::tokio_rt::run_tokio(async move { service.movie_details(id).await }).await;
+            let result = crate::tokio_rt::run_tokio(async move {
+                if media_type == "tv" {
+                    service.tv_details(id).await
+                } else {
+                    service.movie_details(id).await
+                }
+            })
+            .await;
             let _ = this.update(cx, |this, cx| {
                 if this.request_epoch != epoch
                     || this.selected_media.as_ref().map(|m| m.id) != Some(id)
@@ -730,21 +1069,25 @@ impl SeerrPage {
         .detach();
     }
 
-    pub fn ensure_movie_recommendations(&mut self, id: i64, cx: &mut Context<Self>) {
-        if self.movie_recommendation_id == Some(id) {
+    pub fn ensure_recommendations(
+        &mut self,
+        seed: SeerrRecommendationSeed,
+        cx: &mut Context<Self>,
+    ) {
+        if self.recommendation_seed == Some(seed) {
             return;
         }
         if self.signed_in_as.is_none() {
-            self.pending_movie_recommendation_id = Some(id);
+            self.pending_recommendation_seed = Some(seed);
             self.movie_recommendations_loading = false;
             return;
         }
         let Some(service) = self.service.clone() else {
             return;
         };
-        self.pending_movie_recommendation_id = None;
+        self.pending_recommendation_seed = None;
         self.selected_media = None;
-        self.movie_recommendation_id = Some(id);
+        self.recommendation_seed = Some(seed);
         self.movie_recommendations.clear();
         self.movie_similar.clear();
         self.movie_recommendations_loading = true;
@@ -752,12 +1095,10 @@ impl SeerrPage {
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result =
-                crate::tokio_rt::run_tokio(
-                    async move { service.movie_recommendation_lists(id).await },
-                )
-                .await;
+                crate::tokio_rt::run_tokio(async move { service.recommendation_lists(seed).await })
+                    .await;
             let _ = this.update(cx, |this, cx| {
-                if this.request_epoch != epoch || this.movie_recommendation_id != Some(id) {
+                if this.request_epoch != epoch || this.recommendation_seed != Some(seed) {
                     return;
                 }
                 this.movie_recommendations_loading = false;
@@ -771,14 +1112,14 @@ impl SeerrPage {
         .detach();
     }
 
-    fn retry_pending_movie_requests(&mut self, cx: &mut Context<Self>) {
-        if let Some(id) = self.pending_movie_recommendation_id.take() {
-            self.movie_recommendation_id = None;
-            self.ensure_movie_recommendations(id, cx);
+    fn retry_pending_recommendations(&mut self, cx: &mut Context<Self>) {
+        if let Some(seed) = self.pending_recommendation_seed.take() {
+            self.recommendation_seed = None;
+            self.ensure_recommendations(seed, cx);
         }
         if self.selected_media.is_some() {
             self.selected_media_loading = true;
-            self.load_selected_movie_details(cx);
+            self.load_selected_media_details(cx);
         }
     }
 
@@ -815,6 +1156,9 @@ impl SeerrPage {
         self.selected_media = None;
         self.selected_media_error = None;
         self.selected_media_loading = false;
+        self.season_request_open = false;
+        self.season_request_all = true;
+        self.selected_seasons.clear();
         cx.notify();
     }
 
@@ -1143,8 +1487,7 @@ impl SeerrPage {
             SeerrTab::Recommendations,
             SeerrTab::Movies,
             SeerrTab::Series,
-            SeerrTab::Requested,
-            SeerrTab::Downloading,
+            SeerrTab::Requests,
             SeerrTab::Search,
         ];
         div()
@@ -1178,12 +1521,17 @@ impl SeerrPage {
                     .on_click(cx.listener(move |this, _, _, cx| this.select_tab(tab, cx)))
                     .child(label)
             }))
-            .when(self.tab == SeerrTab::Search, |toolbar| {
-                toolbar
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(260.))
+                    .flex()
+                    .justify_end()
+                    .gap(px(8.))
                     .child(
                         div()
-                            .flex_1()
-                            .min_w(px(220.))
+                            .w(px(280.))
+                            .max_w_full()
                             .h(px(42.))
                             .px(px(12.))
                             .rounded(radii::control())
@@ -1206,92 +1554,304 @@ impl SeerrPage {
                         "Search",
                         self.loading,
                         cx.listener(|this, _, _, cx| this.search(cx)),
-                    ))
-            })
+                    )),
+            )
     }
 
     fn render_discover_filters(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut genres = vec![(None, "All genres".to_string())];
-        genres.extend(
-            self.genres
-                .iter()
-                .map(|genre| (Some(genre.id), genre.name.clone())),
-        );
         let sorts = [SeerrSort::Popularity, SeerrSort::Rating, SeerrSort::Year];
+        let certifications: &[&str] = if self.tab == SeerrTab::Series {
+            &["TV-Y", "TV-Y7", "TV-G", "TV-PG", "TV-14", "TV-MA"]
+        } else {
+            &["G", "PG", "PG-13", "R", "NC-17"]
+        };
+        let applied_count = self.applied_filters.genres.len()
+            + self.applied_filters.year_from.is_some() as usize
+            + self.applied_filters.year_to.is_some() as usize
+            + self.applied_filters.keywords.len()
+            + self.applied_filters.certification.is_some() as usize
+            + self.applied_filters.original_language.is_some() as usize;
+        let original_language = self
+            .original_language_input
+            .read(cx)
+            .text()
+            .trim()
+            .to_ascii_lowercase();
+        let languages = [
+            ("en", "English"),
+            ("es", "Spanish"),
+            ("fr", "French"),
+            ("de", "German"),
+            ("ja", "Japanese"),
+            ("ko", "Korean"),
+            ("zh", "Chinese"),
+        ];
+        let sort_controls = sorts.into_iter().map(|sort| {
+            filter_pill(
+                format!("seerr-sort-{}", sort.label().to_lowercase()),
+                sort.label().to_string(),
+                self.selected_sort == sort,
+                cx.listener(move |this, _, _, cx| this.select_sort(sort, cx)),
+            )
+        });
 
         div()
             .w_full()
             .flex()
             .flex_col()
-            .gap(px(12.))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(7.))
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .text_color(colors::text_secondary())
-                            .child("Browse by genre"),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap(px(7.))
-                            .children(genres.into_iter().map(|(genre_id, label)| {
-                                let id = format!(
-                                    "seerr-genre-{}",
-                                    genre_id.map_or_else(|| "all".to_string(), |id| id.to_string())
-                                );
-                                filter_pill(
-                                    id,
-                                    label,
-                                    self.selected_genre == genre_id,
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.select_genre(genre_id, cx)
-                                    }),
-                                )
-                            })),
-                    )
-                    .when(self.genres_for != Some(self.tab), |genres| {
-                        genres.child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(colors::text_muted())
-                                .child(if self.loading {
-                                    "Loading genres..."
-                                } else {
-                                    "Genres unavailable"
-                                }),
-                        )
-                    }),
-            )
+            .gap(px(14.))
             .child(
                 div()
                     .flex()
                     .items_center()
+                    .justify_between()
                     .flex_wrap()
-                    .gap(px(7.))
+                    .gap(px(10.))
+                    .child(filter_pill(
+                        "seerr-filter-toggle".to_string(),
+                        if applied_count > 0 {
+                            format!("Filters ({applied_count})")
+                        } else {
+                            "Filters".to_string()
+                        },
+                        self.filter_panel_open || applied_count > 0,
+                        cx.listener(|this, _, _, cx| this.toggle_filter_panel(cx)),
+                    ))
                     .child(
                         div()
-                            .mr(px(2.))
-                            .text_size(px(12.))
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .text_color(colors::text_secondary())
-                            .child("Sort by"),
-                    )
-                    .children(sorts.into_iter().map(|sort| {
-                        filter_pill(
-                            format!("seerr-sort-{}", sort.label().to_lowercase()),
-                            sort.label().to_string(),
-                            self.selected_sort == sort,
-                            cx.listener(move |this, _, _, cx| this.select_sort(sort, cx)),
-                        )
-                    })),
+                            .flex()
+                            .items_center()
+                            .flex_wrap()
+                            .gap(px(7.))
+                            .child(
+                                div()
+                                    .mr(px(2.))
+                                    .text_size(px(12.))
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_color(colors::text_secondary())
+                                    .child("Sort by"),
+                            )
+                            .children(sort_controls),
+                    ),
             )
+            .when(self.filter_panel_open, |page| {
+                page.child(
+                    div()
+                        .w_full()
+                        .p(px(16.))
+                        .rounded(radii::details_card())
+                        .bg(colors::details_card_bg())
+                        .border_1()
+                        .border_color(colors::border_subtle())
+                        .flex()
+                        .flex_col()
+                        .gap(px(18.))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.))
+                                .child(
+                                    div()
+                                        .text_size(px(15.))
+                                        .font_weight(gpui::FontWeight::BOLD)
+                                        .text_color(colors::text_primary())
+                                        .child("Discover filters"),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .text_color(colors::text_muted())
+                                        .child(
+                                            "Choose one or more filters, then apply them together.",
+                                        ),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(8.))
+                                .child(filter_section_label("Genres"))
+                                .child(div().flex().flex_wrap().gap(px(8.)).children(
+                                    self.genres.iter().map(|genre| {
+                                        let genre_id = genre.id;
+                                        filter_pill(
+                                            format!("seerr-genre-{genre_id}"),
+                                            genre.name.clone(),
+                                            self.selected_genres.contains(&genre_id),
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.toggle_genre(genre_id, cx)
+                                            }),
+                                        )
+                                    }),
+                                ))
+                                .when(self.genres.is_empty(), |genres| {
+                                    genres.child(
+                                        div()
+                                            .text_size(px(11.))
+                                            .text_color(colors::text_muted())
+                                            .child(if self.loading {
+                                                "Loading genres..."
+                                            } else {
+                                                "No genres available"
+                                            }),
+                                    )
+                                }),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .gap(px(12.))
+                                .child(
+                                    div().flex_1().min_w(px(140.)).child(input_field(
+                                        "From year",
+                                        self.year_from_input.clone(),
+                                    )),
+                                )
+                                .child(div().flex_1().min_w(px(140.)).child(input_field(
+                                    "Through year",
+                                    self.year_to_input.clone(),
+                                ))),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(8.))
+                                .child(filter_section_label("Keywords"))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_end()
+                                        .flex_wrap()
+                                        .gap(px(8.))
+                                        .child(div().flex_1().min_w(px(180.)).child(input_field(
+                                            "Search Seerr keywords",
+                                            self.keyword_input.clone(),
+                                        )))
+                                        .child(primary_button(
+                                            "seerr-keyword-search",
+                                            "Find keywords",
+                                            self.keyword_loading,
+                                            cx.listener(|this, _, _, cx| this.search_keywords(cx)),
+                                        )),
+                                )
+                                .when_some(self.keyword_error.as_ref(), |body, error| {
+                                    body.child(
+                                        div()
+                                            .text_size(px(11.))
+                                            .text_color(colors::red_light())
+                                            .child(error.clone()),
+                                    )
+                                })
+                                .when(!self.selected_keywords.is_empty(), |body| {
+                                    body.child(div().flex().flex_wrap().gap(px(7.)).children(
+                                        self.selected_keywords.iter().map(|keyword| {
+                                            let keyword = keyword.clone();
+                                            filter_pill(
+                                                format!("seerr-keyword-selected-{}", keyword.id),
+                                                keyword.name.clone(),
+                                                true,
+                                                cx.listener(move |this, _, _, cx| {
+                                                    this.toggle_keyword(keyword.clone(), cx)
+                                                }),
+                                            )
+                                        }),
+                                    ))
+                                })
+                                .when(!self.keyword_results.is_empty(), |body| {
+                                    body.child(div().flex().flex_wrap().gap(px(7.)).children(
+                                        self.keyword_results.iter().map(|keyword| {
+                                            let keyword = keyword.clone();
+                                            let selected = self
+                                                .selected_keywords
+                                                .iter()
+                                                .any(|selected| selected.id == keyword.id);
+                                            filter_pill(
+                                                format!("seerr-keyword-result-{}", keyword.id),
+                                                keyword.name.clone(),
+                                                selected,
+                                                cx.listener(move |this, _, _, cx| {
+                                                    this.toggle_keyword(keyword.clone(), cx)
+                                                }),
+                                            )
+                                        }),
+                                    ))
+                                }),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(8.))
+                                .child(filter_section_label("Content rating"))
+                                .child(div().flex().flex_wrap().gap(px(7.)).children(
+                                    certifications.iter().map(|rating| {
+                                        let rating = (*rating).to_string();
+                                        filter_pill(
+                                            format!("seerr-rating-{rating}"),
+                                            rating.clone(),
+                                            self.selected_certification.as_deref()
+                                                == Some(rating.as_str()),
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.toggle_certification(&rating, cx)
+                                            }),
+                                        )
+                                    }),
+                                ))
+                                .when(self.selected_certification.is_some(), |body| {
+                                    body.child(input_field(
+                                        "Rating country",
+                                        self.certification_country_input.clone(),
+                                    ))
+                                }),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(8.))
+                                .child(filter_section_label("Original language"))
+                                .child(input_field(
+                                    "ISO 639-1 language code",
+                                    self.original_language_input.clone(),
+                                ))
+                                .child(div().flex().flex_wrap().gap(px(7.)).children(
+                                    languages.into_iter().map(|(code, label)| {
+                                        filter_pill(
+                                            format!("seerr-language-{code}"),
+                                            label.to_string(),
+                                            original_language == code,
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.set_original_language(code, cx)
+                                            }),
+                                        )
+                                    }),
+                                )),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_end()
+                                .flex_wrap()
+                                .gap(px(8.))
+                                .child(quiet_button(
+                                    "seerr-filter-clear",
+                                    "Clear all",
+                                    cx.listener(|this, _, _, cx| this.clear_discover_filters(cx)),
+                                ))
+                                .child(primary_button(
+                                    "seerr-filter-apply",
+                                    "Apply filters",
+                                    self.loading,
+                                    cx.listener(|this, _, _, cx| this.apply_discover_filters(cx)),
+                                )),
+                        ),
+                )
+            })
     }
 
     fn render_catalog(&self, cx: &mut Context<Self>, metrics: &DisplayMetrics) -> impl IntoElement {
@@ -1331,8 +1891,7 @@ impl SeerrPage {
                                 SeerrTab::Movies => "Discover movies",
                                 SeerrTab::Series => "Discover series",
                                 SeerrTab::Recommendations => "Picked for you",
-                                SeerrTab::Requested => "Your requests",
-                                SeerrTab::Downloading => "On the way",
+                                SeerrTab::Requests => "Request history",
                                 SeerrTab::Search => "Search results",
                             }),
                     )
@@ -1344,8 +1903,7 @@ impl SeerrPage {
                                 SeerrTab::Movies => "Explore movies you can add to your library.",
                                 SeerrTab::Series => "Browse series and request a new favorite.",
                                 SeerrTab::Recommendations => "Recommendations based on what you watch and favorite in Jellyfin.",
-                                SeerrTab::Requested => "Titles you have requested through Seerr.",
-                                SeerrTab::Downloading => "Requests approved and currently being downloaded.",
+                                SeerrTab::Requests => "Your request history, including completed items and requests awaiting approval.",
                                 SeerrTab::Search => "Search the full Seerr catalog.",
                             }),
                     ),
@@ -1384,10 +1942,8 @@ impl SeerrPage {
                                         "Search for a movie or series"
                                     } else if no_recommendation_seeds {
                                         "Watch or favorite a movie or series to get recommendations"
-                                    } else if tab == SeerrTab::Requested {
+                                    } else if tab == SeerrTab::Requests {
                                         "No requests yet"
-                                    } else if tab == SeerrTab::Downloading {
-                                        "Nothing is downloading right now"
                                     } else {
                                         "No titles to show right now"
                                     }),
@@ -1396,7 +1952,11 @@ impl SeerrPage {
                                 div()
                                     .text_size(px(12.))
                                     .text_color(colors::text_muted())
-                                    .child("Your Seerr requests and recommendations will appear here."),
+                                    .child(                                    if tab == SeerrTab::Requests {
+                                        "Requests you have made or need to review will appear here."
+                                    } else {
+                                        "Your Seerr requests and recommendations will appear here."
+                                    }),
                             ),
                     )
                 },
@@ -1449,13 +2009,32 @@ impl SeerrPage {
         media: &SeerrMedia,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let request_status = media.request_status().or_else(|| {
-            self.requested_ids
-                .contains(&media.id)
-                .then_some("Requested")
-        });
-        let requested = request_status.is_some();
+        let requests_tab = self.tab == SeerrTab::Requests;
+        let request_info = media.request_info.clone();
+        let request_status = request_info
+            .as_ref()
+            .and_then(|request| request.status_label())
+            .or_else(|| media.request_status())
+            .or_else(|| {
+                self.requested_ids
+                    .contains(&media.id)
+                    .then_some("Requested")
+            });
+        let requested = requests_tab || request_status.is_some();
         let requesting = self.requesting_id == Some(media.id);
+        let review_request_id = request_info
+            .as_ref()
+            .filter(|request| request.status == Some(1))
+            .map(|request| request.id);
+        let review_busy = self.reviewing_request_id.is_some();
+        let card_id = if requests_tab {
+            request_info
+                .as_ref()
+                .map(|request| request.id)
+                .unwrap_or(media.id)
+        } else {
+            media.id
+        };
         let media_type = media.media_type.as_deref().unwrap_or("movie");
         let kind = if media_type == "tv" {
             "Series"
@@ -1484,7 +2063,7 @@ impl SeerrPage {
             .gap(px(8.))
             .child(
                 div()
-                    .id(SharedString::from(format!("discover-poster-{}", media.id)))
+                    .id(SharedString::from(format!("discover-poster-{card_id}")))
                     .relative()
                     .w_full()
                     .h(px(252.))
@@ -1529,6 +2108,7 @@ impl SeerrPage {
                                         container.child(
                                             img(SharedUri::from(uri))
                                                 .size_full()
+                                                .rounded(px(10.))
                                                 .object_fit(ObjectFit::Cover),
                                         )
                                     })
@@ -1565,7 +2145,7 @@ impl SeerrPage {
                                                     .child(format!("{score:.1}")),
                                             )
                                         },
-                                    )
+                                    ),
                             ),
                     ),
             )
@@ -1577,7 +2157,7 @@ impl SeerrPage {
                     .gap(px(3.))
                     .child(
                         div()
-                            .id(SharedString::from(format!("seerr-title-{}", media.id)))
+                            .id(SharedString::from(format!("seerr-title-{card_id}")))
                             .cursor(CursorStyle::PointingHand)
                             .text_size(px(13.))
                             .font_weight(gpui::FontWeight::BOLD)
@@ -1600,7 +2180,66 @@ impl SeerrPage {
                             .child(format!("{kind}  ·  {year}")),
                     ),
             )
-            .child(if requested {
+            .child(if requests_tab {
+                let requester = request_info
+                    .as_ref()
+                    .and_then(|request| request.requested_by.clone());
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(7.))
+                    .child(
+                        div()
+                            .w_full()
+                            .px(px(10.))
+                            .py(px(8.))
+                            .rounded(radii::pill())
+                            .bg(colors::nav_pill_bg())
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(11.))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(colors::text_muted())
+                            .child(request_status.unwrap_or("Request recorded")),
+                    )
+                    .when_some(requester, |row, requester| {
+                        row.child(
+                            div()
+                                .text_size(px(10.))
+                                .text_color(colors::text_muted())
+                                .child(format!("Requested by {requester}")),
+                        )
+                    })
+                    .when_some(review_request_id, |row, request_id| {
+                        row.child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .gap(px(6.))
+                                .child(request_review_button(
+                                    format!("seerr-approve-{request_id}"),
+                                    "Approve",
+                                    true,
+                                    review_busy,
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.review_request(request_id, true, cx)
+                                    }),
+                                ))
+                                .child(request_review_button(
+                                    format!("seerr-decline-{request_id}"),
+                                    "Deny",
+                                    false,
+                                    review_busy,
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.review_request(request_id, false, cx)
+                                    }),
+                                )),
+                        )
+                    })
+                    .into_any_element()
+            } else if requested {
                 div()
                     .w_full()
                     .h(px(34.))
@@ -1640,6 +2279,48 @@ impl SeerrPage {
                     .into_any_element()
             })
     }
+}
+
+fn request_review_button(
+    id: String,
+    label: &'static str,
+    approve: bool,
+    disabled: bool,
+    click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(SharedString::from(id))
+        .flex_1()
+        .h(px(30.))
+        .cursor(if disabled {
+            CursorStyle::Arrow
+        } else {
+            CursorStyle::PointingHand
+        })
+        .rounded(radii::pill())
+        .bg(if approve {
+            colors::emerald_tint()
+        } else {
+            colors::red_tint()
+        })
+        .border_1()
+        .border_color(if approve {
+            colors::emerald_border()
+        } else {
+            colors::red_border()
+        })
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(10.))
+        .font_weight(gpui::FontWeight::BOLD)
+        .text_color(if approve {
+            colors::emerald_light()
+        } else {
+            colors::red_light()
+        })
+        .on_click(click)
+        .child(if disabled { "Updating..." } else { label })
 }
 
 pub fn render_details_dialog(
@@ -1684,6 +2365,11 @@ pub fn render_details_dialog(
     let requesting = page_state.requesting_id == Some(media.id);
     let detail_error = page_state.selected_media_error.clone();
     let detail_loading = page_state.selected_media_loading;
+    let season_request_open = page_state.season_request_open;
+    let season_request_media = page_state
+        .selected_media
+        .clone()
+        .unwrap_or_else(|| media.clone());
     let compact_dialog = metrics.vw < metrics.s(800.);
     let details_width = metrics
         .s(1040.)
@@ -1750,6 +2436,7 @@ pub fn render_details_dialog(
                                     container.child(
                                         img(SharedUri::from(uri))
                                             .size_full()
+                                            .rounded(radii::control())
                                             .object_fit(ObjectFit::Cover),
                                     )
                                 })
@@ -1783,26 +2470,24 @@ pub fn render_details_dialog(
                             )
                         })
                         .when(status.is_none(), |column| {
-                            column.child(
-                                div().w_full().child(primary_button(
-                                    "discover-details-request",
-                                    if requesting {
-                                        "Requesting..."
-                                    } else {
-                                        "Request"
-                                    },
-                                    requesting,
-                                    {
-                                        let page = page.clone();
-                                        let media = media.clone();
-                                        move |_, _, cx| {
-                                            page.update(cx, |this, cx| {
-                                                this.request_media(media.clone(), cx)
-                                            });
-                                        }
-                                    },
-                                )),
-                            )
+                            column.child(div().w_full().child(primary_button(
+                                "discover-details-request",
+                                if requesting {
+                                    "Requesting..."
+                                } else {
+                                    "Request"
+                                },
+                                requesting,
+                                {
+                                    let page = page.clone();
+                                    let media = media.clone();
+                                    move |_, _, cx| {
+                                        page.update(cx, |this, cx| {
+                                            this.request_media(media.clone(), cx)
+                                        });
+                                    }
+                                },
+                            )))
                         }),
                 )
                 .child(
@@ -1919,6 +2604,38 @@ pub fn render_details_dialog(
                                 .text_color(colors::text_secondary())
                                 .child(overview),
                         )
+                        .when_some(media.ratings.as_ref(), |details, ratings| {
+                            let ratings = rating_entries(ratings);
+                            details.when(!ratings.is_empty(), |d| {
+                                d.child(detail_section_heading(
+                                    IconName::Star,
+                                    "Site ratings",
+                                    metrics,
+                                ))
+                                .child(render_rating_badges(&ratings, metrics))
+                            })
+                        })
+                        .when(!media.related_videos.is_empty(), |details| {
+                            let trailers = media
+                                .related_videos
+                                .iter()
+                                .filter(|video| {
+                                    video.r#type.as_deref() == Some("Trailer")
+                                        && (!video.key.is_empty()
+                                            || video.url.as_deref().is_some_and(is_http_url))
+                                })
+                                .take(4)
+                                .cloned()
+                                .collect::<Vec<_>>();
+                            details.when(!trailers.is_empty(), |d| {
+                                d.child(detail_section_heading(
+                                    IconName::Youtube,
+                                    "Trailers",
+                                    metrics,
+                                ))
+                                .child(render_trailer_strip(&trailers, metrics))
+                            })
+                        })
                         .when_some(
                             media
                                 .release_date
@@ -2008,7 +2725,9 @@ pub fn render_details_dialog(
                                 .join(", ");
                             details
                                 .when(
-                                    !directors.is_empty() || !writers.is_empty() || !cast.is_empty(),
+                                    !directors.is_empty()
+                                        || !writers.is_empty()
+                                        || !cast.is_empty(),
                                     |d| {
                                         d.child(detail_section_heading(
                                             IconName::Users,
@@ -2083,40 +2802,11 @@ pub fn render_details_dialog(
                                 metrics,
                             ))
                         })
-                        .when(!media.related_videos.is_empty(), |details| {
-                            let trailers = media
-                                .related_videos
-                                .iter()
-                                .filter(|video| {
-                                    video.r#type.as_deref() == Some("Trailer")
-                                        && (!video.key.is_empty()
-                                            || video.url.as_deref().is_some_and(is_http_url))
-                                })
-                                .take(4)
-                                .cloned()
-                                .collect::<Vec<_>>();
-                            details.when(!trailers.is_empty(), |d| {
-                                d.child(detail_section_heading(
-                                    IconName::Youtube,
-                                    "Trailers",
-                                    metrics,
-                                ))
-                                .child(render_trailer_strip(&trailers, metrics))
-                            })
-                        })
-                        .when_some(media.ratings.as_ref(), |details, ratings| {
-                            let ratings = rating_entries(ratings);
-                            details.when(!ratings.is_empty(), |d| {
-                                d.child(detail_section_heading(
-                                    IconName::Star,
-                                    "Site ratings",
-                                    metrics,
-                                ))
-                                .child(render_rating_badges(&ratings, metrics))
-                            })
-                        })
                         .when_some(
-                            media.homepage.clone().filter(|homepage| !homepage.is_empty()),
+                            media
+                                .homepage
+                                .clone()
+                                .filter(|homepage| !homepage.is_empty()),
                             |details, homepage| {
                                 details.child(detail_link_row(
                                     IconName::Globe,
@@ -2126,6 +2816,303 @@ pub fn render_details_dialog(
                                 ))
                             },
                         ),
+                ),
+        )
+        .when(season_request_open, |root| {
+            root.child(render_season_request_dialog(
+                page.clone(),
+                season_request_media.clone(),
+                metrics,
+                cx,
+            ))
+        })
+}
+
+fn render_season_request_dialog(
+    page: Entity<SeerrPage>,
+    media: SeerrMedia,
+    metrics: &DisplayMetrics,
+    cx: &gpui::App,
+) -> impl IntoElement {
+    let page_state = page.read(cx);
+    let requesting = page_state.requesting_id == Some(media.id);
+    let loading = page_state.selected_media_loading;
+    let detail_error = page_state.selected_media_error.clone();
+    let all_selected = page_state.season_request_all;
+    let selected_seasons = page_state.selected_seasons.clone();
+    let mut seasons = media.seasons.clone();
+    seasons.sort_by_key(|season| season.season_number);
+    seasons.dedup_by_key(|season| season.season_number);
+    let title = media.display_title().to_string();
+    let panel_width = metrics
+        .s(500.)
+        .min((metrics.vw - metrics.s(40.)).max(metrics.s(320.)));
+    let panel_height = (metrics.vh - metrics.s(96.)).max(metrics.s(360.));
+
+    div()
+        .id("discover-season-request-overlay")
+        .absolute()
+        .inset_0()
+        .bg(colors::overlay_backdrop())
+        .flex()
+        .items_center()
+        .justify_center()
+        .p(px(metrics.s(20.)))
+        .on_click({
+            let page = page.clone();
+            move |_, _, cx| {
+                page.update(cx, |this, cx| this.close_season_request(cx));
+            }
+        })
+        .child(
+            div()
+                .id("discover-season-request-panel")
+                .w(px(panel_width))
+                .max_w_full()
+                .max_h(px(panel_height))
+                .overflow_y_scroll()
+                .p(px(metrics.s(22.)))
+                .rounded(radii::wizard())
+                .bg(colors::surface())
+                .border_1()
+                .border_color(colors::border_subtle())
+                .shadow_2xl()
+                .flex()
+                .flex_col()
+                .gap(px(metrics.s(16.)))
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .child(
+                    div()
+                        .flex()
+                        .items_start()
+                        .justify_between()
+                        .gap(px(12.))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.))
+                                .child(
+                                    div()
+                                        .text_size(px(metrics.t(20.)))
+                                        .font_weight(gpui::FontWeight::BLACK)
+                                        .text_color(colors::text_primary())
+                                        .child("Request series"),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(metrics.t(12.)))
+                                        .text_color(colors::text_muted())
+                                        .child(title),
+                                ),
+                        )
+                        .child(quiet_button("discover-season-request-close", "Close", {
+                            let page = page.clone();
+                            move |_, _, cx| {
+                                page.update(cx, |this, cx| this.close_season_request(cx));
+                            }
+                        })),
+                )
+                .child(
+                    div()
+                        .text_size(px(metrics.t(12.)))
+                        .line_height(px(metrics.lh(18.)))
+                        .text_color(colors::text_secondary())
+                        .child("Choose all seasons or select only the seasons you want."),
+                )
+                .child(
+                    season_request_choice(
+                        "discover-season-request-all",
+                        "All seasons",
+                        "Request every available season",
+                        all_selected,
+                        {
+                            let page = page.clone();
+                            move |_, _, cx| {
+                                page.update(cx, |this, cx| {
+                                    this.set_request_all_seasons(true, cx)
+                                });
+                            }
+                        },
+                    ),
+                )
+                .when(loading, |body| {
+                    body.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .text_size(px(metrics.t(12.)))
+                            .text_color(colors::text_muted())
+                            .child(spinner(
+                                "discover-season-request-loading",
+                                metrics.s(15.),
+                                colors::accent(),
+                            ))
+                            .child("Loading available seasons..."),
+                    )
+                })
+                .when(!loading && seasons.is_empty(), |body| {
+                    body.child(
+                        div()
+                            .text_size(px(metrics.t(12.)))
+                            .text_color(colors::text_muted())
+                            .child("Season details are unavailable. You can still request all seasons."),
+                    )
+                })
+                .when(!seasons.is_empty(), |body| {
+                    body.child(
+                        div()
+                            .text_size(px(metrics.t(12.)))
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(colors::text_secondary())
+                            .child("Choose specific seasons"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.))
+                            .children(seasons.into_iter().map(|season| {
+                                let season_number = season.season_number;
+                                let selected = !all_selected
+                                    && selected_seasons.contains(&season_number);
+                                let label = season
+                                    .name
+                                    .filter(|name| !name.trim().is_empty())
+                                    .unwrap_or_else(|| {
+                                        if season_number == 0 {
+                                            "Specials".to_string()
+                                        } else {
+                                            format!("Season {season_number}")
+                                        }
+                                    });
+                                let detail = season.episode_count.map_or_else(
+                                    || "Episode count unavailable".to_string(),
+                                    |count| {
+                                        format!(
+                                            "{} episode{}",
+                                            count,
+                                            if count == 1 { "" } else { "s" }
+                                        )
+                                    },
+                                );
+                                season_request_choice(
+                                    format!("discover-season-request-{season_number}"),
+                                    label,
+                                    detail,
+                                    selected,
+                                    {
+                                        let page = page.clone();
+                                        move |_, _, cx| {
+                                            page.update(cx, |this, cx| {
+                                                this.toggle_requested_season(season_number, cx)
+                                            });
+                                        }
+                                    },
+                                )
+                            })),
+                    )
+                })
+                .when_some(detail_error, |body, error| {
+                    body.child(error_banner(&error))
+                })
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap(px(8.))
+                        .child(quiet_button("discover-season-request-cancel", "Cancel", {
+                            let page = page.clone();
+                            move |_, _, cx| {
+                                page.update(cx, |this, cx| this.close_season_request(cx));
+                            }
+                        }))
+                        .child(primary_button(
+                            "discover-season-request-submit",
+                            "Request",
+                            requesting,
+                            {
+                                let page = page.clone();
+                                move |_, _, cx| {
+                                    page.update(cx, |this, cx| this.confirm_season_request(cx));
+                                }
+                            },
+                        )),
+                ),
+        )
+}
+
+fn season_request_choice(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    detail: impl Into<SharedString>,
+    selected: bool,
+    click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> impl IntoElement {
+    let label: SharedString = label.into();
+    let detail: SharedString = detail.into();
+    div()
+        .id(id.into())
+        .cursor(CursorStyle::PointingHand)
+        .w_full()
+        .px(px(12.))
+        .py(px(10.))
+        .rounded(radii::control())
+        .bg(if selected {
+            colors::accent_tint()
+        } else {
+            colors::card_placeholder()
+        })
+        .border_1()
+        .border_color(if selected {
+            colors::accent()
+        } else {
+            colors::border_subtle()
+        })
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .on_click(click)
+        .child(
+            div()
+                .size(px(18.))
+                .rounded(px(5.))
+                .border_1()
+                .border_color(if selected {
+                    colors::accent()
+                } else {
+                    colors::border_medium()
+                })
+                .bg(if selected {
+                    colors::accent()
+                } else {
+                    colors::surface()
+                })
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(selected, |checkbox| {
+                    checkbox.child(icon(IconName::Check, 12., colors::on_accent()))
+                }),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(colors::text_primary())
+                        .child(label),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(colors::text_muted())
+                        .child(detail),
                 ),
         )
 }
@@ -2154,6 +3141,27 @@ fn input_field(label: &'static str, input: Entity<TextInput>) -> impl IntoElemen
                 .items_center()
                 .child(div().flex_1().h_full().flex().items_center().child(input)),
         )
+}
+
+fn filter_section_label(label: &'static str) -> impl IntoElement {
+    div()
+        .text_size(px(12.))
+        .font_weight(gpui::FontWeight::BOLD)
+        .text_color(colors::text_primary())
+        .child(label)
+}
+
+fn parse_discover_year(value: &str) -> Result<Option<i32>, &'static str> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Ok(None);
+    }
+    let year = value
+        .parse::<i32>()
+        .ok()
+        .filter(|year| (1870..=2100).contains(year))
+        .ok_or("Enter a valid year between 1870 and 2100.")?;
+    Ok(Some(year))
 }
 
 fn detail_section_heading(
@@ -2211,11 +3219,7 @@ fn detail_metadata_line(
         .gap(px(metrics.s(8.)))
         .text_size(px(metrics.t(12.)))
         .line_height(px(metrics.lh(18.)))
-        .child(icon(
-            icon_name,
-            metrics.s(14.),
-            colors::text_subtle(),
-        ))
+        .child(icon(icon_name, metrics.s(14.), colors::text_subtle()))
         .child(
             div()
                 .w(px(metrics.s(88.)))
@@ -2247,11 +3251,14 @@ fn keyword_cloud(keywords: &[String], metrics: &DisplayMetrics) -> impl IntoElem
         .overflow_hidden()
         .children((0..repetitions).map(|index| {
             let keyword = keywords[index % keywords.len()].clone();
-            let seed = keyword.bytes().enumerate().fold(17_u32, |hash, (index, byte)| {
-                hash
-                    .wrapping_mul(31)
-                    .wrapping_add(byte as u32 + index as u32)
-            }) ^ (index as u32).wrapping_mul(7919);
+            let seed = keyword
+                .bytes()
+                .enumerate()
+                .fold(17_u32, |hash, (index, byte)| {
+                    hash.wrapping_mul(31)
+                        .wrapping_add(byte as u32 + index as u32)
+                })
+                ^ (index as u32).wrapping_mul(7919);
             let left = 18. + (seed as f32 % logical_width);
             let top = 28. + ((seed / 7) as f32 % logical_height);
             let size = 13. + (seed % 9) as f32;
@@ -2270,17 +3277,13 @@ fn keyword_cloud(keywords: &[String], metrics: &DisplayMetrics) -> impl IntoElem
         }))
 }
 
-fn render_trailer_strip(
-    trailers: &[SeerrVideo],
-    metrics: &DisplayMetrics,
-) -> impl IntoElement {
-    div()
-        .flex()
-        .flex_wrap()
-        .gap(px(metrics.s(10.)))
-        .children(trailers.iter().enumerate().filter_map(|(index, trailer)| {
-            render_trailer_card(trailer, index, metrics)
-        }))
+fn render_trailer_strip(trailers: &[SeerrVideo], metrics: &DisplayMetrics) -> impl IntoElement {
+    div().flex().flex_wrap().gap(px(metrics.s(10.))).children(
+        trailers
+            .iter()
+            .enumerate()
+            .filter_map(|(index, trailer)| render_trailer_card(trailer, index, metrics)),
+    )
 }
 
 fn render_trailer_card(
@@ -2325,10 +3328,11 @@ fn render_trailer_card(
                     )
                 })
                 .when(trailer.key.is_empty(), |card| {
-                    card.flex()
-                        .items_center()
-                        .justify_center()
-                        .child(icon(IconName::Video, 24., colors::text_subtle()))
+                    card.flex().items_center().justify_center().child(icon(
+                        IconName::Video,
+                        24.,
+                        colors::text_subtle(),
+                    ))
                 })
                 .child(
                     div()
@@ -2364,7 +3368,8 @@ fn trailer_url(video: &SeerrVideo) -> Option<String> {
         .clone()
         .filter(|url| is_http_url(url))
         .or_else(|| {
-            (!video.key.is_empty()).then(|| format!("https://www.youtube.com/watch?v={}", video.key))
+            (!video.key.is_empty())
+                .then(|| format!("https://www.youtube.com/watch?v={}", video.key))
         })
 }
 
@@ -2431,11 +3436,8 @@ struct SiteRating {
 }
 
 fn render_rating_badges(ratings: &[SiteRating], metrics: &DisplayMetrics) -> impl IntoElement {
-    div()
-        .flex()
-        .flex_wrap()
-        .gap(px(metrics.s(8.)))
-        .children(ratings.iter().cloned().enumerate().map(|(index, rating)| {
+    div().flex().flex_wrap().gap(px(metrics.s(8.))).children(
+        ratings.iter().cloned().enumerate().map(|(index, rating)| {
             div()
                 .id(SharedString::from(format!("seerr-rating-{index}")))
                 .px(px(metrics.s(10.)))
@@ -2476,7 +3478,8 @@ fn render_rating_badges(ratings: &[SiteRating], metrics: &DisplayMetrics) -> imp
                                 .child(value)
                         })),
                 )
-        }))
+        }),
+    )
 }
 
 fn format_currency(value: i64) -> String {
@@ -2524,10 +3527,7 @@ fn rating_entries(value: &serde_json::Value) -> Vec<SiteRating> {
                 if values.iter().any(|(existing, _)| existing == label) {
                     continue;
                 }
-                values.push((
-                    label.to_string(),
-                    format!("{number:.0}%"),
-                ));
+                values.push((label.to_string(), format!("{number:.0}%")));
             }
         }
         if !values.is_empty() {

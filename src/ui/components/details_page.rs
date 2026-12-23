@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use crate::backend::audio_ranker;
 use crate::backend::metadata::{season_to_media_item, truncate_text_at_word};
-use crate::backend::seerr::SeerrMedia;
+use crate::backend::seerr::{SeerrMedia, SeerrRecommendationSeed};
 use crate::ui::app_state::{ActiveModal, ContextMenuState, CrustyFinState};
 use crate::ui::components::discover_page::{SeerrMovieRecommendations, SeerrPage};
 use crate::ui::icons::{IconName, icon, spinner};
@@ -255,14 +255,20 @@ pub fn render_details_page(
     let st_more_ref = entity.clone();
     let st_hero_ctx = entity.clone();
     let item_hero_ctx = item.clone();
-    let seerr_movie_id = item
-        .provider_id("Tmdb")
-        .and_then(|id| id.parse::<i64>().ok());
-    let is_movie = item
-        .media_type
-        .as_deref()
-        .is_some_and(|kind| kind.eq_ignore_ascii_case("movie"));
-
+    let seerr_recommendation_seed = item.provider_id("Tmdb").and_then(|id| {
+        let id = id.parse::<i64>().ok()?;
+        match item.media_type.as_deref() {
+            Some(kind) if kind.eq_ignore_ascii_case("movie") => {
+                Some(SeerrRecommendationSeed::Movie(id))
+            }
+            Some(kind)
+                if kind.eq_ignore_ascii_case("series") || kind.eq_ignore_ascii_case("tv") =>
+            {
+                Some(SeerrRecommendationSeed::Tv(id))
+            }
+            _ => None,
+        }
+    });
     let play_source_id = active_source.map(|s| s.key());
     let play_audio = active_audio_idx;
     let play_sub = Some(active_sub_idx);
@@ -2860,7 +2866,7 @@ pub fn render_details_page(
             )
         })
         .when_some(
-            seerr_page.filter(|_| is_movie && seerr_movie_id.is_some()),
+            seerr_page.filter(|_| seerr_recommendation_seed.is_some()),
             |col, page| {
                 let mut titles = seerr_recommendations
                     .recommendations
@@ -2870,27 +2876,42 @@ pub fn render_details_page(
                     .collect::<Vec<_>>();
                 let mut seen = std::collections::HashSet::new();
                 titles.retain(|media| seen.insert(media.id));
+                titles.sort_by_key(|media| {
+                    if state.library_item_for_tmdb_id(media.id).is_some()
+                        || media.request_status() == Some("In library")
+                    {
+                        0
+                    } else {
+                        1
+                    }
+                });
                 let more_like_this = titles.iter().take(8).cloned().collect::<Vec<_>>();
                 let recommended = titles.iter().skip(8).take(8).cloned().collect::<Vec<_>>();
                 let similar = titles.iter().skip(16).take(8).cloned().collect::<Vec<_>>();
                 col.child(
                     div()
                         .w_full()
-                        .mt(px(metrics.s(22.)))
-                        .p(px(metrics.s(14.)))
-                        .rounded(radii::wizard())
+                        .mt(px(metrics.s(28.)))
+                        .p(px(metrics.s(22.)))
+                        .rounded(radii::details_card())
                         .bg(colors::details_card_bg())
                         .border_1()
                         .border_color(colors::border_subtle())
                         .flex()
                         .flex_col()
-                        .gap(px(metrics.s(4.)))
+                        .gap(px(metrics.s(10.)))
                         .child(render_seerr_section(
                             "MORE LIKE THIS",
-                            "Because you watched this movie",
+                            if is_series {
+                                "Because you watched this series"
+                            } else {
+                                "Because you watched this movie"
+                            },
                             IconName::Sparkles,
                             &more_like_this,
                             page.clone(),
+                            entity.clone(),
+                            state,
                             metrics,
                             "seerr-more-like-this",
                             seerr_recommendations.loading,
@@ -2902,6 +2923,8 @@ pub fn render_details_page(
                             IconName::Film,
                             &recommended,
                             page.clone(),
+                            entity.clone(),
+                            state,
                             metrics,
                             "seerr-recommended",
                             seerr_recommendations.loading,
@@ -2909,10 +2932,16 @@ pub fn render_details_page(
                         ))
                         .child(render_seerr_section(
                             "SIMILAR",
-                            "More movies with a similar feel",
+                            if is_series {
+                                "More series with a similar feel"
+                            } else {
+                                "More movies with a similar feel"
+                            },
                             IconName::Layers,
                             &similar,
                             page.clone(),
+                            entity.clone(),
+                            state,
                             metrics,
                             "seerr-similar",
                             seerr_recommendations.loading,
@@ -3294,6 +3323,8 @@ fn render_seerr_section(
     section_icon: IconName,
     items: &[SeerrMedia],
     page: Entity<SeerrPage>,
+    app_state: Entity<CrustyFinState>,
+    state: &CrustyFinState,
     metrics: &DisplayMetrics,
     id: &'static str,
     loading: bool,
@@ -3303,10 +3334,10 @@ fn render_seerr_section(
     div()
         .id(id)
         .w_full()
-        .mt(px(metrics.s(16.)))
+        .mt(px(metrics.s(20.)))
         .flex()
         .flex_col()
-        .gap(px(metrics.s(12.)))
+        .gap(px(metrics.s(16.)))
         .child(
             div()
                 .flex()
@@ -3314,7 +3345,7 @@ fn render_seerr_section(
                 .gap(px(metrics.s(10.)))
                 .child(
                     div()
-                        .size(px(metrics.s(32.)))
+                        .size(px(metrics.s(38.)))
                         .rounded(radii::control())
                         .bg(colors::accent_tint())
                         .border_1()
@@ -3324,7 +3355,7 @@ fn render_seerr_section(
                         .justify_center()
                         .child(icon(
                             section_icon,
-                            metrics.s(16.),
+                            metrics.s(18.),
                             colors::accent(),
                         )),
                 )
@@ -3351,15 +3382,15 @@ fn render_seerr_section(
         .when(visible.is_empty(), |section| {
             section.child(
                 div()
-                    .px(px(metrics.s(14.)))
-                    .py(px(metrics.s(12.)))
+                    .px(px(metrics.s(18.)))
+                    .py(px(metrics.s(16.)))
                     .rounded(radii::control())
                     .bg(colors::details_card_bg())
                     .border_1()
                     .border_color(colors::border_faint())
                     .flex()
                     .items_center()
-                    .gap(px(metrics.s(8.)))
+                    .gap(px(metrics.s(10.)))
                     .text_size(px(metrics.t(12.)))
                     .text_color(colors::text_muted())
                     .when(loading, |state| {
@@ -3386,7 +3417,7 @@ fn render_seerr_section(
                     .w_full()
                     .overflow_x_scroll()
                     .flex()
-                    .gap(px(metrics.s(14.)))
+                    .gap(px(metrics.s(18.)))
                     .children(visible.into_iter().map(|media| {
                     let poster = media
                         .poster_path
@@ -3402,6 +3433,13 @@ fn render_seerr_section(
                     let page_title = page.clone();
                     let page_request = page.clone();
                     let title_media = media.clone();
+                    let in_library = state.library_item_for_tmdb_id(media.id).is_some();
+                    let library_status =
+                        in_library || media.request_status() == Some("In library");
+                    let library_id = media.id;
+                    let st_library_poster = app_state.clone();
+                    let st_library_title = app_state.clone();
+                    let st_library_button = app_state.clone();
                     let requested =
                         media.request_status().is_some() || requested_ids.contains(&media.id);
                     let hover_key = format!("{id}-card-hover-{}", media.id);
@@ -3409,18 +3447,21 @@ fn render_seerr_section(
                     let hover_t = transitions::is_hover_animated(&hover_key);
                     let grow = 3.0 * hover_t;
                     div()
-                        .w(px(metrics.s(182.)))
-                        .p(px(metrics.s(8.)))
+                        .w(px(metrics.s(208.)))
+                        .p(px(metrics.s(12.)))
                         .rounded(radii::control())
+                        .bg(colors::details_card_bg())
+                        .border_1()
+                        .border_color(colors::border_faint())
                         .flex_shrink_0()
                         .flex()
                         .flex_col()
-                        .gap(px(metrics.s(8.)))
+                        .gap(px(metrics.s(11.)))
                         .child(
                             div()
                                 .id(SharedString::from(format!("{id}-poster-{}", media.id)))
                                 .relative()
-                                .h(px(metrics.s(250.)))
+                                .h(px(metrics.s(278.)))
                                 .w_full()
                                 .rounded(radii::media_card())
                                 .cursor(CursorStyle::PointingHand)
@@ -3459,6 +3500,7 @@ fn render_seerr_section(
                                                     card.child(
                                                         img(SharedUri::from(uri))
                                                             .size_full()
+                                                            .rounded(radii::media_card())
                                                             .object_fit(ObjectFit::Cover),
                                                     )
                                                 })
@@ -3483,11 +3525,11 @@ fn render_seerr_section(
                                                         .bg(linear_gradient(
                                                             0.0,
                                                             linear_color_stop(
-                                                                gpui::rgba(0x0D0D0FF5),
+                                                                colors::media_scrim(0.90),
                                                                 0.0,
                                                             ),
                                                             linear_color_stop(
-                                                                gpui::rgba(0x0D0D0F00),
+                                                                colors::media_scrim(0.0),
                                                                 1.0,
                                                             ),
                                                         )),
@@ -3500,19 +3542,19 @@ fn render_seerr_section(
                                                                 .absolute()
                                                                 .top(px(8.))
                                                                 .left(px(8.))
-                                                                .px(px(7.))
-                                                                .py(px(4.))
+                                                                .px(px(metrics.s(7.)))
+                                                                .py(px(metrics.s(4.)))
                                                                 .rounded(radii::pill())
                                                                 .bg(colors::overlay_backdrop())
                                                                 .flex()
                                                                 .items_center()
-                                                                .gap(px(4.))
-                                                                .text_size(px(10.))
+                                                                .gap(px(metrics.s(4.)))
+                                                                .text_size(px(metrics.t(10.)))
                                                                 .font_weight(gpui::FontWeight::BOLD)
                                                                 .text_color(colors::amber_light())
                                                                 .child(icon(
                                                                     IconName::Star,
-                                                                    10.,
+                                                                    metrics.s(10.),
                                                                     colors::amber_light(),
                                                                 ))
                                                                 .child(format!("{score:.1}")),
@@ -3540,18 +3582,42 @@ fn render_seerr_section(
                                                                     .justify_center()
                                                                     .child(icon(
                                                                         IconName::Info,
-                                                                        18.,
+                                                                        metrics.s(18.),
                                                                         colors::white(),
                                                                     )),
                                                             ),
+                                                    )
+                                                })
+                                                .when(library_status, |card| {
+                                                    card.child(
+                                                        div()
+                                                            .absolute()
+                                                            .top(px(8.))
+                                                            .right(px(8.))
+                                                            .px(px(metrics.s(7.)))
+                                                            .py(px(metrics.s(4.)))
+                                                            .rounded(radii::pill())
+                                                            .bg(colors::emerald_tint())
+                                                            .border_1()
+                                                            .border_color(colors::emerald_border())
+                                                            .text_size(px(metrics.t(9.)))
+                                                            .font_weight(gpui::FontWeight::BOLD)
+                                                            .text_color(colors::emerald_light())
+                                                            .child("In library"),
                                                     )
                                                 }),
                                         ),
                                 )
                                 .on_click(move |_, _, cx| {
-                                    page_open.update(cx, |page, cx| {
-                                        page.open_media(open_media.clone(), cx)
-                                    });
+                                    if in_library {
+                                        st_library_poster.update(cx, |state, cx| {
+                                            state.open_library_item_by_tmdb_id(library_id, cx);
+                                        });
+                                    } else {
+                                        page_open.update(cx, |page, cx| {
+                                            page.open_media(open_media.clone(), cx)
+                                        });
+                                    }
                                 }),
                         )
                         .child(
@@ -3568,35 +3634,43 @@ fn render_seerr_section(
                                 ))
                                 .truncate()
                                 .on_click(move |_, _, cx| {
-                                    page_title.update(cx, |page, cx| {
-                                        page.open_media(title_media.clone(), cx)
-                                    });
+                                    if in_library {
+                                        st_library_title.update(cx, |state, cx| {
+                                            state.open_library_item_by_tmdb_id(library_id, cx);
+                                        });
+                                    } else {
+                                        page_title.update(cx, |page, cx| {
+                                            page.open_media(title_media.clone(), cx)
+                                        });
+                                    }
                                 })
                                 .child(title),
                         )
                         .child(
                             div()
-                                .text_size(px(metrics.card_sub_px))
+                                .text_size(px(metrics.t(11.)))
                                 .text_color(colors::text_muted())
                                 .child(format!("Movie  ·  {year}")),
                         )
                         .child(
                             div()
                                 .id(SharedString::from(format!("{id}-request-{}", media.id)))
-                                .h(px(34.))
+                                .h(px(metrics.s(32.)))
                                 .rounded(radii::pill())
-                                .cursor(if requested {
+                                .cursor(if in_library {
+                                    CursorStyle::PointingHand
+                                } else if requested {
                                     CursorStyle::Arrow
                                 } else {
                                     CursorStyle::PointingHand
                                 })
-                                .bg(if requested {
+                                .bg(if library_status {
                                     colors::emerald_tint()
                                 } else {
                                     colors::accent()
                                 })
                                 .border_1()
-                                .border_color(if requested {
+                                .border_color(if library_status {
                                     colors::emerald_border()
                                 } else {
                                     colors::accent_border()
@@ -3604,14 +3678,22 @@ fn render_seerr_section(
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .text_size(px(10.))
+                                .gap(px(metrics.s(6.)))
+                                .text_size(px(metrics.t(10.)))
                                 .font_weight(gpui::FontWeight::BOLD)
-                                .text_color(if requested {
+                                .text_color(if library_status {
                                     colors::emerald_light()
                                 } else {
                                     colors::on_accent()
                                 })
-                                .when(!requested, |button| {
+                                .when(in_library, |button| {
+                                    button.on_click(move |_, _, cx| {
+                                        st_library_button.update(cx, |state, cx| {
+                                            state.open_library_item_by_tmdb_id(library_id, cx);
+                                        });
+                                    })
+                                })
+                                .when(!requested && !in_library, |button| {
                                     button.on_click(move |_, _, cx| {
                                         page_request.update(cx, |page, cx| {
                                             page.request_media(request_media.clone(), cx)
@@ -3619,19 +3701,25 @@ fn render_seerr_section(
                                     })
                                 })
                                 .child(icon(
-                                    if requested {
+                                    if library_status {
                                         IconName::Check
                                     } else {
                                         IconName::CloudDownload
                                     },
-                                    13.,
-                                    if requested {
+                                    metrics.s(13.),
+                                    if library_status {
                                         colors::emerald_light()
                                     } else {
                                         colors::on_accent()
                                     },
                                 ))
-                                .child(if requested { "Requested" } else { "Request" }),
+                                .child(if in_library {
+                                    "Open in library"
+                                } else if requested {
+                                    "Requested"
+                                } else {
+                                    "Request"
+                                }),
                         )
                     })),
             )

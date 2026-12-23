@@ -7,13 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [1.1.0] - 2027-01-01
+## [1.1.1] - 2027-01-23
+### Changes
+- Fixed dates in the changelog whoops
+- Also improved integration with SEERR, fixed some issues here and there
+- Implemented requesting of series through SEERR
+- Added better filters with searching through SEERR, including filtering by genre, year, and more
+- Also improved GitHub Actions workflow to release app more efficiently in relation to current MacOS runner issues
+
+## [1.1.0] - 2027-01-23
 ### Changes
 - Added remote control support for mobile devices, allowing users to control playback and navigate the media library from their smartphones or tablets.
 - Fixed slight dimming of playback video compared to other players, ensuring consistent brightness and color accuracy across all platforms.
 - Improved SEERR integration with enhanced search capabilities and better handling of media metadata, providing a more seamless experience when discovering new content.
 
-## [1.0.1] - 2026-12-24
+## [1.0.1] - 2026-12-23
 ### Changes
 - Fixed a few Jadua Media Server integration issues.
 - Updated theming so it matches website branding colours

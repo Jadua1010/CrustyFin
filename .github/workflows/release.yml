@@ -6,7 +6,7 @@ on:
     tags: ['v*']
   workflow_dispatch:
 
-# Build jobs only read the repo and public mpv / libmpv releases; only publish-release may write.
+# Build jobs only read the repo and public mpv / libmpv releases; only publish jobs may write.
 permissions:
   contents: read
 
@@ -25,7 +25,7 @@ env:
   LIBMPV_DARWIN_TAG: v0.7.3
 
 jobs:
-  # Runs alongside the builds so a bad tag shows up within seconds; publish-release needs it.
+  # Runs alongside the builds so a bad tag shows up within seconds; release publication needs it.
   preflight:
     name: Check tag, Cargo.toml and CHANGELOG.md
     if: startsWith(github.ref, 'refs/tags/v')
@@ -130,7 +130,7 @@ jobs:
   build-macos:
     name: macOS (${{ matrix.arch_label }})
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
-    runs-on: macos-latest
+    runs-on: rig-macos-latest
     strategy:
       fail-fast: false
       matrix:
@@ -439,10 +439,10 @@ jobs:
             dist/JaduaMediaClient-linux-x86_64.tar.gz
             dist/JaduaMediaClient-x86_64.AppImage
 
-  publish-release:
-    name: Publish GitHub Release
+  publish-windows-linux:
+    name: Publish Windows/Linux release assets
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [preflight, build-windows, build-macos, build-linux]
+    needs: [preflight, build-windows, build-linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -454,7 +454,12 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: release-assets
-          merge-multiple: true
+          name: JaduaMediaClient-windows-x86_64
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: JaduaMediaClient-linux-x86_64
+          path: release-assets
 
       - name: Generate SHA-256 Checksums
         working-directory: release-assets
@@ -465,9 +470,65 @@ jobs:
       - name: Build Release Notes from CHANGELOG.md
         run: python3 .github/scripts/release_notes.py "$GITHUB_REF_NAME" > release-body.md
 
-      - name: Create GitHub Release
+      - name: Create draft GitHub Release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
+          draft: true
+          generate_release_notes: true
+          body_path: release-body.md
+          files: |
+            release-assets/JaduaMediaClient-Setup.exe
+            release-assets/JaduaMediaClient_portable.exe
+            release-assets/JaduaMediaClient-windows-x86_64_portable.zip
+            release-assets/JaduaMediaClient-linux-x86_64.tar.gz
+            release-assets/JaduaMediaClient-x86_64.AppImage
+            release-assets/SHA256SUMS.txt
+
+  publish-macos:
+    name: Publish macOS release assets
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [publish-windows-linux, build-macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: JaduaMediaClient-windows-x86_64
+          path: release-assets
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: JaduaMediaClient-linux-x86_64
+          path: release-assets
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: JaduaMediaClient-macos-arm64
+          path: release-assets
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: JaduaMediaClient-macos-x64
+          path: release-assets
+
+      - name: Generate SHA-256 Checksums
+        working-directory: release-assets
+        run: |
+          sha256sum JaduaMediaClient* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Build Release Notes from CHANGELOG.md
+        run: python3 .github/scripts/release_notes.py "$GITHUB_REF_NAME" > release-body.md
+
+      - name: Publish completed GitHub Release
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
+        with:
+          make_latest: true
           generate_release_notes: true
           body_path: release-body.md
           files: |
