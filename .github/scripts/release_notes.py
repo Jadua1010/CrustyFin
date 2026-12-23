@@ -53,13 +53,13 @@ def main(argv: list[str]) -> int:
         f"### What's New in v{ver}\n\n{sec}",
         "\n".join([
             "### Downloads",
-            "- **Windows (x86_64)**: `CrustyFin-windows-x86_64.zip` *(includes MPV and libmpv)* or standalone `CrustyFin.exe` *(install the inbuilt engine from Settings -> MPV Engine & Hardware)*",
-            "- **macOS (Apple Silicon M-series)**: `CrustyFin-macos-arm64.dmg` or `CrustyFin-macos-arm64.app.zip` *(includes MPV and libmpv)*",
-            "- **macOS (Intel)**: `CrustyFin-macos-x64.dmg` or `CrustyFin-macos-x64.app.zip` *(includes MPV and libmpv)*",
-            "- **Linux (x86_64)**: `CrustyFin-x86_64.AppImage` or `CrustyFin-linux-x86_64.tar.gz` *(both require system `mpv` / `libmpv2` and glibc 2.39+)*",
+            "- **Windows (x86_64)**: `JaduaMediaClient-windows-x86_64.zip` *(includes MPV and libmpv)* or standalone `JaduaMediaClient.exe` *(install the inbuilt engine from Settings -> MPV Engine & Hardware)*",
+            "- **macOS (Apple Silicon M-series)**: `JaduaMediaClient-macos-arm64.dmg` or `JaduaMediaClient-macos-arm64.app.zip` *(includes MPV and libmpv)*",
+            "- **macOS (Intel)**: `JaduaMediaClient-macos-x64.dmg` or `JaduaMediaClient-macos-x64.app.zip` *(includes MPV and libmpv)*",
+            "- **Linux (x86_64)**: `JaduaMediaClient-x86_64.AppImage` or `JaduaMediaClient-linux-x86_64.tar.gz` *(both require system `mpv` / `libmpv2` and glibc 2.39+)*",
             "",
             "### Notes",
-            "- The macOS app is ad-hoc signed, not notarized, so macOS blocks the first launch. On macOS 15 and later, try to open it once, then choose **Open Anyway** in System Settings -> Privacy & Security. On macOS 12-14, use Right-Click -> Open. Or run `xattr -cr /Applications/CrustyFin.app` first.",
+            "- The macOS app is ad-hoc signed, not notarized, so macOS blocks the first launch. On macOS 15 and later, try to open it once, then choose **Open Anyway** in System Settings -> Privacy & Security. On macOS 12-14, use Right-Click -> Open. Or run `xattr -cr /Applications/JaduaMediaClient.app` first.",
             "- The external MPV player bundled with the macOS app needs macOS 15 or later. On macOS 12-14, install mpv yourself (for example with MacPorts: `sudo port install mpv`) or use the in-app player, which works without it.",
         ]),
     ]

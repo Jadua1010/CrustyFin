@@ -5,17 +5,17 @@
     <key>CFBundleDevelopmentRegion</key>
     <string>en</string>
     <key>CFBundleDisplayName</key>
-    <string>Jadua Media player</string>
+    <string>JaduaMediaClient</string>
     <key>CFBundleExecutable</key>
-    <string>crustyfin</string>
+    <string>JaduaMediaClient</string>
     <key>CFBundleIconFile</key>
-    <string>CrustyFin.icns</string>
+    <string>JaduaMediaClient.icns</string>
     <key>CFBundleIdentifier</key>
     <string>com.crustyfin.desktop</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
-    <string>Jadua Media player</string>
+    <string>JaduaMediaClient</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>

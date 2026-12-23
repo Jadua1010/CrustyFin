@@ -6,7 +6,7 @@
 
 A lightweight, fast native Jellyfin desktop client built in Rust, configured for Jadua Studios' Jellyfin and Seerr services.
 
-![Jadua Media Home Spotlight (Grove Dark)](docs/screenshots/home-spotlight.png)
+<img src="docs/screenshots/home-spotlight.png" alt="Jadua Media Home Spotlight (Grove Dark)" width="100%" />
 
 ## Philosophy
 
@@ -26,7 +26,7 @@ Most desktop media clients either wrap a heavy browser engine that wastes memory
 - **Smart Playback & Track Intelligence**: Configurable hardware video decoding (`NVDEC`, `D3D11VA`, `Vulkan`, `VideoToolbox`, or `Auto Safe`), tunable demuxer RAM cache sizes (`512` / `1024` / `2048 MB`), optional audio passthrough, and automatic language/track ranking for audio and subtitles.
 - **Seerr Discover & Requests**: Sign in through Seerr with your Jellyfin account to browse movies and series, see recommendations, search the full catalog (including titles not yet in Jellyfin), and submit requests.
 - **Unified Library, Multi-Server Failover & Quick Connect**: Link one saved profile per Jellyfin server into a **Unified Library** that combines tabs (same name, or every movie library in one tab and every show library in another) and merges matching titles across servers with selectable **Video Versions** or only the **best quality** copy, per-profile **Watched / Favorite** sync switches, dual LAN (`HTTP`) and remote (`HTTPS`) endpoint probing with automatic failover, passwordless **Quick Connect** sign-in, a **Profiles & Servers** management view, and global Quick Search (`Ctrl+K` / `Cmd+K`).
-- **Theming Engine & Ambient Personalization**: Supports **System**, **Light**, and **Dark** appearance modes, six curated presets (**CrustyFin**, **Fjord**, **Ocean**, **Grove**, **Ember**, **Obsidian**), custom hex theme cloning and editing, tunable contrast and glass opacity sliders, selectable interface fonts (**Outfit**, **System Sans**, **JetBrains Mono**), **Font Size Scaling** (`100%`–`140%`), and optional adaptive ambient page gradients sampled from each title's backdrop or album cover.
+- **Theming Engine & Ambient Personalization**: Supports **System**, **Light**, and **Dark** appearance modes, six curated presets (**Jadua Media**, **Fjord**, **Ocean**, **Grove**, **Ember**, **Obsidian**), custom hex theme cloning and editing, tunable contrast and glass opacity sliders, selectable interface fonts (**Outfit**, **System Sans**, **JetBrains Mono**), **Font Size Scaling** (`100%`–`140%`), and optional adaptive ambient page gradients sampled from each title's backdrop or album cover.
 - **Customizable Home & Responsive Catalogs**: Full-bleed hero spotlight blending into Continue Watching and Next Up (with **Remove** + Undo directly on cards), independent **Home hero** and **Details backdrop** height sliders, a **Home card size** slider (`50%`–`130%`), optional **Info on hover** for Home's cards (synopsis, and the languages: original, dub, subtitles or multi-language), customizable Home section ordering and visibility per profile, background poster prefetching, virtualized card grids for smooth scrolling on massive libraries, and flexible display scaling (`Auto`, `90%`–`130%`).
 - **Movies, TV Shows, YouTube & Playlists**: Responsive catalog grids with instant search, sorting dropdowns, genre filtering, hover actions, Season/Episode drilldowns, and a dedicated 16:9 YouTube Archive view.
 - **English & French**: Menus, buttons and messages in English or Français (**Settings → Home & Interface**), switched without a restart.
@@ -164,13 +164,13 @@ In picture-in-picture, the playback keys (`Space`/`K`, `J`/`L`, the arrows, `M`,
 
 ### Media Keys and System Media Controls
 
-CrustyFin shows what is playing in the player, picture-in-picture or the music player, with its title, artwork and position, in the system's media controls:
+The app shows what's playing in the player, picture-in-picture or the music player, with its title, artwork and position, in the system's media controls:
 
 - **Windows**: the media panel in the volume flyout and on the lock screen.
 - **macOS**: Now Playing in Control Center and on the lock screen, AirPods and other headphones.
 - **Linux**: GNOME's and KDE Plasma's media controls, through MPRIS. `playerctl` works too.
 
-The play/pause, next and previous keys on keyboards and headsets control it, as do remotes such as KDE Connect on a phone. Next plays the next episode or track; Previous goes back to the start (for music, to the track before when near the start already); Stop closes the player or picture-in-picture, or stops the music. Dragging the position seeks. On Linux, the volume can be set from the media controls too, and clicking CrustyFin there brings its window to the front.
+The play/pause, next and previous keys on keyboards and headsets control it, as do remotes such as KDE Connect on a phone. Next plays the next episode or track; Previous goes back to the start (for music, to the track before when near the start already); Stop closes the player or picture-in-picture, or stops the music. Dragging the position seeks. On Linux, the volume can be set from the media controls too, and clicking the app entry there brings its window to the front.
 
 ## Development Setup
 
@@ -181,11 +181,11 @@ The play/pause, next and previous keys on keyboards and headsets control it, as 
 - **Linux builds**: `pkg-config`, `libssl-dev`, `libasound2-dev`, `libclang-dev`, `libfontconfig-dev`, `libfreetype-dev`, `libvulkan-dev`, `libwayland-dev`, `libx11-dev`, `libx11-xcb-dev`, `libxcb1-dev`, `libxcb-render0-dev`, `libxcb-shape0-dev`, `libxcb-xfixes0-dev`, `libxkbcommon-dev`, `libxkbcommon-x11-dev`
 - **Playback Engine**:
   - **Windows / macOS**: Inbuilt `libmpv` and external MPV CLI can be installed and updated directly from **Settings → MPV Engine & Hardware**, or via a system [MPV](https://mpv.io/) install (`C:\Program Files\MPV Player\mpv.exe` on Windows, `brew install mpv`, MacPorts' `sudo port install mpv` or `/Applications/mpv.app` on macOS). mpv's own macOS builds need macOS 15 or later, so on macOS 12–14 Settings can't install the external MPV; install it with MacPorts instead.
-  - **The Windows zip** includes `libmpv` (mpv's official LGPL build), so music and the inbuilt player work straight away. The standalone `CrustyFin.exe` doesn't; install the engine from Settings.
+  - **The Windows zip** includes `libmpv` (mpv's official LGPL build), so music and the inbuilt player work straight away. The standalone `JaduaMediaClient.exe` doesn't; install the engine from Settings.
   - **macOS releases** include `libmpv` (mpv 0.36, from [media-kit/libmpv-darwin-build](https://github.com/media-kit/libmpv-darwin-build), LGPL), so music and the inbuilt player work without Homebrew. When Homebrew's `mpv` is installed, Jadua Media uses its newer `libmpv` instead. The external MPV player bundled with them needs macOS 15 or later; on macOS 12–14, Jadua Media uses an mpv you install yourself instead, for example with MacPorts (`sudo port install mpv`).
   - **Linux**: Requires `glibc 2.39+` (Ubuntu 24.04+, Debian 13+, Fedora 40+, Arch/CachyOS) and system `mpv` / `libmpv2` (e.g., `sudo apt install mpv libmpv2` on Debian/Ubuntu, `sudo dnf install mpv mpv-libs` on Fedora, `sudo pacman -S mpv` on Arch/CachyOS).
-    - Download either `CrustyFin-x86_64.AppImage` (`chmod +x CrustyFin-x86_64.AppImage && ./CrustyFin-x86_64.AppImage`) or `CrustyFin-linux-x86_64.tar.gz`, which includes `./install.sh` (`./install.sh --uninstall` to remove) to register the binary, icon, and `.desktop` entry for app menus and docks.
-    - **WSLg note**: Under WSL2/WSLg, unset `WAYLAND_DISPLAY` (`env -u WAYLAND_DISPLAY ./crustyfin`) so GPUI uses XWayland instead of WSLg Weston's `xdg_wm_base` v1.
+    - Download either `JaduaMediaClient-x86_64.AppImage` (`chmod +x JaduaMediaClient-x86_64.AppImage && ./JaduaMediaClient-x86_64.AppImage`) or `JaduaMediaClient-linux-x86_64.tar.gz`, which includes `./install.sh` (`./install.sh --uninstall` to remove) to register the binary, icon, and `.desktop` entry for app menus and docks.
+    - **WSLg note**: Under WSL2/WSLg, unset `WAYLAND_DISPLAY` (`env -u WAYLAND_DISPLAY ./JaduaMediaClient`) so GPUI uses XWayland instead of WSLg Weston's `xdg_wm_base` v1.
 
 ### Run Tests & Development Build
 
@@ -230,14 +230,14 @@ lipo -create \
 
 The native release binary is written to `target/release/crustyfin`.
 
-> **macOS Gatekeeper Note:** macOS `.app` builds from CI are ad-hoc signed, not notarized, so macOS blocks the first launch. On macOS 15 and later, try to open the app once, then choose **Open Anyway** in **System Settings → Privacy & Security**. On macOS 12–14, use **Right-Click → Open**. Or clear the quarantine flag first with `xattr -cr /Applications/CrustyFin.app`.
+> **macOS Gatekeeper Note:** macOS `.app` builds from CI are ad-hoc signed, not notarized, so macOS blocks the first launch. On macOS 15 and later, try to open the app once, then choose **Open Anyway** in **System Settings → Privacy & Security**. On macOS 12–14, use **Right-Click → Open**. Or clear the quarantine flag first with `xattr -cr /Applications/JaduaMediaClient.app`.
 
 ### Automated CI & Releases
 
-[`.github/workflows/release.yml`](.github/workflows/release.yml) runs tests and builds release artifacts on pushes to `main` or manual **workflow_dispatch**:
-- **Windows (`x86_64`)**: `CrustyFin-windows-x86_64.zip` *(with bundled MPV and `libmpv`)* and standalone `CrustyFin.exe`
-- **macOS (`arm64` & `x86_64`)**: `CrustyFin-macos-arm64.dmg` / `.app.zip` and `CrustyFin-macos-x64.dmg` / `.app.zip` *(each with bundled `mpv.app` and `libmpv`)*
-- **Linux (`x86_64`)**: `CrustyFin-x86_64.AppImage` and `CrustyFin-linux-x86_64.tar.gz` *(both require system `mpv` / `libmpv2` and `glibc 2.39+`; the tarball includes `install.sh` for `.desktop` and dock integration)*
+[`.github/workflows/release.yml`](.github/workflows/release.yml) runs tests and builds artifacts on pushes to `main`, version tags, or manual **workflow_dispatch**. It publishes a GitHub Release for version tags:
+- **Windows (`x86_64`)**: `JaduaMediaClient-windows-x86_64.zip` *(with bundled MPV and `libmpv`)* and standalone `JaduaMediaClient.exe`
+- **macOS (`arm64` & `x86_64`)**: `JaduaMediaClient-macos-arm64.dmg` / `.app.zip` and `JaduaMediaClient-macos-x64.dmg` / `.app.zip` *(each with bundled `mpv.app` and `libmpv`)*
+- **Linux (`x86_64`)**: `JaduaMediaClient-x86_64.AppImage` and `JaduaMediaClient-linux-x86_64.tar.gz` *(both require system `mpv` / `libmpv2` and `glibc 2.39+`; the tarball includes `install.sh` for `.desktop` and dock integration)*
 
 Pushing a version tag (e.g. `git tag v0.10.0 && git push origin v0.10.0`) automatically publishes a GitHub Release with all Windows, macOS, and Linux downloads attached.
 

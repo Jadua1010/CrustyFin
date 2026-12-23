@@ -1,9 +1,9 @@
 [Desktop Entry]
 Type=Application
-Name=Jadua Media player
-Comment=Jadua Media player
-Exec=crustyfin
-Icon=crustyfin
+Name=JaduaMediaClient
+Comment=JaduaMediaClient
+Exec=JaduaMediaClient
+Icon=JaduaMediaClient
 Terminal=false
 Categories=AudioVideo;Video;Player;
 StartupWMClass=com.crustyfin.desktop

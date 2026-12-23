@@ -9,7 +9,7 @@ const GITHUB_LATEST_RELEASE_API: &str =
     "https://api.github.com/repos/Jadua1010/JaduaMediaClient/releases/latest";
 
 pub fn app_user_agent() -> &'static str {
-    concat!("CrustyFin/", env!("CARGO_PKG_VERSION"))
+    concat!("JaduaMediaClient/", env!("CARGO_PKG_VERSION"))
 }
 
 pub fn configure_hidden_command(cmd: &mut Command) {
@@ -369,13 +369,13 @@ fn select_linux_x86_64_asset<'a>(
         .then(|| {
             assets
                 .iter()
-                .find(|a| a.name.eq_ignore_ascii_case("CrustyFin-x86_64.AppImage"))
+                .find(|a| a.name.eq_ignore_ascii_case("JaduaMediaClient-x86_64.AppImage"))
         })
         .flatten();
     appimage.or_else(|| {
         assets
             .iter()
-            .find(|a| a.name.eq_ignore_ascii_case("CrustyFin-linux-x86_64.tar.gz"))
+            .find(|a| a.name.eq_ignore_ascii_case("JaduaMediaClient-linux-x86_64.tar.gz"))
     })
 }
 
@@ -384,22 +384,22 @@ fn select_platform_app_asset(assets: &[GhReleaseAsset]) -> Option<&GhReleaseAsse
     {
         assets
             .iter()
-            .find(|a| a.name.eq_ignore_ascii_case("CrustyFin.exe"))
+            .find(|a| a.name.eq_ignore_ascii_case("JaduaMediaClient.exe"))
             .or_else(|| {
                 assets
                     .iter()
-                    .find(|a| a.name.eq_ignore_ascii_case("CrustyFin-windows-x86_64.zip"))
+                    .find(|a| a.name.eq_ignore_ascii_case("JaduaMediaClient-windows-x86_64.zip"))
             })
     }
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     {
         assets
             .iter()
-            .find(|a| a.name.eq_ignore_ascii_case("CrustyFin-macos-arm64.app.zip"))
+            .find(|a| a.name.eq_ignore_ascii_case("JaduaMediaClient-macos-arm64.app.zip"))
             .or_else(|| {
                 assets.iter().find(|a| {
                     a.name
-                        .eq_ignore_ascii_case("CrustyFin-macos-universal.app.zip")
+                        .eq_ignore_ascii_case("JaduaMediaClient-macos-universal.app.zip")
                 })
             })
     }
@@ -407,11 +407,11 @@ fn select_platform_app_asset(assets: &[GhReleaseAsset]) -> Option<&GhReleaseAsse
     {
         assets
             .iter()
-            .find(|a| a.name.eq_ignore_ascii_case("CrustyFin-macos-x64.app.zip"))
+            .find(|a| a.name.eq_ignore_ascii_case("JaduaMediaClient-macos-x64.app.zip"))
             .or_else(|| {
                 assets.iter().find(|a| {
                     a.name
-                        .eq_ignore_ascii_case("CrustyFin-macos-universal.app.zip")
+                        .eq_ignore_ascii_case("JaduaMediaClient-macos-universal.app.zip")
                 })
             })
     }
@@ -430,11 +430,11 @@ fn select_platform_app_asset(assets: &[GhReleaseAsset]) -> Option<&GhReleaseAsse
     {
         assets
             .iter()
-            .find(|a| a.name.eq_ignore_ascii_case("CrustyFin-linux-arm64.tar.gz"))
+            .find(|a| a.name.eq_ignore_ascii_case("JaduaMediaClient-linux-arm64.tar.gz"))
             .or_else(|| {
                 assets
                     .iter()
-                    .find(|a| a.name.eq_ignore_ascii_case("CrustyFin-linux-x86_64.tar.gz"))
+                    .find(|a| a.name.eq_ignore_ascii_case("JaduaMediaClient-linux-x86_64.tar.gz"))
             })
     }
     #[cfg(all(
@@ -681,14 +681,14 @@ fn apply_windows_update(
                 if out
                     .file_name()
                     .and_then(|n| n.to_str())
-                    .map(|n| n.eq_ignore_ascii_case("CrustyFin.exe"))
+                    .map(|n| n.eq_ignore_ascii_case("JaduaMediaClient.exe"))
                     .unwrap_or(false)
                 {
                     found_exe = Some(out);
                 }
             }
         }
-        found_exe.context("Zip archive did not contain CrustyFin.exe")?
+        found_exe.context("Zip archive did not contain JaduaMediaClient.exe")?
     } else {
         downloaded_path.to_path_buf()
     };
@@ -736,9 +736,9 @@ fn apply_macos_update(updates_dir: &Path, archive_path: &Path) -> Result<AppUpda
         bail!("ditto extraction failed with {}", status);
     }
 
-    let new_app = extract_dir.join("CrustyFin.app");
+    let new_app = extract_dir.join("JaduaMediaClient.app");
     if !new_app.exists() {
-        bail!("Update archive did not contain CrustyFin.app");
+        bail!("Update archive did not contain JaduaMediaClient.app");
     }
     let verify_status = Command::new("codesign")
         .args(["--verify", "--deep", "--strict"])
@@ -800,7 +800,12 @@ pub fn cleanup_old_updater_files() {
             // running (left behind by builds before the post-install cleanup existed).
             let staged_is_current = || {
                 let cur_len = std::fs::metadata(&cur).map(|m| m.len()).ok();
-                ["CrustyFin.exe", "extracted/CrustyFin.exe"]
+                [
+                    "JaduaMediaClient.exe",
+                    "extracted/JaduaMediaClient.exe",
+                    "CrustyFin.exe",
+                    "extracted/CrustyFin.exe",
+                ]
                     .iter()
                     .any(|rel| {
                         std::fs::metadata(updates_dir.join(rel))
@@ -871,7 +876,7 @@ mod tests {
     #[test]
     fn release_downloads_are_pinned_to_https_github_hosts() {
         let ok = [
-            "https://github.com/Jadua1010/JaduaMediaClient/releases/download/v1.2.0/CrustyFin.exe",
+            "https://github.com/Jadua1010/JaduaMediaClient/releases/download/v1.2.0/JaduaMediaClient.exe",
             "https://objects.githubusercontent.com/github-production-release-asset/1/2?x=1",
             "https://release-assets.githubusercontent.com/github-production-release-asset/1/2",
         ];
@@ -879,7 +884,7 @@ mod tests {
             assert!(validate_release_asset_url(u).is_ok(), "{u}");
         }
         let bad = [
-            "http://github.com/Jadua1010/JaduaMediaClient/releases/download/v1.2.0/CrustyFin.exe",
+            "http://github.com/Jadua1010/JaduaMediaClient/releases/download/v1.2.0/JaduaMediaClient.exe",
             "https://example.com/CrustyFin.exe",
             "https://github.com.evil.example/CrustyFin.exe",
             "https://evilgithub.com/CrustyFin.exe",
@@ -896,7 +901,7 @@ mod tests {
     /// published asset for this platform downloads through the pinned client and matches the
     /// release's SHA256SUMS.txt, and a swapped payload is rejected. Nothing is installed.
     #[test]
-    #[ignore = "network: downloads the latest CrustyFin release from GitHub"]
+    #[ignore = "network: downloads the latest JaduaMediaClient release from GitHub"]
     fn live_latest_release_downloads_and_verifies() {
         let rt = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
@@ -946,9 +951,9 @@ mod tests {
             update_available: true,
             release_url: GITHUB_RELEASES_URL.into(),
             published_at: None,
-            asset_name: Some("CrustyFin.exe".into()),
+            asset_name: Some("JaduaMediaClient.exe".into()),
             asset_download_url: Some(
-                "https://github.com/Jadua1010/JaduaMediaClient/releases/download/v9.9.9/CrustyFin.exe"
+                "https://github.com/Jadua1010/JaduaMediaClient/releases/download/v9.9.9/JaduaMediaClient.exe"
                     .into(),
             ),
             asset_size_bytes: Some(30_000_000),
@@ -968,27 +973,27 @@ mod tests {
     fn selects_expected_platform_app_asset() {
         let assets = vec![
             GhReleaseAsset {
-                name: "CrustyFin.exe".into(),
-                browser_download_url: "https://example.com/CrustyFin.exe".into(),
+                name: "JaduaMediaClient.exe".into(),
+                browser_download_url: "https://example.com/JaduaMediaClient.exe".into(),
                 size: Some(27_000_000),
             },
             GhReleaseAsset {
-                name: "CrustyFin-macos-arm64.app.zip".into(),
+                name: "JaduaMediaClient-macos-arm64.app.zip".into(),
                 browser_download_url: "https://example.com/arm64.zip".into(),
                 size: Some(85_000_000),
             },
             GhReleaseAsset {
-                name: "CrustyFin-macos-x64.app.zip".into(),
+                name: "JaduaMediaClient-macos-x64.app.zip".into(),
                 browser_download_url: "https://example.com/x64.zip".into(),
                 size: Some(90_000_000),
             },
             GhReleaseAsset {
-                name: "CrustyFin-linux-x86_64.tar.gz".into(),
+                name: "JaduaMediaClient-linux-x86_64.tar.gz".into(),
                 browser_download_url: "https://example.com/linux.tar.gz".into(),
                 size: Some(32_000_000),
             },
             GhReleaseAsset {
-                name: "CrustyFin-x86_64.AppImage".into(),
+                name: "JaduaMediaClient-x86_64.AppImage".into(),
                 browser_download_url: "https://example.com/linux.AppImage".into(),
                 size: Some(33_000_000),
             },
@@ -1016,35 +1021,35 @@ mod tests {
 
         let both = vec![
             GhReleaseAsset {
-                name: "CrustyFin-linux-x86_64.tar.gz".into(),
+                name: "JaduaMediaClient-linux-x86_64.tar.gz".into(),
                 browser_download_url: "https://example.com/linux.tar.gz".into(),
                 size: Some(32_000_000),
             },
             GhReleaseAsset {
-                name: "CrustyFin-x86_64.AppImage".into(),
+                name: "JaduaMediaClient-x86_64.AppImage".into(),
                 browser_download_url: "https://example.com/linux.AppImage".into(),
                 size: Some(33_000_000),
             },
         ];
         assert_eq!(
-            select_linux_x86_64_asset(&both, Some(OsStr::new("/tmp/CrustyFin.AppImage")))
+            select_linux_x86_64_asset(&both, Some(OsStr::new("/tmp/JaduaMediaClient.AppImage")))
                 .map(|a| a.name.as_str()),
-            Some("CrustyFin-x86_64.AppImage")
+            Some("JaduaMediaClient-x86_64.AppImage")
         );
         assert_eq!(
             select_linux_x86_64_asset(&both, Some(OsStr::new(""))).map(|a| a.name.as_str()),
-            Some("CrustyFin-linux-x86_64.tar.gz")
+            Some("JaduaMediaClient-linux-x86_64.tar.gz")
         );
         assert_eq!(
             select_linux_x86_64_asset(&both, None).map(|a| a.name.as_str()),
-            Some("CrustyFin-linux-x86_64.tar.gz")
+            Some("JaduaMediaClient-linux-x86_64.tar.gz")
         );
 
         let tarball_only = vec![both[0].clone()];
         assert_eq!(
-            select_linux_x86_64_asset(&tarball_only, Some(OsStr::new("/tmp/CrustyFin.AppImage")))
+            select_linux_x86_64_asset(&tarball_only, Some(OsStr::new("/tmp/JaduaMediaClient.AppImage")))
                 .map(|a| a.name.as_str()),
-            Some("CrustyFin-linux-x86_64.tar.gz")
+            Some("JaduaMediaClient-linux-x86_64.tar.gz")
         );
     }
 
@@ -1068,11 +1073,11 @@ mod tests {
         let payload = b"crustyfin-release-artifact";
         let actual = sha256_hex(payload);
         let manifest = format!(
-            "0000000000000000000000000000000000000000000000000000000000000000  other.zip\n{}  CrustyFin-windows-x86_64.zip\n",
+            "0000000000000000000000000000000000000000000000000000000000000000  other.zip\n{}  JaduaMediaClient-windows-x86_64.zip\n",
             actual
         );
         assert_eq!(
-            parse_expected_sha256(&manifest, "CrustyFin-windows-x86_64.zip").as_deref(),
+            parse_expected_sha256(&manifest, "JaduaMediaClient-windows-x86_64.zip").as_deref(),
             Some(actual.as_str())
         );
         assert_eq!(parse_expected_sha256(&manifest, "missing.exe"), None);
@@ -1086,12 +1091,12 @@ mod tests {
             published_at: Some("2026-12-04T00:00:00Z".into()),
             assets: vec![
                 GhReleaseAsset {
-                    name: "CrustyFin.exe".into(),
-                    browser_download_url: "https://github.com/Jadua1010/JaduaMediaClient/releases/download/v99.0.0/CrustyFin.exe".into(),
+                    name: "JaduaMediaClient.exe".into(),
+                    browser_download_url: "https://github.com/Jadua1010/JaduaMediaClient/releases/download/v99.0.0/JaduaMediaClient.exe".into(),
                     size: Some(30_000_000),
                 },
                 GhReleaseAsset {
-                    name: "CrustyFin-macos-arm64.app.zip".into(),
+                    name: "JaduaMediaClient-macos-arm64.app.zip".into(),
                     browser_download_url: "file:///tmp/evil.zip".into(),
                     size: Some(25_000_000),
                 },
@@ -1115,7 +1120,7 @@ mod tests {
         #[cfg(target_os = "windows")]
         assert_eq!(
             info.asset_download_url.as_deref(),
-            Some("https://github.com/Jadua1010/JaduaMediaClient/releases/download/v99.0.0/CrustyFin.exe")
+            Some("https://github.com/Jadua1010/JaduaMediaClient/releases/download/v99.0.0/JaduaMediaClient.exe")
         );
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
         assert_eq!(info.asset_download_url, None);

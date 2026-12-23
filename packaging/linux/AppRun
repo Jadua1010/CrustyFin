@@ -1,4 +1,4 @@
 #!/bin/sh
 # Entry point of the AppImage: run the app from inside the mounted image.
 here="$(dirname "$(readlink -f "$0")")"
-exec "$here/usr/bin/crustyfin" "$@"
+exec "$here/usr/bin/JaduaMediaClient" "$@"

@@ -2394,7 +2394,7 @@ mod tests {
     #[test]
     fn macs_prefer_homebrews_libmpv_to_the_bundled_one_and_never_borrow_iinas() {
         let managed = Path::new("/Users/someone/Library/Application Support/CrustyFin/mpv");
-        let exe_dir = Path::new("/Applications/CrustyFin.app/Contents/MacOS");
+        let exe_dir = Path::new("/Applications/JaduaMediaClient.app/Contents/MacOS");
         let paths = libmpv_search_paths("macos", managed, Some(exe_dir));
         assert_eq!(
             paths[0],
@@ -2402,7 +2402,7 @@ mod tests {
         );
         let at = |wanted: &str| paths.iter().position(|(p, _)| p == Path::new(wanted));
         let homebrew = at("/opt/homebrew/lib/libmpv.2.dylib").expect("Homebrew is searched");
-        let bundled = at("/Applications/CrustyFin.app/Contents/Frameworks/libmpv.dylib")
+        let bundled = at("/Applications/JaduaMediaClient.app/Contents/Frameworks/libmpv.dylib")
             .expect("the libmpv the release ships in Frameworks is searched");
         assert!(homebrew < bundled);
         assert_eq!(paths[bundled].1, MpvInstallSource::Bundled);
@@ -2418,7 +2418,7 @@ mod tests {
     fn the_bundled_libmpv_reports_the_version_the_release_recorded() {
         let root =
             std::env::temp_dir().join(format!("crustyfin-bundled-libmpv-{}", std::process::id()));
-        let contents = root.join("CrustyFin.app").join("Contents");
+        let contents = root.join("JaduaMediaClient.app").join("Contents");
         std::fs::create_dir_all(contents.join("Frameworks")).unwrap();
         std::fs::create_dir_all(contents.join("Resources")).unwrap();
         std::fs::write(

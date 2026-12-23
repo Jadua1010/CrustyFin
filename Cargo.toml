@@ -1,7 +1,7 @@
 [package]
 name = "crustyfin"
 version = "1.0.0"
-description = "CrustyFin — Fast Native Jellyfin Desktop Client with GPUI & MPV Engine, including Seerr discovery"
+description = "Jadua Media — Fast Native Jellyfin Desktop Client with GPUI & MPV Engine, including Seerr discovery"
 edition = "2024"
 
 [dependencies]
@@ -13,10 +13,7 @@ rusqlite = { version = "0.33", features = ["bundled"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 anyhow = "1.0"
-thiserror = "2.0"
 futures = "0.3"
-bytes = "1"
-http = "1"
 log = "0.4"
 env_logger = "0.11"
 rust-embed = { version = "8", features = ["include-exclude"] }

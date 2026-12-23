@@ -1,12 +1,14 @@
 #!/bin/sh
-# Installs Jadua Media for the current user: the `crustyfin` command, an app menu entry and the
+# Installs JaduaMediaClient for the current user: the app command, an app menu entry and the
 # dock icon. Run it from the extracted release folder. `./install.sh --uninstall` removes them.
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
-bin="${XDG_BIN_HOME:-$HOME/.local/bin}/crustyfin"
+bin="${XDG_BIN_HOME:-$HOME/.local/bin}/JaduaMediaClient"
+legacy_bin="${XDG_BIN_HOME:-$HOME/.local/bin}/crustyfin"
 data="${XDG_DATA_HOME:-$HOME/.local/share}"
-icon="$data/icons/hicolor/1024x1024/apps/crustyfin.png"
+icon="$data/icons/hicolor/1024x1024/apps/JaduaMediaClient.png"
+legacy_icon="$data/icons/hicolor/1024x1024/apps/crustyfin.png"
 # Window lists that look an icon up by the window's app ID (wf-shell's, for one) need it named
 # after that ID, in a size folder the hicolor theme lists. The 1024px image is scaled to fit.
 app_id_icon="$data/icons/hicolor/512x512/apps/com.crustyfin.desktop.png"
@@ -18,15 +20,16 @@ refresh_menus() {
 }
 
 if [ "${1:-}" = "--uninstall" ]; then
-	rm -f "$bin" "$icon" "$app_id_icon" "$launcher"
+    rm -f "$bin" "$legacy_bin" "$icon" "$legacy_icon" "$app_id_icon" "$launcher"
 	refresh_menus
-	echo "Jadua Media removed. Your settings and sign-ins were kept."
+    echo "JaduaMediaClient removed. Your settings and sign-ins were kept."
 	exit 0
 fi
 
-install -Dm755 "$here/crustyfin" "$bin"
-install -Dm644 "$here/crustyfin.png" "$icon"
-install -Dm644 "$here/crustyfin.png" "$app_id_icon"
+rm -f "$legacy_bin" "$legacy_icon"
+install -Dm755 "$here/JaduaMediaClient" "$bin"
+install -Dm644 "$here/JaduaMediaClient.png" "$icon"
+install -Dm644 "$here/JaduaMediaClient.png" "$app_id_icon"
 
 # Desktop sessions often don't search ~/.local/bin, so the launcher names the exact files.
 escape() { printf '%s' "$1" | sed 's/[\\&|]/\\&/g'; }
@@ -37,4 +40,4 @@ sed -e "s|^Exec=.*|Exec=\"$(escape "$bin")\"|" \
 chmod 644 "$launcher"
 refresh_menus
 
-echo "Jadua Media installed. Open it from your app menu, or run: $bin"
+echo "JaduaMediaClient installed. Open it from your app menu, or run: $bin"
