@@ -20,7 +20,7 @@ env:
   MPV_WIN_LIBMPV_SHA256: 8e5f77430efc53ef175804ba6618527e3af0448a0dcabf04d3cc72659d1a6fce
   # libmpv for the macOS inbuilt player and music (the mpv.app above has libmpv built into its
   # executable). These LGPL "video-full" builds run on macOS 11 and later. To bump, update the tag
-  # and the libmpv_sha256 value in the macOS build from
+  # and the libmpv_sha256 values in the macOS matrix from
   # `gh api repos/media-kit/libmpv-darwin-build/releases/tags/<tag> --jq '.assets[] | {name, digest}'`.
   LIBMPV_DARWIN_TAG: v0.7.3
 
@@ -128,11 +128,27 @@ jobs:
             dist/JaduaMediaClient-Setup.exe
 
   build-macos:
-    name: macOS (arm64)
+    name: macOS (${{ matrix.arch_label }})
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
-    runs-on: rig-macos-latest
-    # mpv_asset_suffix sets the bundled mpv's minimum macOS; keep MPV_BUILDS_MIN_MACOS in
-    # src/backend/mpv_runner.rs in step (checked after bundling).
+    runs-on: getmac
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # mpv_asset_suffix sets the bundled mpv's minimum macOS; keep MPV_BUILDS_MIN_MACOS in
+          # src/backend/mpv_runner.rs in step (checked after bundling).
+          - rust_target: aarch64-apple-darwin
+            arch_label: arm64
+            mpv_asset_suffix: macos-15-arm
+            mpv_sha256: be1b8d2445e6880860869c080b8710dee189721f1fa4689840db6a2c10d7be69
+            libmpv_arch: arm64
+            libmpv_sha256: 9bb168ec908b4801f4231f411e3278a0aea644a2b03ce375c880d2813ab7f949
+          - rust_target: x86_64-apple-darwin
+            arch_label: x64
+            mpv_asset_suffix: macos-15-intel
+            mpv_sha256: 2d2f34350ff844b6014c35f21ca142937275e19c0c673150a8564fcd2f3bfa14
+            libmpv_arch: amd64
+            libmpv_sha256: a80df4079e8a15db2237993bd4787fdd87ecb1e3c36de5dd832f4e4385f77704
     env:
       MACOSX_DEPLOYMENT_TARGET: '12.0'
     steps:
@@ -151,24 +167,25 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch
         with:
           toolchain: stable
-          targets: aarch64-apple-darwin
+          targets: ${{ matrix.rust_target }}
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Run unit tests (Apple Silicon host)
+        if: matrix.arch_label == 'arm64'
         run: cargo test --locked
 
       - name: Build release binary
-        run: cargo build --release --locked --target aarch64-apple-darwin
+        run: cargo build --release --locked --target ${{ matrix.rust_target }}
 
       - name: Download macOS MPV bundle
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           mkdir -p dist/mpv_dl dist/mpv_extracted
-          ASSET="mpv-${MPV_TAG}-macos-15-arm.zip"
+          ASSET="mpv-${MPV_TAG}-${{ matrix.mpv_asset_suffix }}.zip"
           gh release download "$MPV_TAG" --repo mpv-player/mpv --pattern "$ASSET" --dir dist/mpv_dl --clobber
-          echo "be1b8d2445e6880860869c080b8710dee189721f1fa4689840db6a2c10d7be69  dist/mpv_dl/$ASSET" | shasum -a 256 -c -
+          echo "${{ matrix.mpv_sha256 }}  dist/mpv_dl/$ASSET" | shasum -a 256 -c -
           unzip -q -o "dist/mpv_dl/$ASSET" -d dist/mpv_dl
           tar -xzf dist/mpv_dl/mpv.tar.gz -C dist/mpv_extracted
           test -d dist/mpv_extracted/mpv.app
@@ -178,9 +195,9 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           mkdir -p dist/libmpv_dl dist/libmpv
-          ASSET="libmpv-libs_${LIBMPV_DARWIN_TAG}_macos-arm64-video-full.tar.gz"
+          ASSET="libmpv-libs_${LIBMPV_DARWIN_TAG}_macos-${{ matrix.libmpv_arch }}-video-full.tar.gz"
           gh release download "$LIBMPV_DARWIN_TAG" --repo media-kit/libmpv-darwin-build --pattern "$ASSET" --dir dist/libmpv_dl --clobber
-          echo "9bb168ec908b4801f4231f411e3278a0aea644a2b03ce375c880d2813ab7f949  dist/libmpv_dl/$ASSET" | shasum -a 256 -c -
+          echo "${{ matrix.libmpv_sha256 }}  dist/libmpv_dl/$ASSET" | shasum -a 256 -c -
           tar -xzf "dist/libmpv_dl/$ASSET" -C dist/libmpv --strip-components 1
           test -f dist/libmpv/libmpv.dylib
 
@@ -191,7 +208,7 @@ jobs:
           mkdir -p dist/dmg_stage
           mkdir -p dist/JaduaMediaClient.iconset
 
-          cp target/aarch64-apple-darwin/release/crustyfin dist/JaduaMediaClient.app/Contents/MacOS/JaduaMediaClient
+          cp "target/${{ matrix.rust_target }}/release/crustyfin" dist/JaduaMediaClient.app/Contents/MacOS/JaduaMediaClient
           chmod +x dist/JaduaMediaClient.app/Contents/MacOS/JaduaMediaClient
 
           cp -R dist/mpv_extracted/mpv.app dist/JaduaMediaClient.app/Contents/Resources/mpv.app
@@ -239,8 +256,8 @@ jobs:
 
           codesign --force --deep --sign - dist/JaduaMediaClient.app
 
-          APP_ZIP="dist/JaduaMediaClient-macos-arm64.app.zip"
-          DMG_OUT="dist/JaduaMediaClient-macos-arm64.dmg"
+          APP_ZIP="dist/JaduaMediaClient-macos-${{ matrix.arch_label }}.app.zip"
+          DMG_OUT="dist/JaduaMediaClient-macos-${{ matrix.arch_label }}.dmg"
           ditto -c -k --sequesterRsrc --keepParent dist/JaduaMediaClient.app "$APP_ZIP"
           cp -R dist/JaduaMediaClient.app dist/dmg_stage/JaduaMediaClient.app
           ln -s /Applications dist/dmg_stage/Applications
@@ -264,6 +281,7 @@ jobs:
         run: codesign --verify --strict --verbose=2 dist/JaduaMediaClient.app/Contents/Frameworks/*.dylib
 
       - name: Play through the bundled libmpv (Apple Silicon host)
+        if: matrix.arch_label == 'arm64'
         run: |
           out=$(CRUSTYFIN_TEST_LIBMPV="$PWD/dist/JaduaMediaClient.app/Contents/Frameworks/libmpv.dylib" \
             cargo test --locked -- a_named_libmpv_plays_audio_and_renders_video 2>&1) || { echo "$out"; exit 1; }
@@ -273,10 +291,10 @@ jobs:
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: JaduaMediaClient-macos-arm64
+          name: JaduaMediaClient-macos-${{ matrix.arch_label }}
           path: |
-            dist/JaduaMediaClient-macos-arm64.dmg
-            dist/JaduaMediaClient-macos-arm64.app.zip
+            dist/JaduaMediaClient-macos-${{ matrix.arch_label }}.dmg
+            dist/JaduaMediaClient-macos-${{ matrix.arch_label }}.app.zip
 
   build-linux:
     name: Linux (x86_64)
@@ -493,6 +511,11 @@ jobs:
           name: JaduaMediaClient-macos-arm64
           path: release-assets
 
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: JaduaMediaClient-macos-x64
+          path: release-assets
+
       - name: Generate SHA-256 Checksums
         working-directory: release-assets
         run: |
@@ -514,6 +537,8 @@ jobs:
             release-assets/JaduaMediaClient-windows-x86_64_portable.zip
             release-assets/JaduaMediaClient-macos-arm64.dmg
             release-assets/JaduaMediaClient-macos-arm64.app.zip
+            release-assets/JaduaMediaClient-macos-x64.dmg
+            release-assets/JaduaMediaClient-macos-x64.app.zip
             release-assets/JaduaMediaClient-linux-x86_64.tar.gz
             release-assets/JaduaMediaClient-x86_64.AppImage
             release-assets/SHA256SUMS.txt
