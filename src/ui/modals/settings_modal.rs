@@ -5100,7 +5100,7 @@ tr("Streams video directly inside the Jadua Media Client window using libmpv wit
                                                     )
                                                 } else if app_checking {
                                                     (
-                                                        tr("Checking GitHub Releases (github.com/Jadua1010/JaduaMediaClient)...").into(),
+                                                        tr("Checking GitHub Releases (github.com/JaduaStudios/JaduaMediaClient)...").into(),
                                                         colors::text_muted(),
                                                     )
                                                 } else if let Some(u) = &app_update {
