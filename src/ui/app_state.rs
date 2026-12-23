@@ -1,7 +1,7 @@
 #![allow(dead_code)]
 
-use crate::i18n::{tr, trf};
 use crate::backend::models::SourceKey;
+use crate::i18n::{tr, trf};
 
 use gpui::{AppContext, Context, Entity, Pixels, Point, Subscription, WeakEntity};
 use std::collections::{HashMap, HashSet};
@@ -16,17 +16,20 @@ use crate::backend::{
         JellyfinService, PlaybackReportMeta, PlaybackSessionReporter, effective_playback_stop_secs,
     },
     models::{
-        CastMember, ColorSchemeMode, CustomThemeSpec, FederationSettings, FontScaleMode, HERO_HEIGHT_PCT_MAX,
-        HERO_HEIGHT_PCT_MIN, HiddenNextUp, HomeSectionKind, InterfaceFontMode, JellyfinPublicUser,
-        JellyfinServer, JellyfinSession, LibraryView, LiveStreamInfo, LiveTvChannel, MediaItem,
-        MpvEngineSettings, MusicArtist, MusicGenreItem, PipPlacement, PlaybackEngineMode,
-        SeasonItem, SubtitleStyleSettings, ThemePreferences, UiScaleMode, UserHomePreferences,
-        UserMediaPreferences,
+        CastMember, ColorSchemeMode, CustomThemeSpec, FederationSettings, FontScaleMode,
+        HERO_HEIGHT_PCT_MAX, HERO_HEIGHT_PCT_MIN, HiddenNextUp, HomeSectionKind, InterfaceFontMode,
+        JellyfinPublicUser, JellyfinServer, JellyfinSession, LibraryView, LiveStreamInfo,
+        LiveTvChannel, MediaItem, MpvEngineSettings, MusicArtist, MusicGenreItem, PipPlacement,
+        PlaybackEngineMode, SeasonItem, SubtitleStyleSettings, ThemePreferences, UiScaleMode,
+        UserHomePreferences, UserMediaPreferences,
     },
     mpv_runner,
     normalizer::{
         is_probable_local_url, normalize_jellyfin_item, normalize_server_url, server_host_label,
         server_urls_equal, set_client_device_id,
+    },
+    remote_control::{
+        self, RemoteControlCommand, RemoteGeneralCommand, RemotePlayRequest, RemotePlaystateCommand,
     },
     seerr::SeerrService,
 };
@@ -300,6 +303,8 @@ pub struct CrustyFinState {
     pub saved_servers: Vec<JellyfinServer>,
     pub saved_profiles: Vec<JellyfinSession>,
     pub active_session: Option<JellyfinSession>,
+    remote_control_cancel: Option<tokio::sync::oneshot::Sender<()>>,
+    remote_control_generation: u64,
     pub public_users_cache: Vec<JellyfinPublicUser>,
     pub is_initializing: bool,
     pub session_auth_failed: bool,
@@ -553,6 +558,8 @@ impl CrustyFinState {
             saved_servers,
             saved_profiles,
             active_session,
+            remote_control_cancel: None,
+            remote_control_generation: 0,
             public_users_cache: Vec::new(),
             is_initializing: true,
             session_auth_failed: false,
@@ -695,6 +702,9 @@ impl CrustyFinState {
     fn start_background_tasks(&mut self, cx: &mut Context<Self>) {
         // Validate saved session & load content if present
         if self.active_session.is_some() {
+            if let Some(session) = self.active_session.clone() {
+                self.start_remote_control(session, cx);
+            }
             self.load_content(cx);
         } else {
             self.is_initializing = false;
@@ -732,6 +742,281 @@ impl CrustyFinState {
             }
         })
         .detach();
+    }
+
+    fn start_remote_control(&mut self, session: JellyfinSession, cx: &mut Context<Self>) {
+        self.stop_remote_control();
+        let generation = self.remote_control_generation;
+        let (events_tx, mut events_rx) = futures::channel::mpsc::unbounded();
+        self.remote_control_cancel = Some(remote_control::start_remote_control(
+            session,
+            self.jellyfin.clone(),
+            events_tx,
+        ));
+        cx.spawn(async move |this: WeakEntity<Self>, cx| {
+            use futures::StreamExt;
+            while let Some(command) = events_rx.next().await {
+                let result = this.update(cx, |state, cx| {
+                    if state.remote_control_generation == generation {
+                        state.handle_remote_control(command, cx);
+                    }
+                });
+                if result.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn stop_remote_control(&mut self) {
+        self.remote_control_generation = self.remote_control_generation.wrapping_add(1);
+        if let Some(cancel) = self.remote_control_cancel.take() {
+            let _ = cancel.send(());
+        }
+    }
+
+    fn handle_remote_control(&mut self, command: RemoteControlCommand, cx: &mut Context<Self>) {
+        match command {
+            RemoteControlCommand::Play(request) => self.play_remote_item(request, cx),
+            RemoteControlCommand::Playstate {
+                command,
+                seek_position_ticks,
+            } => self.apply_remote_playstate(command, seek_position_ticks, cx),
+            RemoteControlCommand::General(command) => {
+                self.apply_remote_general_command(command, cx)
+            }
+        }
+    }
+
+    fn play_remote_item(&mut self, request: RemotePlayRequest, cx: &mut Context<Self>) {
+        let Some(session) = self.active_session.clone() else {
+            return;
+        };
+        let jellyfin = self.jellyfin.clone();
+        let generation = self.remote_control_generation;
+        let item_id = request.item_id.clone();
+        let server_url = session.server_url.clone();
+        let user_id = session.user_id.clone();
+        let token = session.token.clone();
+        cx.spawn(async move |this: WeakEntity<Self>, cx| {
+            let item_result = crate::tokio_rt::run_tokio(async move {
+                let raw = jellyfin
+                    .get_item_details(&server_url, &user_id, &item_id, &token)
+                    .await?;
+                anyhow::ensure!(
+                    raw["Id"].as_str().is_some_and(|id| !id.is_empty()),
+                    "Jellyfin returned an invalid item"
+                );
+                let item = normalize_jellyfin_item(&raw, &server_url);
+                anyhow::ensure!(
+                    item.media_type.as_deref().is_some_and(|kind| [
+                        "Movie",
+                        "Episode",
+                        "Video",
+                        "Audio",
+                        "MusicVideo",
+                        "Series"
+                    ]
+                    .iter()
+                    .any(|supported| kind.eq_ignore_ascii_case(supported))),
+                    "This item type cannot be cast to the desktop player"
+                );
+                Ok::<_, anyhow::Error>(item)
+            })
+            .await;
+            let _ = this.update(cx, |state, cx| {
+                if state.remote_control_generation != generation {
+                    return;
+                }
+                let mut item = match item_result {
+                    Ok(item) => item,
+                    Err(error) => {
+                        state.show_toast(
+                            trf("Remote playback failed: {}", &[&error.to_string()]),
+                            true,
+                            cx,
+                        );
+                        return;
+                    }
+                };
+                item.origin_user_id = Some(session.user_id.clone());
+                item.origin_server_id = Some(state.origin_tag_for_session(&session).server_id);
+                item.playback_position_seconds = (request.start_position_ticks > 0)
+                    .then_some(request.start_position_ticks / 10_000_000);
+
+                let source_override =
+                    match request.media_source_id.as_deref() {
+                        Some(source_id) => match item.media_sources.as_deref().and_then(|sources| {
+                            sources.iter().find(|source| source.id == source_id)
+                        }) {
+                            Some(source) => Some(source.key()),
+                            None => {
+                                state.show_toast(
+                                    tr("The requested media version is no longer available"),
+                                    true,
+                                    cx,
+                                );
+                                return;
+                            }
+                        },
+                        None => None,
+                    };
+                let subtitle_override = request
+                    .subtitle_stream_index
+                    .map(|index| (index >= 0).then_some(index));
+                let resume = request.start_position_ticks > 0;
+                if item
+                    .media_type
+                    .as_deref()
+                    .is_some_and(|kind| kind.eq_ignore_ascii_case("Series"))
+                {
+                    state.play_item(
+                        item,
+                        source_override,
+                        request.audio_stream_index,
+                        subtitle_override,
+                        resume,
+                        cx,
+                    );
+                } else if item
+                    .media_type
+                    .as_deref()
+                    .is_some_and(|kind| kind.eq_ignore_ascii_case("Audio"))
+                {
+                    state.start_music_track_at(
+                        vec![item],
+                        0,
+                        false,
+                        Vec::new(),
+                        MusicRepeatMode::Off,
+                        false,
+                        false,
+                        source_override,
+                        request.audio_stream_index,
+                        resume,
+                        cx,
+                    );
+                } else {
+                    let mut mpv_settings = state.mpv_settings.clone();
+                    mpv_settings.playback_mode = PlaybackEngineMode::Inbuilt;
+                    let media_prefs = state.media_prefs.clone();
+                    state.spawn_mpv_for_item(
+                        item,
+                        source_override,
+                        request.audio_stream_index,
+                        subtitle_override,
+                        resume,
+                        media_prefs,
+                        mpv_settings,
+                        None,
+                        cx,
+                    );
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn apply_remote_playstate(
+        &mut self,
+        command: RemotePlaystateCommand,
+        seek_position_ticks: Option<i64>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(session) = self.active_pip_session.as_ref() {
+            let player = session.player.clone();
+            match command {
+                RemotePlaystateCommand::Pause => player.set_paused(true),
+                RemotePlaystateCommand::Unpause => player.set_paused(false),
+                RemotePlaystateCommand::PlayPause => player.toggle_pause(),
+                RemotePlaystateCommand::Seek => {
+                    if let Some(ticks) = seek_position_ticks {
+                        player.seek_absolute(ticks as f64 / 10_000_000.0);
+                    }
+                }
+                RemotePlaystateCommand::Rewind => player.seek_relative(-10.0),
+                RemotePlaystateCommand::FastForward => player.seek_relative(30.0),
+                RemotePlaystateCommand::PreviousTrack => player.seek_absolute(0.0),
+                RemotePlaystateCommand::NextTrack => {}
+                RemotePlaystateCommand::Stop => self.close_active_pip_window(true, cx),
+            }
+            cx.notify();
+            return;
+        }
+        if let Some(view) = self.active_inbuilt_player.clone() {
+            if command == RemotePlaystateCommand::Stop {
+                cx.defer(move |app| {
+                    let _ = view.update(app, |view, cx| view.close_player(None, cx));
+                });
+            } else {
+                let _ = view.update(cx, |view, cx| {
+                    view.apply_remote_playstate(command, seek_position_ticks, cx)
+                });
+            }
+            return;
+        }
+        if self.music_player.is_some() {
+            if matches!(
+                &command,
+                RemotePlaystateCommand::NextTrack | RemotePlaystateCommand::PreviousTrack
+            ) {
+                match command {
+                    RemotePlaystateCommand::NextTrack => self.music_next_track(false, cx),
+                    RemotePlaystateCommand::PreviousTrack => self.music_prev_track(cx),
+                    _ => unreachable!(),
+                }
+                return;
+            }
+        }
+        if let Some(music) = self.music_player.as_ref() {
+            let player = music.player.clone();
+            match command {
+                RemotePlaystateCommand::Pause => player.set_paused(true),
+                RemotePlaystateCommand::Unpause => player.set_paused(false),
+                RemotePlaystateCommand::PlayPause => player.toggle_pause(),
+                RemotePlaystateCommand::Seek => {
+                    if let Some(ticks) = seek_position_ticks {
+                        player.seek_absolute(ticks as f64 / 10_000_000.0);
+                    }
+                }
+                RemotePlaystateCommand::Rewind => player.seek_relative(-10.0),
+                RemotePlaystateCommand::FastForward => player.seek_relative(30.0),
+                RemotePlaystateCommand::PreviousTrack | RemotePlaystateCommand::NextTrack => {}
+                RemotePlaystateCommand::Stop => self.stop_music_player(cx),
+            }
+            cx.notify();
+        }
+    }
+
+    fn apply_remote_general_command(
+        &mut self,
+        command: RemoteGeneralCommand,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(session) = self.active_pip_session.as_ref() {
+            if !matches!(command, RemoteGeneralCommand::SetSubtitleStreamIndex(_)) {
+                apply_remote_general_to_player(&session.player, command);
+            }
+            cx.notify();
+        } else if let Some(view) = self.active_inbuilt_player.clone() {
+            let _ = view.update(cx, |view, cx| {
+                view.apply_remote_general_command(command, cx)
+            });
+        } else {
+            match command {
+                RemoteGeneralCommand::SetVolume(volume) => self.music_set_volume(volume, cx),
+                RemoteGeneralCommand::Mute(muted) => {
+                    self.music_muted = muted;
+                    if let Some(music) = self.music_player.as_ref() {
+                        music.player.set_muted(muted);
+                    }
+                    cx.notify();
+                }
+                RemoteGeneralCommand::ToggleMute => self.music_toggle_mute(cx),
+                RemoteGeneralCommand::SetSubtitleStreamIndex(_) => {}
+            }
+        }
     }
 
     pub fn active_view_category(&self) -> ViewCategory {
@@ -1149,6 +1434,7 @@ impl CrustyFinState {
         self.content_generation = self.content_generation.wrapping_add(1);
         self.clear_server_session_content(cx);
         self.active_session = Some(norm_session.clone());
+        self.start_remote_control(norm_session.clone(), cx);
         self.read_profile_links();
         self.session_auth_failed = false;
         self.media_prefs = self
@@ -1167,6 +1453,7 @@ impl CrustyFinState {
 
     pub fn sign_out(&mut self, cx: &mut Context<Self>) {
         self.content_generation = self.content_generation.wrapping_add(1);
+        self.stop_remote_control();
         if let Some(sess) = self.session_for_origin(None) {
             let jf = self.jellyfin.clone();
             let u = sess.server_url.clone();
@@ -2198,8 +2485,7 @@ impl CrustyFinState {
     }
 
     pub fn set_home_card_size_pct(&mut self, pct: u8, cx: &mut Context<Self>) {
-        self.home_prefs.home_card_size_pct =
-            crate::backend::models::normalize_home_card_pct(pct);
+        self.home_prefs.home_card_size_pct = crate::backend::models::normalize_home_card_pct(pct);
         self.save_home_prefs();
         cx.notify();
     }
@@ -2743,10 +3029,11 @@ impl CrustyFinState {
         let pool = self.pool_view();
         let generation = self.content_generation;
         cx.spawn(async move |this: WeakEntity<Self>, cx| {
-            let fetched = crate::tokio_rt::run_tokio(async move {
-                pool.fetch_person_page(&jf, &person).await
-            })
-            .await;
+            let fetched =
+                crate::tokio_rt::run_tokio(
+                    async move { pool.fetch_person_page(&jf, &person).await },
+                )
+                .await;
             let _ = this.update(cx, |state, cx| {
                 if state.content_generation != generation
                     || state.details_epoch != details_epoch
@@ -3001,33 +3288,44 @@ impl CrustyFinState {
         }
         let generation = self.content_generation;
         let jf = self.jellyfin.clone();
-        cx.spawn(async move |this:WeakEntity<Self>,cx| {
-            let results = crate::tokio_rt::run_tokio(federation::send_changes(jf,targets,change)).await;
-            let _=this.update(cx,|state,cx| {
-                if state.content_generation!=generation {return;}
-                let total=results.len();
-                let mut saved=0;
-                for (server,id,ok) in results {
+        cx.spawn(async move |this: WeakEntity<Self>, cx| {
+            let results =
+                crate::tokio_rt::run_tokio(federation::send_changes(jf, targets, change)).await;
+            let _ = this.update(cx, |state, cx| {
+                if state.content_generation != generation {
+                    return;
+                }
+                let total = results.len();
+                let mut saved = 0;
+                for (server, id, ok) in results {
                     if ok {
-                        state.apply_user_change(&server,&id,change);
-                        saved+=1;
+                        state.apply_user_change(&server, &id, change);
+                        saved += 1;
                     }
                 }
                 if saved < total {
-                    state.show_toast(trf("Updated {} of {} copies. Check server connections and sign-ins.", &[&saved, &total]),true,cx);
+                    state.show_toast(
+                        trf(
+                            "Updated {} of {} copies. Check server connections and sign-ins.",
+                            &[&saved, &total],
+                        ),
+                        true,
+                        cx,
+                    );
                 } else if !skip_current {
-                    let status=match change {
-                        UserChange::Watched(true)=>tr("Marked as watched"),
-                        UserChange::Watched(false)=>tr("Marked as unwatched"),
-                        UserChange::Favorite(true)=>tr("Added to favorites"),
-                        UserChange::Favorite(false)=>tr("Removed from favorites"),
-                        UserChange::Progress(_)=>unreachable!(),
+                    let status = match change {
+                        UserChange::Watched(true) => tr("Marked as watched"),
+                        UserChange::Watched(false) => tr("Marked as unwatched"),
+                        UserChange::Favorite(true) => tr("Added to favorites"),
+                        UserChange::Favorite(false) => tr("Removed from favorites"),
+                        UserChange::Progress(_) => unreachable!(),
                     };
-                    state.show_toast(status,false,cx);
+                    state.show_toast(status, false, cx);
                 }
                 cx.notify();
             });
-        }).detach();
+        })
+        .detach();
     }
 
     pub fn update_local_playback_position(&mut self, server: &str, id: &str, secs: i64) {
@@ -3206,7 +3504,15 @@ impl CrustyFinState {
                     match target_ep {
                         Ok(ep) => {
                             state.spawn_mpv_for_item(
-                                ep, None, None, None, true, prefs, mpv_cfg, None, cx,
+                                ep,
+                                None,
+                                audio_override,
+                                subtitle_override,
+                                resume,
+                                prefs,
+                                mpv_cfg,
+                                None,
+                                cx,
                             );
                         }
                         Err(e) => {
@@ -3226,7 +3532,19 @@ impl CrustyFinState {
             .unwrap_or(false);
 
         if is_audio {
-            self.play_music_queue(vec![item], 0, false, cx);
+            self.start_music_track_at(
+                vec![item],
+                0,
+                false,
+                Vec::new(),
+                MusicRepeatMode::Off,
+                false,
+                false,
+                source_override,
+                audio_override,
+                resume,
+                cx,
+            );
             return;
         }
 
@@ -3642,7 +3960,7 @@ impl CrustyFinState {
 
         let start_secs = if resume {
             item.playback_position_seconds
-                .filter(|&s| s > 5)
+                .filter(|&s| s > 0)
                 .map(|s| s as u64)
         } else {
             None
@@ -3716,6 +4034,9 @@ impl CrustyFinState {
             repeat,
             art_expanded,
             false,
+            None,
+            None,
+            false,
             cx,
         );
     }
@@ -3745,6 +4066,9 @@ impl CrustyFinState {
             repeat,
             art_expanded,
             queue_open,
+            None,
+            None,
+            false,
             cx,
         );
     }
@@ -3759,6 +4083,9 @@ impl CrustyFinState {
         repeat: MusicRepeatMode,
         art_expanded: bool,
         queue_open: bool,
+        source_override: Option<SourceKey>,
+        audio_override: Option<i32>,
+        resume: bool,
         cx: &mut Context<Self>,
     ) {
         if self.active_session.is_none() {
@@ -3791,13 +4118,21 @@ impl CrustyFinState {
         let Some(track) = queue.get(idx).cloned() else {
             return;
         };
-        let Some((req, resolved_source_id, _, _, played)) =
-            self.build_inbuilt_playback_request_with_mode(&track, None, None, None, false, true)
+        let Some((req, resolved_source_id, _, _, played)) = self
+            .build_inbuilt_playback_request_with_mode(
+                &track,
+                source_override.as_ref(),
+                audio_override,
+                None,
+                resume,
+                true,
+            )
         else {
             self.show_toast(tr("The server this track is on isn't connected"), true, cx);
             return;
         };
-        let reporter = self.create_playback_reporter(&played, resolved_source_id, 0.0);
+        let initial_position = req.start_seconds.unwrap_or_default() as f64;
+        let reporter = self.create_playback_reporter(&played, resolved_source_id, initial_position);
 
         match InbuiltMpvPlayer::start(req) {
             Ok(player) => {
@@ -3815,13 +4150,16 @@ impl CrustyFinState {
                     report_started: false,
                     last_report_at: Instant::now(),
                     last_report_paused: None,
-                    last_report_secs: 0.0,
+                    last_report_secs: initial_position,
                 });
                 cx.notify();
             }
             Err(e) => {
                 self.show_toast(
-                    trf("Failed playing music track: {}", &[&crate::backend::jellyfin::user_facing_error(&e)]),
+                    trf(
+                        "Failed playing music track: {}",
+                        &[&crate::backend::jellyfin::user_facing_error(&e)],
+                    ),
                     true,
                     cx,
                 );
@@ -3968,6 +4306,9 @@ impl CrustyFinState {
             repeat,
             art_expanded,
             queue_open,
+            None,
+            None,
+            false,
             cx,
         );
     }
@@ -4008,6 +4349,9 @@ impl CrustyFinState {
             repeat,
             art_expanded,
             queue_open,
+            None,
+            None,
+            false,
             cx,
         );
     }
@@ -4030,6 +4374,7 @@ impl CrustyFinState {
             mp.last_report_at = Instant::now();
             mp.last_report_paused = Some(snap.paused);
             mp.last_report_secs = snap.position_secs;
+            mp.reporter.set_volume_state(snap.volume, snap.muted);
             mp.reporter.report_start(snap.position_secs, snap.paused);
         } else if snap.file_loaded && !snap.eof_reached {
             let elapsed = mp.last_report_at.elapsed();
@@ -4048,6 +4393,7 @@ impl CrustyFinState {
                 mp.last_report_at = Instant::now();
                 mp.last_report_paused = Some(snap.paused);
                 mp.last_report_secs = snap.position_secs;
+                mp.reporter.set_volume_state(snap.volume, snap.muted);
                 mp.reporter
                     .report_progress(snap.position_secs, snap.paused, ev);
             }
@@ -4352,11 +4698,7 @@ impl CrustyFinState {
         let url = sess.server_url;
         let tok = sess.token;
         let title = item.title.clone();
-        self.show_toast(
-            trf("Refreshing metadata for “{}”...", &[&title]),
-            false,
-            cx,
-        );
+        self.show_toast(trf("Refreshing metadata for “{}”...", &[&title]), false, cx);
 
         let generation = self.content_generation;
         cx.spawn(async move |this: WeakEntity<Self>, cx| {
@@ -4446,6 +4788,15 @@ pub struct ExternalPlaybackRecord {
 enum ExtMonitorMsg {
     Progress(i64),
     Stopped { pos_secs: f64, completed: bool },
+}
+
+fn apply_remote_general_to_player(player: &Arc<InbuiltMpvPlayer>, command: RemoteGeneralCommand) {
+    match command {
+        RemoteGeneralCommand::SetVolume(volume) => player.set_volume(volume),
+        RemoteGeneralCommand::Mute(muted) => player.set_muted(muted),
+        RemoteGeneralCommand::ToggleMute => player.toggle_mute(),
+        RemoteGeneralCommand::SetSubtitleStreamIndex(_) => {}
+    }
 }
 
 #[derive(Debug, Clone)]

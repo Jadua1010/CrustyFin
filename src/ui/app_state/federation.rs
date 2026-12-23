@@ -667,7 +667,7 @@ impl CrustyFinState {
     }
 
     /// The saved server a session belongs to: its id and display name.
-    fn origin_tag_for_session(&self, sess: &JellyfinSession) -> OriginTag {
+    pub(super) fn origin_tag_for_session(&self, sess: &JellyfinSession) -> OriginTag {
         if let Some(srv) = self
             .saved_servers
             .iter()

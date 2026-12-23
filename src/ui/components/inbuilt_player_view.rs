@@ -32,6 +32,7 @@ use crate::backend::models::{
     up_next_window,
 };
 use crate::backend::normalizer::build_image_url;
+use crate::backend::remote_control::{RemoteGeneralCommand, RemotePlaystateCommand};
 use crate::ui::app_state::CrustyFinState;
 use crate::ui::icons::{IconName, icon, spinner};
 use crate::ui::theme::{
@@ -144,6 +145,7 @@ impl LiveReportThrottle {
             } else {
                 sess.reporter.initial_position_secs()
             };
+            sess.reporter.set_volume_state(snap.volume, snap.muted);
             sess.reporter.report_start(start_pos, snap.paused);
             self.last_sent_at = Instant::now();
             self.last_paused = Some(snap.paused);
@@ -167,6 +169,7 @@ impl LiveReportThrottle {
             self.last_sent_at = Instant::now();
             self.last_paused = Some(snap.paused);
             self.last_pos_secs = snap.position_secs;
+            sess.reporter.set_volume_state(snap.volume, snap.muted);
             let item_id = sess.item.id.clone();
             let server = sess.item.origin_server_id.as_deref().unwrap_or_default();
             let pos_round = snap.position_secs.round() as i64;
@@ -1378,6 +1381,111 @@ impl InbuiltPlayerView {
         self.release_trickplay(None, cx);
         cx.notify();
         stopped
+    }
+
+    pub fn apply_remote_playstate(
+        &mut self,
+        command: RemotePlaystateCommand,
+        seek_position_ticks: Option<i64>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(player) = self.session.as_ref().map(|session| session.player.clone()) else {
+            return;
+        };
+        self.touch_activity();
+        match command {
+            RemotePlaystateCommand::Pause => player.set_paused(true),
+            RemotePlaystateCommand::Unpause => player.set_paused(false),
+            RemotePlaystateCommand::PlayPause => player.toggle_pause(),
+            RemotePlaystateCommand::Seek => {
+                if let Some(ticks) = seek_position_ticks {
+                    player.seek_absolute(ticks as f64 / 10_000_000.0);
+                }
+            }
+            RemotePlaystateCommand::Rewind => player.seek_relative(-10.0),
+            RemotePlaystateCommand::FastForward => player.seek_relative(30.0),
+            RemotePlaystateCommand::PreviousTrack => player.seek_absolute(0.0),
+            RemotePlaystateCommand::NextTrack => self.play_next_episode(None, cx),
+            RemotePlaystateCommand::Stop => return,
+        }
+        cx.notify();
+    }
+
+    pub fn apply_remote_general_command(
+        &mut self,
+        command: RemoteGeneralCommand,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(player) = self.session.as_ref().map(|session| session.player.clone()) else {
+            return;
+        };
+        self.touch_activity();
+        match command {
+            RemoteGeneralCommand::SetVolume(volume) => player.set_volume(volume),
+            RemoteGeneralCommand::Mute(muted) => player.set_muted(muted),
+            RemoteGeneralCommand::ToggleMute => player.toggle_mute(),
+            RemoteGeneralCommand::SetSubtitleStreamIndex(index) => {
+                if index < 0 {
+                    player.set_subtitles_visible(false);
+                } else if let Some(sess) = self.session.as_ref() {
+                    let tracks = sess
+                        .item
+                        .media_sources
+                        .as_ref()
+                        .and_then(|sources| {
+                            sess.source_id
+                                .as_deref()
+                                .and_then(|id| sources.iter().find(|source| source.id == id))
+                        })
+                        .map(|source| source.media_streams.as_slice())
+                        .or(sess.item.media_streams.as_deref())
+                        .unwrap_or(&[]);
+                    let embedded: Vec<_> = tracks
+                        .iter()
+                        .filter(|track| {
+                            track.stream_type.eq_ignore_ascii_case("Subtitle")
+                                && !track.is_external
+                        })
+                        .collect();
+                    let external: Vec<_> = tracks
+                        .iter()
+                        .filter(|track| {
+                            track.stream_type.eq_ignore_ascii_case("Subtitle")
+                                && track.is_external
+                        })
+                        .collect();
+                    if let Some((track, mpv_id)) = tracks
+                        .iter()
+                        .find(|track| {
+                            track.stream_type.eq_ignore_ascii_case("Subtitle")
+                                && track.index == index
+                        })
+                        .map(|track| {
+                            let id = if track.is_external {
+                                embedded.len()
+                                    + external
+                                        .iter()
+                                        .position(|candidate| candidate.index == track.index)
+                                        .unwrap_or_default()
+                                    + 1
+                            } else {
+                                embedded
+                                    .iter()
+                                    .position(|candidate| candidate.index == track.index)
+                                    .unwrap_or_default()
+                                    + 1
+                            };
+                            (track, id)
+                        })
+                    {
+                        let _ = track;
+                        player.set_subtitle_track(&mpv_id.to_string());
+                        player.set_subtitles_visible(true);
+                    }
+                }
+            }
+        }
+        cx.notify();
     }
 
     pub fn close_player(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
@@ -7048,6 +7156,7 @@ mod tests {
         pointer_really_moved, seek_message, subtitle_pos_above, video_scroll_step, volume_message,
     };
     use gpui::{Bounds, point, px, size};
+
 
     /// Where the bottom of a subtitle lands for a given `sub-pos`, by mpv's placement rule.
     fn subtitle_bottom(viewport_h: f32, sub_pos: i64) -> f32 {

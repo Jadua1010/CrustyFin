@@ -301,7 +301,7 @@ pub fn client_device_name() -> &'static str {
     }
     #[cfg(target_os = "windows")]
     {
-        "Windows Desktop"
+        "Desktop"
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {

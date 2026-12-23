@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.0] - 2027-01-01
+### Changes
+- Added remote control support for mobile devices, allowing users to control playback and navigate the media library from their smartphones or tablets.
+- Fixed slight dimming of playback video compared to other players, ensuring consistent brightness and color accuracy across all platforms.
+
 ## [1.0.1] - 2026-12-24
 ### Changes
 - Fixed a few Jadua Media Server integration issues.

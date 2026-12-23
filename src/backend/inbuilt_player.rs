@@ -1267,7 +1267,6 @@ fn run_mpv_session(
                 let _ = api.set_opt(mpv, "gamut-mapping-mode", "auto");
                 let _ = api.set_opt(mpv, "hdr-compute-peak", "yes");
                 let _ = api.set_opt(mpv, "target-prim", "bt.709");
-                let _ = api.set_opt(mpv, "target-trc", "srgb");
                 let _ = api.set_opt(mpv, "target-colorspace-hint", "no");
                 let _ = api.set_opt(mpv, "background", "color");
                 let _ = api.set_opt(mpv, "background-color", "#FF000000");
@@ -2343,6 +2342,17 @@ mod tests {
         y4m
     }
 
+    fn test_y4m_mid_gray() -> Vec<u8> {
+        let (w, h) = (64usize, 36usize);
+        let mut y4m = b"YUV4MPEG2 W64 H36 F25:1 Ip A1:1 C420jpeg\n".to_vec();
+        for _ in 0..10 {
+            y4m.extend_from_slice(b"FRAME\n");
+            y4m.extend(std::iter::repeat_n(128u8, w * h));
+            y4m.extend(std::iter::repeat_n(128u8, w * h / 2));
+        }
+        y4m
+    }
+
     /// Exercise the real player thread, authenticated stream and first frame.
     /// The local server uses generated frames and no Jellyfin account.
     #[tokio::test]
@@ -2570,7 +2580,6 @@ mod tests {
             let _ = api.set_opt(mpv, "gamut-mapping-mode", "auto");
             let _ = api.set_opt(mpv, "hdr-compute-peak", "yes");
             let _ = api.set_opt(mpv, "target-prim", "bt.709");
-            let _ = api.set_opt(mpv, "target-trc", "srgb");
             let _ = api.set_opt(mpv, "target-colorspace-hint", "no");
             let _ = api.set_opt(mpv, "background", "color");
             let _ = api.set_opt(mpv, "background-color", "#FF2266CC");
@@ -2624,8 +2633,50 @@ mod tests {
                 (b, g, r, a)
             );
 
+            let y4m = std::env::temp_dir().join(format!(
+                "crustyfin-sdr-mid-gray-{}.y4m",
+                std::process::id()
+            ));
+            std::fs::write(&y4m, test_y4m_mid_gray()).unwrap();
+            load_file(&api, mpv, &y4m);
+            wait_for_event(&api, mpv, MPV_EVENT_FILE_LOADED);
+            std::thread::sleep(Duration::from_millis(100));
+            assert!(
+                api.get_prop_str(mpv, "video-format").is_some(),
+                "libmpv did not load a video stream from the SDR test clip"
+            );
+            assert_eq!(
+                api.get_prop_str(mpv, "video-params/gamma").as_deref(),
+                Some("bt.1886"),
+                "the SDR test clip should use the BT.1886 transfer curve"
+            );
+            let frame = d3d11
+                .render_frame(&api, render_ctx, 320, 180)
+                .expect("d3d11 should render the SDR mid-gray frame");
+            let center = ((90 * 320) + 160) * 4;
+            let (b, g, r, a) = (
+                frame.bgra[center],
+                frame.bgra[center + 1],
+                frame.bgra[center + 2],
+                frame.bgra[center + 3],
+            );
+            assert_eq!(a, 255, "SDR frame must be opaque");
+            for channel in [b, g, r] {
+                assert!(
+                    (125..=131).contains(&channel),
+                    "SDR mid-gray was transformed unexpectedly: {:?}",
+                    (b, g, r)
+                );
+            }
+            assert!(
+                (b as i16 - g as i16).abs() <= 2 && (g as i16 - r as i16).abs() <= 2,
+                "SDR mid-gray should stay neutral: {:?}",
+                (b, g, r)
+            );
+
             (api.render_context_free)(render_ctx);
             (api.terminate_destroy)(mpv);
+            let _ = std::fs::remove_file(y4m);
         }
     }
 

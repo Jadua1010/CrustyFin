@@ -216,3 +216,10 @@ pub fn app_wide_logo(width_px: f32, height_px: f32) -> Img {
         .h(px(height_px))
         .flex_shrink_0()
 }
+
+pub fn startup_background() -> Img {
+    img(ImageSource::Resource(Resource::Embedded(
+        "startup-background.png".into(),
+    )))
+    .size_full()
+}

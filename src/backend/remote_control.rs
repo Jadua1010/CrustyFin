@@ -1,0 +1,350 @@
+use anyhow::{Context as _, Result};
+use futures::{SinkExt, StreamExt};
+use serde_json::Value;
+use std::time::Duration;
+use tokio::sync::oneshot;
+use tokio_tungstenite::tungstenite::{client::IntoClientRequest, protocol::Message};
+
+use super::{
+    jellyfin::JellyfinService,
+    models::JellyfinSession,
+    normalizer::{client_device_id, normalize_server_url},
+};
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum RemotePlaystateCommand {
+    Pause,
+    Unpause,
+    PlayPause,
+    Stop,
+    Seek,
+    Rewind,
+    FastForward,
+    PreviousTrack,
+    NextTrack,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum RemoteGeneralCommand {
+    SetVolume(f64),
+    Mute(bool),
+    ToggleMute,
+    SetSubtitleStreamIndex(i32),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RemotePlayRequest {
+    pub item_id: String,
+    pub media_source_id: Option<String>,
+    pub audio_stream_index: Option<i32>,
+    pub subtitle_stream_index: Option<i32>,
+    pub start_position_ticks: i64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum RemoteControlCommand {
+    Play(RemotePlayRequest),
+    Playstate {
+        command: RemotePlaystateCommand,
+        seek_position_ticks: Option<i64>,
+    },
+    General(RemoteGeneralCommand),
+}
+
+fn as_i64(value: &Value) -> Option<i64> {
+    value
+        .as_i64()
+        .or_else(|| value.as_str().and_then(|s| s.parse().ok()))
+}
+
+fn as_f64(value: &Value) -> Option<f64> {
+    let number = value
+        .as_f64()
+        .or_else(|| value.as_str().and_then(|s| s.parse().ok()))?;
+    number.is_finite().then_some(number)
+}
+
+fn play_item_id(data: &Value) -> Option<String> {
+    let start_index = data["StartIndex"].as_u64().unwrap_or(0) as usize;
+    let id = if let Some(items) = data["ItemIds"].as_array() {
+        items.get(start_index)?.as_str()?
+    } else {
+        data["ItemIds"].as_str()?.split(',').nth(start_index)?
+    };
+    (!id.trim().is_empty()).then(|| id.trim().to_string())
+}
+
+pub fn parse_message(raw: &str) -> Option<RemoteControlCommand> {
+    let message: Value = serde_json::from_str(raw).ok()?;
+    let data = &message["Data"];
+    match message["MessageType"].as_str()? {
+        "Play" => Some(RemoteControlCommand::Play(RemotePlayRequest {
+            item_id: play_item_id(data)?,
+            media_source_id: data["MediaSourceId"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_string),
+            audio_stream_index: as_i64(&data["AudioStreamIndex"])
+                .and_then(|n| i32::try_from(n).ok())
+                .filter(|index| *index >= 0),
+            subtitle_stream_index: as_i64(&data["SubtitleStreamIndex"])
+                .and_then(|n| i32::try_from(n).ok()),
+            start_position_ticks: as_i64(&data["StartPositionTicks"])
+                .unwrap_or_default()
+                .max(0),
+        })),
+        "Playstate" => {
+            let command = match data["Command"].as_str()? {
+                "Pause" => RemotePlaystateCommand::Pause,
+                "Unpause" => RemotePlaystateCommand::Unpause,
+                "PlayPause" => RemotePlaystateCommand::PlayPause,
+                "Stop" => RemotePlaystateCommand::Stop,
+                "Seek" => RemotePlaystateCommand::Seek,
+                "Rewind" => RemotePlaystateCommand::Rewind,
+                "FastForward" => RemotePlaystateCommand::FastForward,
+                "PreviousTrack" => RemotePlaystateCommand::PreviousTrack,
+                "NextTrack" => RemotePlaystateCommand::NextTrack,
+                _ => return None,
+            };
+            Some(RemoteControlCommand::Playstate {
+                command,
+                seek_position_ticks: as_i64(&data["SeekPositionTicks"]).map(|n| n.max(0)),
+            })
+        }
+        "GeneralCommand" => {
+            let args = &data["Arguments"];
+            let command = match data["Name"].as_str()? {
+                "SetVolume" => RemoteGeneralCommand::SetVolume(as_f64(&args["Volume"])?),
+                "Mute" => RemoteGeneralCommand::Mute(true),
+                "Unmute" => RemoteGeneralCommand::Mute(false),
+                "ToggleMute" => RemoteGeneralCommand::ToggleMute,
+                "SetSubtitleStreamIndex" => {
+                    RemoteGeneralCommand::SetSubtitleStreamIndex(as_i64(&args["Index"])?
+                        .try_into()
+                        .ok()?)
+                }
+                _ => return None,
+            };
+            Some(RemoteControlCommand::General(command))
+        }
+        _ => None,
+    }
+}
+
+pub fn socket_url(server_url: &str, device_id: &str) -> Result<String> {
+    let clean = normalize_server_url(server_url);
+    let mut url = url::Url::parse(&clean).context("Invalid Jellyfin URL for remote control")?;
+    let socket_scheme = match url.scheme() {
+        "http" => "ws",
+        "https" => "wss",
+        scheme => anyhow::bail!("Unsupported Jellyfin WebSocket scheme: {scheme}"),
+    };
+    url.set_scheme(socket_scheme)
+        .map_err(|_| anyhow::anyhow!("Could not form Jellyfin WebSocket URL"))?;
+    let path = format!("{}/socket", url.path().trim_end_matches('/'));
+    url.set_path(&path);
+    url.query_pairs_mut()
+        .clear()
+        .append_pair("deviceId", device_id);
+    Ok(url.into())
+}
+
+pub fn start_remote_control(
+    session: JellyfinSession,
+    jellyfin: std::sync::Arc<JellyfinService>,
+    events: futures::channel::mpsc::UnboundedSender<RemoteControlCommand>,
+) -> oneshot::Sender<()> {
+    let (cancel_tx, cancel_rx) = oneshot::channel();
+    crate::tokio_rt::runtime().handle().spawn(async move {
+        maintain_connection(session, jellyfin, events, cancel_rx).await;
+    });
+    cancel_tx
+}
+
+async fn maintain_connection(
+    session: JellyfinSession,
+    jellyfin: std::sync::Arc<JellyfinService>,
+    events: futures::channel::mpsc::UnboundedSender<RemoteControlCommand>,
+    mut cancel: oneshot::Receiver<()>,
+) {
+    let mut retry_delay = Duration::from_secs(1);
+    loop {
+        let result = connect_and_listen(&session, &jellyfin, &events, &mut cancel).await;
+        if let Err(error) = result {
+            log::warn!("Jellyfin remote-control connection failed: {error:#}");
+        }
+        tokio::select! {
+            _ = &mut cancel => return,
+            _ = tokio::time::sleep(retry_delay) => {}
+        }
+        retry_delay = (retry_delay * 2).min(Duration::from_secs(30));
+    }
+}
+
+async fn connect_and_listen(
+    session: &JellyfinSession,
+    jellyfin: &JellyfinService,
+    events: &futures::channel::mpsc::UnboundedSender<RemoteControlCommand>,
+    cancel: &mut oneshot::Receiver<()>,
+) -> Result<()> {
+    let device_id = client_device_id(&session.server_url);
+    let address = socket_url(&session.server_url, &device_id)?;
+    let mut request = address
+        .as_str()
+        .into_client_request()
+        .context("Could not create Jellyfin WebSocket request")?;
+    request.headers_mut().extend(JellyfinService::auth_headers(
+        &session.server_url,
+        Some(&session.token),
+    ));
+    let connect = tokio_tungstenite::connect_async(request);
+    let (mut socket, _) = tokio::select! {
+        _ = &mut *cancel => return Ok(()),
+        result = connect => result.context("Could not open Jellyfin remote-control WebSocket")?,
+    };
+
+    tokio::select! {
+        _ = &mut *cancel => return Ok(()),
+        _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+    }
+    let register =
+        jellyfin.register_remote_control_capabilities(&session.server_url, &session.token);
+    tokio::select! {
+        _ = &mut *cancel => return Ok(()),
+        result = register => {
+            if let Err(error) = result {
+                log::warn!("Could not register Jellyfin remote-control capabilities: {error:#}");
+            }
+        }
+    }
+
+    let mut keep_alive = tokio::time::interval_at(
+        tokio::time::Instant::now() + Duration::from_secs(10),
+        Duration::from_secs(10),
+    );
+    keep_alive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tokio::select! {
+            _ = &mut *cancel => {
+                let _ = socket.close(None).await;
+                return Ok(());
+            }
+            _ = keep_alive.tick() => {
+                socket.send(Message::Text(r#"{"MessageType":"KeepAlive"}"#.into())).await?;
+            }
+            incoming = socket.next() => {
+                match incoming {
+                    Some(Ok(Message::Text(text))) => {
+                        if let Some(command) = parse_message(text.as_str())
+                            && events.unbounded_send(command).is_err()
+                        {
+                            return Ok(());
+                        }
+                    }
+                    Some(Ok(Message::Ping(payload))) => socket.send(Message::Pong(payload)).await?,
+                    Some(Ok(Message::Close(_))) | None => return Ok(()),
+                    Some(Ok(_)) => {}
+                    Some(Err(error)) => return Err(error.into()),
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_play_command_and_selects_requested_start_index() {
+        let command = parse_message(
+            r#"{"MessageType":"Play","Data":{"ItemIds":["movie-a","movie-b"],"StartIndex":1,"MediaSourceId":"source-2","AudioStreamIndex":2,"SubtitleStreamIndex":-1,"StartPositionTicks":420000000}}"#,
+        );
+        assert_eq!(
+            command,
+            Some(RemoteControlCommand::Play(RemotePlayRequest {
+                item_id: "movie-b".into(),
+                media_source_id: Some("source-2".into()),
+                audio_stream_index: Some(2),
+                subtitle_stream_index: Some(-1),
+                start_position_ticks: 420_000_000,
+            }))
+        );
+    }
+
+    #[test]
+    fn parses_playstate_and_general_commands_without_assuming_numeric_json_values() {
+        assert_eq!(
+            parse_message(
+                r#"{"MessageType":"Playstate","Data":{"Command":"Seek","SeekPositionTicks":120000000}}"#
+            ),
+            Some(RemoteControlCommand::Playstate {
+                command: RemotePlaystateCommand::Seek,
+                seek_position_ticks: Some(120_000_000),
+            })
+        );
+        assert_eq!(
+            parse_message(
+                r#"{"MessageType":"GeneralCommand","Data":{"Name":"SetVolume","Arguments":{"Volume":"65"}}}"#
+            ),
+            Some(RemoteControlCommand::General(
+                RemoteGeneralCommand::SetVolume(65.0)
+            ))
+        );
+        assert_eq!(
+            parse_message(
+                r#"{"MessageType":"GeneralCommand","Data":{"Name":"SetSubtitleStreamIndex","Arguments":{"Index":"3"}}}"#
+            ),
+            Some(RemoteControlCommand::General(
+                RemoteGeneralCommand::SetSubtitleStreamIndex(3)
+            ))
+        );
+        assert_eq!(
+            parse_message(
+                r#"{"MessageType":"Play","Data":{"ItemIds":["track"],"AudioStreamIndex":-1}}"#
+            ),
+            Some(RemoteControlCommand::Play(RemotePlayRequest {
+                item_id: "track".into(),
+                media_source_id: None,
+                audio_stream_index: None,
+                subtitle_stream_index: None,
+                start_position_ticks: 0,
+            }))
+        );
+    }
+
+    #[test]
+    fn parses_track_navigation_and_ignores_malformed_or_unsupported_commands() {
+        assert_eq!(
+            parse_message(r#"{"MessageType":"Playstate","Data":{"Command":"NextTrack"}}"#),
+            Some(RemoteControlCommand::Playstate {
+                command: RemotePlaystateCommand::NextTrack,
+                seek_position_ticks: None,
+            })
+        );
+        assert_eq!(
+            parse_message(r#"{"MessageType":"Playstate","Data":{"Command":"PreviousTrack"}}"#),
+            Some(RemoteControlCommand::Playstate {
+                command: RemotePlaystateCommand::PreviousTrack,
+                seek_position_ticks: None,
+            })
+        );
+        assert_eq!(parse_message("not json"), None);
+        assert_eq!(
+            parse_message(r#"{"MessageType":"Play","Data":{"ItemIds":[]}}"#),
+            None
+        );
+        assert_eq!(
+            parse_message(r#"{"MessageType":"Playstate","Data":{"Command":"Unsupported"}}"#),
+            None
+        );
+    }
+
+    #[test]
+    fn builds_websocket_url_preserving_reverse_proxy_path_and_secure_scheme() {
+        assert_eq!(
+            socket_url("https://media.example/jellyfin/", "device id").unwrap(),
+            "wss://media.example/jellyfin/socket?deviceId=device+id"
+        );
+    }
+}

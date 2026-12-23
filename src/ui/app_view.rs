@@ -32,7 +32,7 @@ use crate::ui::components::{
     recently_added::render_recently_added_feed,
     top_nav::render_top_nav,
 };
-use crate::ui::icons::{IconName, app_wide_logo, icon};
+use crate::ui::icons::{IconName, app_wide_logo, icon, startup_background};
 use crate::ui::modals::{
     dashboard_modal::ServerDashboardModal, edit_images_modal::EditImagesModal,
     edit_metadata_modal::EditMetadataModal, media_info_modal::MediaInfoModal,
@@ -1980,6 +1980,16 @@ impl Render for CrustyFinApp {
                             .opacity(delta)
                     },
                 );
+                let backdrop = startup_background()
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .with_animation(
+                        "startup-background-fade-in",
+                        Animation::new(Duration::from_millis(10000))
+                            .with_easing(gpui::ease_out_quint()),
+                        |el, delta| el.opacity(delta),
+                    );
                 let splash = div()
                     .id("startup-splash-screen")
                     .absolute()
@@ -1988,6 +1998,7 @@ impl Render for CrustyFinApp {
                     .flex()
                     .items_center()
                     .justify_center()
+                    .child(backdrop)
                     .child(logo);
 
                 if startup_splash_fading {

@@ -301,6 +301,7 @@ pub struct PlaybackSessionReporter {
     meta: PlaybackReportMeta,
     initial_position_secs: f64,
     status: std::sync::Arc<std::sync::Mutex<ReporterStatus>>,
+    volume_state: std::sync::Arc<std::sync::Mutex<(f64, bool)>>,
 }
 
 impl PlaybackSessionReporter {
@@ -331,11 +332,19 @@ impl PlaybackSessionReporter {
     ) -> Self {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<PlaybackReportCmd>();
         let status = std::sync::Arc::new(std::sync::Mutex::new(ReporterStatus::default()));
+        let volume_state = std::sync::Arc::new(std::sync::Mutex::new((100.0, false)));
         let task_meta = meta.clone();
+        let task_volume_state = volume_state.clone();
 
         handle.spawn(async move {
             let mut started = false;
             let mut stopped = false;
+            let current_volume = || {
+                task_volume_state
+                    .lock()
+                    .map(|state| *state)
+                    .unwrap_or((100.0, false))
+            };
 
             while let Some(cmd) = rx.recv().await {
                 match cmd {
@@ -343,8 +352,17 @@ impl PlaybackSessionReporter {
                         if stopped || started {
                             continue;
                         }
+                        let (volume, muted) = current_volume();
                         match jf
-                            .report_playback_start(&server_url, &task_meta, ticks, paused, &token)
+                            .report_playback_start(
+                                &server_url,
+                                &task_meta,
+                                ticks,
+                                paused,
+                                volume,
+                                muted,
+                                &token,
+                            )
                             .await
                         {
                             Ok(()) => {
@@ -362,6 +380,7 @@ impl PlaybackSessionReporter {
                         ack,
                     } => {
                         if !stopped {
+                            let (volume, muted) = current_volume();
                             if !started
                                 && jf
                                     .report_playback_start(
@@ -369,6 +388,8 @@ impl PlaybackSessionReporter {
                                         &task_meta,
                                         ticks,
                                         paused,
+                                        volume,
+                                        muted,
                                         &token,
                                     )
                                     .await
@@ -383,6 +404,8 @@ impl PlaybackSessionReporter {
                                     ticks,
                                     paused,
                                     event_name,
+                                    volume,
+                                    muted,
                                     &token,
                                 )
                                 .await
@@ -396,6 +419,7 @@ impl PlaybackSessionReporter {
                     }
                     PlaybackReportCmd::Stop { ticks, ack } => {
                         if !stopped {
+                            let (volume, muted) = current_volume();
                             if !started
                                 && jf
                                     .report_playback_start(
@@ -403,6 +427,8 @@ impl PlaybackSessionReporter {
                                         &task_meta,
                                         ticks,
                                         false,
+                                        volume,
+                                        muted,
                                         &token,
                                     )
                                     .await
@@ -437,6 +463,7 @@ impl PlaybackSessionReporter {
             meta,
             initial_position_secs: initial_position_secs.max(0.0),
             status,
+            volume_state,
         }
     }
 
@@ -446,6 +473,13 @@ impl PlaybackSessionReporter {
 
     pub fn initial_position_secs(&self) -> f64 {
         self.initial_position_secs
+    }
+
+    pub fn set_volume_state(&self, volume: f64, muted: bool) {
+        if let Ok(mut state) = self.volume_state.lock() {
+            state.0 = volume.clamp(0.0, 150.0);
+            state.1 = muted;
+        }
     }
 
     pub fn is_stopped(&self) -> bool {
@@ -701,7 +735,7 @@ impl JellyfinService {
             .with_context(|| format!("{} failed: the server sent an unexpected response", op))
     }
 
-    fn auth_headers(server_url: &str, token: Option<&str>) -> HeaderMap {
+    pub(crate) fn auth_headers(server_url: &str, token: Option<&str>) -> HeaderMap {
         let mut headers = HeaderMap::new();
         let dev_id =
             Self::sanitize_header_val(&crate::backend::normalizer::client_device_id(server_url));
@@ -1879,12 +1913,18 @@ impl JellyfinService {
         meta: &PlaybackReportMeta,
         position_ticks: i64,
         is_paused: bool,
+        volume: f64,
+        is_muted: bool,
         token: &str,
     ) -> Result<()> {
         let mut map = Self::base_playstate_json(meta, position_ticks);
         map.insert("CanSeek".into(), serde_json::Value::Bool(true));
         map.insert("IsPaused".into(), serde_json::Value::Bool(is_paused));
-        map.insert("IsMuted".into(), serde_json::Value::Bool(false));
+        map.insert("IsMuted".into(), serde_json::Value::Bool(is_muted));
+        map.insert(
+            "VolumeLevel".into(),
+            serde_json::Value::from(volume.clamp(0.0, 150.0).round() as i64),
+        );
         map.insert(
             "PlayMethod".into(),
             serde_json::Value::String("DirectPlay".into()),
@@ -1899,6 +1939,45 @@ impl JellyfinService {
         .await
     }
 
+    /// Advertise this client as a remote-playback target after its session WebSocket is open.
+    pub async fn register_remote_control_capabilities(
+        &self,
+        server_url: &str,
+        token: &str,
+    ) -> Result<()> {
+        let clean = normalize_server_url(server_url);
+        let url = format!("{}/Sessions/Capabilities/Full", clean);
+        let body = serde_json::json!({
+            "PlayableMediaTypes": ["Video", "Audio"],
+            "SupportedCommands": [
+                "Play",
+                "Playstate",
+                "SetVolume",
+                "Mute",
+                "Unmute",
+                "ToggleMute",
+                "SetSubtitleStreamIndex"
+            ],
+            "SupportsMediaControl": true,
+            "SupportsPersistentIdentifier": true
+        });
+        let response = self
+            .client
+            .post(&url)
+            .headers(Self::auth_headers(&clean, Some(token)))
+            .json(&body)
+            .send_tracked()
+            .await?;
+        if !response.status().is_success() {
+            anyhow::bail!(
+                "Failed to register remote playback capabilities: HTTP {}",
+                response.status()
+            );
+        }
+        crate::http::note_server_reachable();
+        Ok(())
+    }
+
     /// Report playback progress
     pub async fn report_playback_progress(
         &self,
@@ -1907,12 +1986,18 @@ impl JellyfinService {
         position_ticks: i64,
         is_paused: bool,
         event_name: &str,
+        volume: f64,
+        is_muted: bool,
         token: &str,
     ) -> Result<()> {
         let mut map = Self::base_playstate_json(meta, position_ticks);
         map.insert("CanSeek".into(), serde_json::Value::Bool(true));
         map.insert("IsPaused".into(), serde_json::Value::Bool(is_paused));
-        map.insert("IsMuted".into(), serde_json::Value::Bool(false));
+        map.insert("IsMuted".into(), serde_json::Value::Bool(is_muted));
+        map.insert(
+            "VolumeLevel".into(),
+            serde_json::Value::from(volume.clamp(0.0, 150.0).round() as i64),
+        );
         map.insert(
             "PlayMethod".into(),
             serde_json::Value::String("DirectPlay".into()),
@@ -4261,6 +4346,8 @@ mod tests {
         }
         assert_eq!(log[1].1["PositionTicks"], 1_255_000_000_i64);
         assert_eq!(log[1].1["IsPaused"], false);
+        assert_eq!(log[1].1["VolumeLevel"], 100);
+        assert_eq!(log[1].1["IsMuted"], false);
         assert_eq!(log[1].1["EventName"], "timeupdate");
         assert_eq!(log[2].1["PositionTicks"], 18_422_000_000_i64);
         assert_eq!(log[2].1["Failed"], false);

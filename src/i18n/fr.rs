@@ -121,6 +121,8 @@ pub static STRINGS: &[(&str, &str)] = &[
     ("Finding next episode for {}...", "Recherche du prochain épisode de {}..."),
     ("No playable episodes found for series", "Aucun épisode lisible trouvé pour cette série"),
     ("Playback error: {}", "Erreur de lecture : {}"),
+    ("Remote playback failed: {}", "Échec de la lecture à distance : {}"),
+    ("The requested media version is no longer available", "La version demandée n'est plus disponible"),
     ("No playable tracks found", "Aucune piste lisible trouvée"),
     ("Inbuilt player engine (libmpv) not installed — install it in Engine settings to play music", "Le moteur du lecteur intégré (libmpv) n'est pas installé — installez-le dans les réglages du moteur pour écouter de la musique"),
     ("The server this track is on isn't connected", "Le serveur de ce morceau n'est pas connecté"),
