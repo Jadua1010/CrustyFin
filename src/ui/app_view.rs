@@ -359,11 +359,35 @@ impl CrustyFinApp {
     }
 
     fn sync_discover_page(&mut self, cx: &mut Context<Self>) {
-        if self.discover_page.is_none()
-            && self.state.read(cx).active_view_category() == ViewCategory::Discover
-        {
+        let movie_id = self
+            .state
+            .read(cx)
+            .selected_media_for_details
+            .as_ref()
+            .filter(|item| {
+                item.media_type
+                    .as_deref()
+                    .is_some_and(|kind| kind.eq_ignore_ascii_case("movie"))
+            })
+            .and_then(|item| item.provider_id("Tmdb"))
+            .and_then(|id| id.parse::<i64>().ok());
+        let should_mount = self.state.read(cx).active_view_category() == ViewCategory::Discover
+            || self.state.read(cx).seerr.is_some()
+            || movie_id.is_some();
+        if self.discover_page.is_none() && should_mount {
             let state = self.state.clone();
-            self.discover_page = Some(cx.new(|cx| SeerrPage::new(state, cx)));
+            let page = cx.new(|cx| SeerrPage::new(state, cx));
+            let page_observer = cx.observe(&page, |_, _, cx| cx.notify());
+            self._subs.push(page_observer);
+            self.discover_page = Some(page);
+        }
+        if let (Some(page), Some(movie_id)) = (self.discover_page.as_ref(), movie_id) {
+            page.update(cx, |page, cx| {
+                page.ensure_movie_recommendations(movie_id, cx)
+            });
+        }
+        if let Some(page) = self.discover_page.as_ref() {
+            page.update(cx, |page, cx| page.ensure_authenticated(cx));
         }
     }
 
@@ -1228,15 +1252,20 @@ impl Render for CrustyFinApp {
         let music_queue_open = state.music_player.as_ref().is_some_and(|mp| mp.queue_open);
         let bar_h = music_bar_height(&metrics);
         let entity = self.state.clone();
-        let discover_details = if active_cat == ViewCategory::Discover {
-            self.discover_page.as_ref().and_then(|page| {
-                page.read(cx)
-                    .selected_media()
-                    .map(|media| (page.clone(), media))
+        let seerr_recommendations = self
+            .discover_page
+            .as_ref()
+            .map(|page| page.read(cx).movie_recommendations_snapshot())
+            .unwrap_or_default();
+        let discover_details = (active_cat == ViewCategory::Discover || show_details)
+            .then(|| {
+                self.discover_page.as_ref().and_then(|page| {
+                    page.read(cx)
+                        .selected_media()
+                        .map(|media| (page.clone(), media))
+                })
             })
-        } else {
-            None
-        };
+            .flatten();
 
         let root_bg = details_ambient
             .as_ref()
@@ -1442,6 +1471,8 @@ impl Render for CrustyFinApp {
                                 &pal,
                                 &self.details_episode_search_input,
                                 &self.cast_scroll,
+                                self.discover_page.as_ref(),
+                                &seerr_recommendations,
                             ));
                         }
                         if auth_failed {

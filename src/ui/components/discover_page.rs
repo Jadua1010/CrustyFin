@@ -3,11 +3,13 @@
 use std::collections::HashSet;
 
 use gpui::{
-    AppContext, Context, CursorStyle, Entity, Focusable, IntoElement, ObjectFit, SharedString,
-    SharedUri, Subscription, Window, div, img, prelude::*, px,
+    AppContext, Context, CursorStyle, Entity, Focusable, Hsla, IntoElement, ObjectFit,
+    SharedString, SharedUri, Subscription, Window, div, img, prelude::*, px,
 };
 
-use crate::backend::seerr::{SeerrGenre, SeerrMedia, SeerrRecommendationSeed, SeerrService};
+use crate::backend::seerr::{
+    SeerrGenre, SeerrMedia, SeerrRecommendationSeed, SeerrService, SeerrVideo,
+};
 use crate::ui::app_state::CrustyFinState;
 use crate::ui::icons::{IconName, icon, spinner};
 use crate::ui::theme::{DisplayMetrics, colors, hover_glow, lerp_hsla, radii};
@@ -85,10 +87,26 @@ pub struct SeerrPage {
     requesting_id: Option<i64>,
     requested_ids: HashSet<i64>,
     selected_media: Option<SeerrMedia>,
+    selected_media_error: Option<String>,
+    selected_media_loading: bool,
+    movie_recommendation_id: Option<i64>,
+    pending_movie_recommendation_id: Option<i64>,
+    movie_recommendations: Vec<SeerrMedia>,
+    movie_similar: Vec<SeerrMedia>,
+    movie_recommendations_loading: bool,
     remember_session: bool,
     show_password_login: bool,
     request_epoch: u64,
+    auth_attempted_session: Option<String>,
     _subs: Vec<Subscription>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SeerrMovieRecommendations {
+    pub recommendations: Vec<SeerrMedia>,
+    pub similar: Vec<SeerrMedia>,
+    pub requested_ids: HashSet<i64>,
+    pub loading: bool,
 }
 
 impl SeerrPage {
@@ -158,9 +176,17 @@ impl SeerrPage {
             requesting_id: None,
             requested_ids: HashSet::new(),
             selected_media: None,
+            selected_media_error: None,
+            selected_media_loading: false,
+            movie_recommendation_id: None,
+            pending_movie_recommendation_id: None,
+            movie_recommendations: Vec::new(),
+            movie_similar: Vec::new(),
+            movie_recommendations_loading: false,
             remember_session,
             show_password_login: false,
             request_epoch: 0,
+            auth_attempted_session: None,
             _subs: vec![sub_login, sub_search],
         };
         if page.signed_in_as.is_some() {
@@ -223,6 +249,7 @@ impl SeerrPage {
                         this.tab = SeerrTab::Movies;
                         this.error = None;
                         this.load_tab(SeerrTab::Movies, cx);
+                        this.retry_pending_movie_requests(cx);
                     }
                     Err(error) => this.error = Some(error.to_string()),
                 }
@@ -268,6 +295,8 @@ impl SeerrPage {
             cx.notify();
             return;
         };
+        self.auth_attempted_session =
+            Some(format!("{}:{}", session.server_url, session.user_id));
         self.password_input.update(cx, |input, cx| input.clear(cx));
         let remember_session = self.remember_session;
         self.loading = true;
@@ -315,6 +344,7 @@ impl SeerrPage {
                         this.tab = SeerrTab::Movies;
                         this.error = None;
                         this.load_tab(SeerrTab::Movies, cx);
+                        this.retry_pending_movie_requests(cx);
                     }
                     Err(error) => this.error = Some(error.to_string()),
                 }
@@ -596,7 +626,7 @@ impl SeerrPage {
         .detach();
     }
 
-    fn request_media(&mut self, media: SeerrMedia, cx: &mut Context<Self>) {
+    pub fn request_media(&mut self, media: SeerrMedia, cx: &mut Context<Self>) {
         if self.requesting_id.is_some() || self.requested_ids.contains(&media.id) {
             return;
         }
@@ -649,11 +679,142 @@ impl SeerrPage {
 
     fn open_details(&mut self, media: SeerrMedia, cx: &mut Context<Self>) {
         self.selected_media = Some(media);
+        self.selected_media_error = None;
+        self.selected_media_loading = true;
+        self.load_selected_movie_details(cx);
         cx.notify();
+    }
+
+    fn load_selected_movie_details(&mut self, cx: &mut Context<Self>) {
+        let Some(media) = self.selected_media.clone() else {
+            return;
+        };
+        let Some(service) = self.service.clone() else {
+            self.selected_media_error =
+                Some("The Seerr connection could not be initialized.".into());
+            self.selected_media_loading = false;
+            return;
+        };
+        let media_type = media.media_type.as_deref().unwrap_or("movie");
+        if media_type != "movie" {
+            self.selected_media_loading = false;
+            return;
+        }
+        let id = media.id;
+        let epoch = self.request_epoch;
+        cx.spawn(async move |this, cx| {
+            let result =
+                crate::tokio_rt::run_tokio(async move { service.movie_details(id).await }).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.request_epoch != epoch
+                    || this.selected_media.as_ref().map(|m| m.id) != Some(id)
+                {
+                    return;
+                }
+                this.selected_media_loading = false;
+                match result {
+                    Ok(details) => {
+                        this.selected_media_error = None;
+                        if let Some(media) = this.selected_media.take() {
+                            this.selected_media =
+                                Some(crate::backend::seerr::merge_request_details(media, details));
+                        } else {
+                            this.selected_media = Some(details);
+                        }
+                    }
+                    Err(error) => this.selected_media_error = Some(error.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn ensure_movie_recommendations(&mut self, id: i64, cx: &mut Context<Self>) {
+        if self.movie_recommendation_id == Some(id) {
+            return;
+        }
+        if self.signed_in_as.is_none() {
+            self.pending_movie_recommendation_id = Some(id);
+            self.movie_recommendations_loading = false;
+            return;
+        }
+        let Some(service) = self.service.clone() else {
+            return;
+        };
+        self.pending_movie_recommendation_id = None;
+        self.selected_media = None;
+        self.movie_recommendation_id = Some(id);
+        self.movie_recommendations.clear();
+        self.movie_similar.clear();
+        self.movie_recommendations_loading = true;
+        let epoch = self.begin_request();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result =
+                crate::tokio_rt::run_tokio(
+                    async move { service.movie_recommendation_lists(id).await },
+                )
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.request_epoch != epoch || this.movie_recommendation_id != Some(id) {
+                    return;
+                }
+                this.movie_recommendations_loading = false;
+                if let Ok((recommendations, similar)) = result {
+                    this.movie_recommendations = recommendations;
+                    this.movie_similar = similar;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn retry_pending_movie_requests(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.pending_movie_recommendation_id.take() {
+            self.movie_recommendation_id = None;
+            self.ensure_movie_recommendations(id, cx);
+        }
+        if self.selected_media.is_some() {
+            self.selected_media_loading = true;
+            self.load_selected_movie_details(cx);
+        }
+    }
+
+    pub fn ensure_authenticated(&mut self, cx: &mut Context<Self>) {
+        let session_key = self
+            .app_state
+            .read(cx)
+            .active_session
+            .as_ref()
+            .map(|session| format!("{}:{}", session.server_url, session.user_id));
+        if self.signed_in_as.is_none()
+            && !self.loading
+            && session_key.is_some()
+            && self.auth_attempted_session != session_key
+        {
+            self.start_quick_connect(cx);
+        }
+    }
+
+    pub fn movie_recommendations_snapshot(&self) -> SeerrMovieRecommendations {
+        SeerrMovieRecommendations {
+            recommendations: self.movie_recommendations.clone(),
+            similar: self.movie_similar.clone(),
+            requested_ids: self.requested_ids.clone(),
+            loading: self.movie_recommendations_loading,
+        }
+    }
+
+    pub fn open_media(&mut self, media: SeerrMedia, cx: &mut Context<Self>) {
+        self.open_details(media, cx);
     }
 
     pub fn close_details(&mut self, cx: &mut Context<Self>) {
         self.selected_media = None;
+        self.selected_media_error = None;
+        self.selected_media_loading = false;
         cx.notify();
     }
 
@@ -710,6 +871,7 @@ impl SeerrPage {
                         this.total_pages = 0;
                         this.loading_more = false;
                         this.requested_ids.clear();
+                        this.auth_attempted_session = None;
                     }
                     Err(error) => this.error = Some(error.to_string()),
                 }
@@ -1403,7 +1565,7 @@ impl SeerrPage {
                                                     .child(format!("{score:.1}")),
                                             )
                                         },
-                                    ),
+                                    )
                             ),
                     ),
             )
@@ -1499,6 +1661,18 @@ pub fn render_details_dialog(
         .as_deref()
         .unwrap_or("No synopsis is available.")
         .to_string();
+    let keyword_names = media
+        .keywords
+        .as_ref()
+        .map(|keywords| {
+            keywords
+                .keywords
+                .iter()
+                .map(|keyword| keyword.name.clone())
+                .filter(|keyword| !keyword.is_empty())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
     let poster = media
         .poster_path
         .as_deref()
@@ -1506,10 +1680,24 @@ pub fn render_details_dialog(
         .map(|path| format!("https://image.tmdb.org/t/p/w500{path}"));
     let has_poster = poster.is_some();
     let status = media.request_status();
-    let requesting = page.read(cx).requesting_id == Some(media.id);
+    let page_state = page.read(cx);
+    let requesting = page_state.requesting_id == Some(media.id);
+    let detail_error = page_state.selected_media_error.clone();
+    let detail_loading = page_state.selected_media_loading;
+    let compact_dialog = metrics.vw < metrics.s(800.);
     let details_width = metrics
-        .s(820.)
-        .min((metrics.vw - metrics.s(48.)).max(metrics.s(380.)));
+        .s(1040.)
+        .min((metrics.vw - metrics.s(48.)).max(metrics.s(420.)));
+    let poster_width = if compact_dialog {
+        metrics.s(168.)
+    } else {
+        metrics.s(280.)
+    };
+    let poster_height = if compact_dialog {
+        metrics.s(252.)
+    } else {
+        metrics.s(420.)
+    };
     div()
         .id("discover-details-overlay")
         .occlude()
@@ -1532,7 +1720,8 @@ pub fn render_details_dialog(
                 .relative()
                 .w(px(details_width))
                 .max_w_full()
-                .max_h_full()
+                .max_h(px((metrics.vh - metrics.s(48.)).max(metrics.s(420.))))
+                .overflow_hidden()
                 .p(px(metrics.s(24.)))
                 .rounded(radii::wizard())
                 .bg(colors::surface())
@@ -1540,35 +1729,90 @@ pub fn render_details_dialog(
                 .border_color(colors::border_subtle())
                 .shadow_2xl()
                 .flex()
-                .gap(px(metrics.s(24.)))
+                .gap(px(metrics.s(if compact_dialog { 16. } else { 30. })))
                 .on_click(|_, _, cx| cx.stop_propagation())
+                .child(keyword_cloud(&keyword_names, metrics))
                 .child(
                     div()
-                        .w(px(metrics.s(240.)))
-                        .h(px(metrics.s(360.)))
+                        .w(px(poster_width))
                         .flex_shrink_0()
-                        .rounded(radii::control())
-                        .overflow_hidden()
-                        .bg(colors::card_placeholder())
-                        .when_some(poster, |container, uri| {
-                            container.child(
-                                img(SharedUri::from(uri))
-                                    .size_full()
-                                    .object_fit(ObjectFit::Cover),
+                        .flex()
+                        .flex_col()
+                        .gap(px(metrics.s(12.)))
+                        .child(
+                            div()
+                                .w_full()
+                                .h(px(poster_height))
+                                .rounded(radii::control())
+                                .overflow_hidden()
+                                .bg(colors::card_placeholder())
+                                .when_some(poster, |container, uri| {
+                                    container.child(
+                                        img(SharedUri::from(uri))
+                                            .size_full()
+                                            .object_fit(ObjectFit::Cover),
+                                    )
+                                })
+                                .when(!has_poster, |container| {
+                                    container.flex().items_center().justify_center().child(icon(
+                                        IconName::Film,
+                                        42.,
+                                        colors::text_subtle(),
+                                    ))
+                                }),
+                        )
+                        .when_some(status, |column, status| {
+                            column.child(
+                                div()
+                                    .w_full()
+                                    .px(px(12.))
+                                    .py(px(10.))
+                                    .rounded(radii::pill())
+                                    .bg(colors::emerald_tint())
+                                    .border_1()
+                                    .border_color(colors::emerald_border())
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .gap(px(7.))
+                                    .text_size(px(11.))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(colors::emerald_light())
+                                    .child(icon(IconName::Check, 14., colors::emerald_light()))
+                                    .child(status),
                             )
                         })
-                        .when(!has_poster, |container| {
-                            container.flex().items_center().justify_center().child(icon(
-                                IconName::Film,
-                                42.,
-                                colors::text_subtle(),
-                            ))
+                        .when(status.is_none(), |column| {
+                            column.child(
+                                div().w_full().child(primary_button(
+                                    "discover-details-request",
+                                    if requesting {
+                                        "Requesting..."
+                                    } else {
+                                        "Request"
+                                    },
+                                    requesting,
+                                    {
+                                        let page = page.clone();
+                                        let media = media.clone();
+                                        move |_, _, cx| {
+                                            page.update(cx, |this, cx| {
+                                                this.request_media(media.clone(), cx)
+                                            });
+                                        }
+                                    },
+                                )),
+                            )
                         }),
                 )
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
+                        .max_h_full()
+                        .relative()
+                        .id("discover-details-scroll")
+                        .overflow_y_scroll()
                         .flex()
                         .flex_col()
                         .gap(px(metrics.s(14.)))
@@ -1587,6 +1831,14 @@ pub fn render_details_dialog(
                                         .gap(px(6.))
                                         .child(
                                             div()
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(metrics.s(8.)))
+                                                .child(icon(
+                                                    IconName::Film,
+                                                    metrics.s(18.),
+                                                    colors::accent(),
+                                                ))
                                                 .text_size(px(metrics.t(25.)))
                                                 .font_weight(gpui::FontWeight::BLACK)
                                                 .text_color(colors::text_primary())
@@ -1606,66 +1858,274 @@ pub fn render_details_dialog(
                                     }
                                 })),
                         )
-                        .when_some(
-                            media.vote_average.filter(|rating| *rating > 0.0),
-                            |details, rating| {
-                                details.child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(7.))
-                                        .text_size(px(metrics.t(13.)))
-                                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                                        .text_color(colors::amber_light())
-                                        .child(icon(
-                                            IconName::Star,
-                                            metrics.s(15.),
-                                            colors::amber_light(),
-                                        ))
-                                        .child(format!("{rating:.1} / 10")),
-                                )
-                            },
-                        )
                         .child(
                             div()
-                                .id("discover-details-overview")
-                                .flex_1()
-                                .min_h_0()
-                                .overflow_y_scroll()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap(px(metrics.s(8.)))
+                                .when_some(
+                                    media.vote_average.filter(|rating| *rating > 0.0),
+                                    |row, rating| {
+                                        row.child(detail_stat_chip(
+                                            IconName::StarFilled,
+                                            format!("{rating:.1} / 10"),
+                                            colors::amber_light(),
+                                            metrics,
+                                        ))
+                                    },
+                                )
+                                .when_some(
+                                    media
+                                        .release_date
+                                        .as_deref()
+                                        .or(media.first_air_date.as_deref())
+                                        .and_then(|date| date.get(..4))
+                                        .map(str::to_owned),
+                                    |row, year| {
+                                        row.child(detail_stat_chip(
+                                            IconName::Calendar,
+                                            year,
+                                            colors::text_secondary(),
+                                            metrics,
+                                        ))
+                                    },
+                                )
+                                .when_some(media.runtime, |row, runtime| {
+                                    row.child(detail_stat_chip(
+                                        IconName::Clock,
+                                        format!("{runtime} min"),
+                                        colors::text_secondary(),
+                                        metrics,
+                                    ))
+                                })
+                                .when_some(
+                                    media.vote_count.filter(|count| *count > 0),
+                                    |row, count| {
+                                        row.child(detail_stat_chip(
+                                            IconName::Users,
+                                            format!("{count} votes"),
+                                            colors::text_secondary(),
+                                            metrics,
+                                        ))
+                                    },
+                                ),
+                        )
+                        .child(detail_section_heading(IconName::Info, "Overview", metrics))
+                        .child(
+                            div()
                                 .text_size(px(metrics.t(13.)))
                                 .line_height(px(metrics.lh(20.)))
                                 .text_color(colors::text_secondary())
                                 .child(overview),
                         )
-                        .when_some(status, |details, status| {
+                        .when_some(
+                            media
+                                .release_date
+                                .as_deref()
+                                .or(media.first_air_date.as_deref())
+                                .map(str::to_owned),
+                            |details, date| {
+                                details.child(detail_metadata_line(
+                                    IconName::Calendar,
+                                    "Release date",
+                                    date,
+                                    metrics,
+                                ))
+                            },
+                        )
+                        .when_some(detail_error, |details, error: String| {
+                            details.child(error_banner(&error))
+                        })
+                        .when(detail_loading, |details| {
                             details.child(
                                 div()
                                     .text_size(px(metrics.t(12.)))
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(colors::text_muted())
-                                    .child(status),
+                                    .child("Loading additional Seerr details..."),
                             )
                         })
-                        .when(status.is_none(), |details| {
-                            details.child(primary_button(
-                                "discover-details-request",
-                                if requesting {
-                                    "Requesting..."
-                                } else {
-                                    "Request"
-                                },
-                                requesting,
-                                {
-                                    let page = page.clone();
-                                    let media = media.clone();
-                                    move |_, _, cx| {
-                                        page.update(cx, |this, cx| {
-                                            this.request_media(media.clone(), cx)
-                                        });
-                                    }
-                                },
+                        .when_some(media.tagline.clone(), |details, tagline| {
+                            details.child(
+                                div()
+                                    .text_size(px(metrics.t(12.)))
+                                    .text_color(colors::text_muted())
+                                    .child(tagline),
+                            )
+                        })
+                        .when(!media.genres.is_empty(), |details| {
+                            details
+                                .child(detail_section_heading(
+                                    IconName::Sparkles,
+                                    "Genres",
+                                    metrics,
+                                ))
+                                .child(detail_metadata_line(
+                                    IconName::Sparkles,
+                                    "Genres",
+                                    media
+                                        .genres
+                                        .iter()
+                                        .map(|genre| genre.name.as_str())
+                                        .collect::<Vec<_>>()
+                                        .join(", "),
+                                    metrics,
+                                ))
+                        })
+                        .when_some(media.credits.as_ref(), |details, credits| {
+                            let directors = credits
+                                .crew
+                                .iter()
+                                .filter(|person| person.job.as_deref() == Some("Director"))
+                                .map(|person| person.name.as_str())
+                                .collect::<Vec<_>>()
+                                .join(", ");
+                            let writers = credits
+                                .crew
+                                .iter()
+                                .filter(|person| {
+                                    matches!(
+                                        person.job.as_deref(),
+                                        Some("Writer" | "Screenplay" | "Story")
+                                    )
+                                })
+                                .map(|person| person.name.as_str())
+                                .collect::<Vec<_>>()
+                                .join(", ");
+                            let cast = credits
+                                .cast
+                                .iter()
+                                .take(8)
+                                .map(|person| {
+                                    person
+                                        .character
+                                        .as_deref()
+                                        .filter(|character| !character.is_empty())
+                                        .map(|character| format!("{} as {character}", person.name))
+                                        .unwrap_or_else(|| person.name.clone())
+                                })
+                                .collect::<Vec<_>>()
+                                .join(", ");
+                            details
+                                .when(
+                                    !directors.is_empty() || !writers.is_empty() || !cast.is_empty(),
+                                    |d| {
+                                        d.child(detail_section_heading(
+                                            IconName::Users,
+                                            "Credits",
+                                            metrics,
+                                        ))
+                                    },
+                                )
+                                .when(!directors.is_empty(), |d| {
+                                    d.child(detail_metadata_line(
+                                        IconName::User,
+                                        "Director",
+                                        directors,
+                                        metrics,
+                                    ))
+                                })
+                                .when(!writers.is_empty(), |d| {
+                                    d.child(detail_metadata_line(
+                                        IconName::Edit3,
+                                        "Writers",
+                                        writers,
+                                        metrics,
+                                    ))
+                                })
+                                .when(!cast.is_empty(), |d| {
+                                    d.child(detail_metadata_line(
+                                        IconName::Users,
+                                        "Cast",
+                                        cast,
+                                        metrics,
+                                    ))
+                                })
+                        })
+                        .when(
+                            !media.production_companies.is_empty()
+                                || media.budget.unwrap_or_default() > 0
+                                || media.revenue.unwrap_or_default() > 0,
+                            |details| {
+                                details.child(detail_section_heading(
+                                    IconName::Film,
+                                    "Production",
+                                    metrics,
+                                ))
+                            },
+                        )
+                        .when(!media.production_companies.is_empty(), |details| {
+                            details.child(detail_metadata_line(
+                                IconName::Film,
+                                "Studios",
+                                media
+                                    .production_companies
+                                    .iter()
+                                    .map(|studio| studio.name.as_str())
+                                    .collect::<Vec<_>>()
+                                    .join(", "),
+                                metrics,
                             ))
-                        }),
+                        })
+                        .when(media.budget.unwrap_or_default() > 0, |details| {
+                            details.child(detail_metadata_line(
+                                IconName::CloudDownload,
+                                "Budget",
+                                format_currency(media.budget.unwrap_or_default()),
+                                metrics,
+                            ))
+                        })
+                        .when(media.revenue.unwrap_or_default() > 0, |details| {
+                            details.child(detail_metadata_line(
+                                IconName::CloudDownload,
+                                "Revenue",
+                                format_currency(media.revenue.unwrap_or_default()),
+                                metrics,
+                            ))
+                        })
+                        .when(!media.related_videos.is_empty(), |details| {
+                            let trailers = media
+                                .related_videos
+                                .iter()
+                                .filter(|video| {
+                                    video.r#type.as_deref() == Some("Trailer")
+                                        && (!video.key.is_empty()
+                                            || video.url.as_deref().is_some_and(is_http_url))
+                                })
+                                .take(4)
+                                .cloned()
+                                .collect::<Vec<_>>();
+                            details.when(!trailers.is_empty(), |d| {
+                                d.child(detail_section_heading(
+                                    IconName::Youtube,
+                                    "Trailers",
+                                    metrics,
+                                ))
+                                .child(render_trailer_strip(&trailers, metrics))
+                            })
+                        })
+                        .when_some(media.ratings.as_ref(), |details, ratings| {
+                            let ratings = rating_entries(ratings);
+                            details.when(!ratings.is_empty(), |d| {
+                                d.child(detail_section_heading(
+                                    IconName::Star,
+                                    "Site ratings",
+                                    metrics,
+                                ))
+                                .child(render_rating_badges(&ratings, metrics))
+                            })
+                        })
+                        .when_some(
+                            media.homepage.clone().filter(|homepage| !homepage.is_empty()),
+                            |details, homepage| {
+                                details.child(detail_link_row(
+                                    IconName::Globe,
+                                    "Movie site",
+                                    homepage,
+                                    metrics,
+                                ))
+                            },
+                        ),
                 ),
         )
 }
@@ -1694,6 +2154,483 @@ fn input_field(label: &'static str, input: Entity<TextInput>) -> impl IntoElemen
                 .items_center()
                 .child(div().flex_1().h_full().flex().items_center().child(input)),
         )
+}
+
+fn detail_section_heading(
+    icon_name: IconName,
+    label: &'static str,
+    metrics: &DisplayMetrics,
+) -> impl IntoElement {
+    div()
+        .mt(px(metrics.s(5.)))
+        .pt(px(metrics.s(10.)))
+        .border_t_1()
+        .border_color(colors::border_faint())
+        .flex()
+        .items_center()
+        .gap(px(metrics.s(7.)))
+        .text_size(px(metrics.t(11.)))
+        .font_weight(gpui::FontWeight::BOLD)
+        .text_color(colors::text_primary())
+        .child(icon(icon_name, metrics.s(14.), colors::accent()))
+        .child(label)
+}
+
+fn detail_stat_chip(
+    icon_name: IconName,
+    label: impl Into<String>,
+    icon_color: Hsla,
+    metrics: &DisplayMetrics,
+) -> impl IntoElement {
+    div()
+        .px(px(metrics.s(9.)))
+        .py(px(metrics.s(6.)))
+        .rounded(radii::pill())
+        .bg(colors::nav_pill_bg())
+        .border_1()
+        .border_color(colors::border_faint())
+        .flex()
+        .items_center()
+        .gap(px(metrics.s(5.)))
+        .text_size(px(metrics.t(11.)))
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .text_color(colors::text_secondary())
+        .child(icon(icon_name, metrics.s(13.), icon_color))
+        .child(label.into())
+}
+
+fn detail_metadata_line(
+    icon_name: IconName,
+    label: &'static str,
+    value: impl Into<String>,
+    metrics: &DisplayMetrics,
+) -> impl IntoElement {
+    div()
+        .items_start()
+        .flex()
+        .gap(px(metrics.s(8.)))
+        .text_size(px(metrics.t(12.)))
+        .line_height(px(metrics.lh(18.)))
+        .child(icon(
+            icon_name,
+            metrics.s(14.),
+            colors::text_subtle(),
+        ))
+        .child(
+            div()
+                .w(px(metrics.s(88.)))
+                .flex_shrink_0()
+                .font_weight(gpui::FontWeight::BOLD)
+                .text_color(colors::text_muted())
+                .child(format!("{label}:")),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_color(colors::text_secondary())
+                .child(value.into()),
+        )
+}
+
+fn keyword_cloud(keywords: &[String], metrics: &DisplayMetrics) -> impl IntoElement {
+    let repetitions = if keywords.is_empty() {
+        0
+    } else {
+        (keywords.len() * 5).clamp(40, 120)
+    };
+    let logical_height = (metrics.vh / metrics.scale - 96.).max(640.);
+    let logical_width = ((metrics.vw / metrics.scale) - 96.).clamp(900., 1120.);
+    div()
+        .absolute()
+        .inset_0()
+        .overflow_hidden()
+        .children((0..repetitions).map(|index| {
+            let keyword = keywords[index % keywords.len()].clone();
+            let seed = keyword.bytes().enumerate().fold(17_u32, |hash, (index, byte)| {
+                hash
+                    .wrapping_mul(31)
+                    .wrapping_add(byte as u32 + index as u32)
+            }) ^ (index as u32).wrapping_mul(7919);
+            let left = 18. + (seed as f32 % logical_width);
+            let top = 28. + ((seed / 7) as f32 % logical_height);
+            let size = 13. + (seed % 9) as f32;
+            let opacity = 0.04 + (seed % 6) as f32 * 0.006;
+            div()
+                .absolute()
+                .left(px(metrics.s(left)))
+                .top(px(metrics.s(top)))
+                .max_w(px(metrics.s(180.)))
+                .text_size(px(metrics.t(size)))
+                .font_weight(gpui::FontWeight::BOLD)
+                .text_color(colors::accent())
+                .opacity(opacity)
+                .truncate()
+                .child(keyword)
+        }))
+}
+
+fn render_trailer_strip(
+    trailers: &[SeerrVideo],
+    metrics: &DisplayMetrics,
+) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_wrap()
+        .gap(px(metrics.s(10.)))
+        .children(trailers.iter().enumerate().filter_map(|(index, trailer)| {
+            render_trailer_card(trailer, index, metrics)
+        }))
+}
+
+fn render_trailer_card(
+    trailer: &SeerrVideo,
+    index: usize,
+    metrics: &DisplayMetrics,
+) -> Option<gpui::AnyElement> {
+    let url = trailer_url(trailer)?;
+    let title = trailer
+        .name
+        .clone()
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| "Watch trailer".to_string());
+    let thumbnail = (!trailer.key.is_empty())
+        .then(|| format!("https://i.ytimg.com/vi/{}/mqdefault.jpg", trailer.key));
+    let card_url = url.clone();
+    let card_id = SharedString::from(format!("seerr-trailer-{index}-{}", trailer.key));
+    let card = div()
+        .id(card_id)
+        .w(px(metrics.s(188.)))
+        .flex_shrink_0()
+        .rounded(radii::control())
+        .bg(colors::details_card_bg())
+        .border_1()
+        .border_color(colors::border_faint())
+        .cursor(CursorStyle::PointingHand)
+        .hover(|style| style.bg(colors::pill_hover()))
+        .on_click(move |_, _, cx| cx.open_url(&card_url))
+        .child(
+            div()
+                .relative()
+                .h(px(metrics.s(104.)))
+                .w_full()
+                .rounded(radii::control())
+                .overflow_hidden()
+                .bg(colors::card_placeholder())
+                .when_some(thumbnail, |card, uri| {
+                    card.child(
+                        img(SharedUri::from(uri))
+                            .size_full()
+                            .object_fit(ObjectFit::Cover),
+                    )
+                })
+                .when(trailer.key.is_empty(), |card| {
+                    card.flex()
+                        .items_center()
+                        .justify_center()
+                        .child(icon(IconName::Video, 24., colors::text_subtle()))
+                })
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .bg(colors::overlay_heavy())
+                        .opacity(0.48)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(icon(IconName::Youtube, 28., colors::white())),
+                ),
+        )
+        .child(
+            div()
+                .px(px(metrics.s(10.)))
+                .py(px(metrics.s(8.)))
+                .flex()
+                .items_center()
+                .gap(px(metrics.s(6.)))
+                .text_size(px(metrics.t(11.)))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(colors::text_secondary())
+                .child(icon(IconName::Youtube, 13., colors::text_subtle()))
+                .child(div().flex_1().min_w_0().truncate().child(title)),
+        );
+    Some(card.into_any_element())
+}
+
+fn trailer_url(video: &SeerrVideo) -> Option<String> {
+    video
+        .url
+        .clone()
+        .filter(|url| is_http_url(url))
+        .or_else(|| {
+            (!video.key.is_empty()).then(|| format!("https://www.youtube.com/watch?v={}", video.key))
+        })
+}
+
+fn is_http_url(url: &str) -> bool {
+    url.starts_with("https://") || url.starts_with("http://")
+}
+
+fn detail_link_row(
+    icon_name: IconName,
+    label: &'static str,
+    url: String,
+    metrics: &DisplayMetrics,
+) -> impl IntoElement {
+    let valid = is_http_url(&url);
+    let display_url = url.clone();
+    let click_url = url.clone();
+    div()
+        .id(SharedString::from(format!("seerr-link-{label}")))
+        .items_start()
+        .flex()
+        .gap(px(metrics.s(8.)))
+        .text_size(px(metrics.t(12.)))
+        .line_height(px(metrics.lh(18.)))
+        .when(valid, |row| {
+            row.cursor(CursorStyle::PointingHand)
+                .on_click(move |_, _, cx| cx.open_url(&click_url))
+        })
+        .child(icon(icon_name, metrics.s(14.), colors::accent()))
+        .child(
+            div()
+                .w(px(metrics.s(88.)))
+                .flex_shrink_0()
+                .font_weight(gpui::FontWeight::BOLD)
+                .text_color(colors::text_muted())
+                .child(format!("{label}:")),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_color(if valid {
+                    colors::accent()
+                } else {
+                    colors::text_secondary()
+                })
+                .child(display_url),
+        )
+        .when(valid, |row| {
+            row.child(icon(
+                IconName::ExternalLink,
+                metrics.s(13.),
+                colors::accent(),
+            ))
+        })
+}
+
+#[derive(Clone)]
+struct SiteRating {
+    label: String,
+    values: Vec<(String, String)>,
+    icon: IconName,
+    color: Hsla,
+}
+
+fn render_rating_badges(ratings: &[SiteRating], metrics: &DisplayMetrics) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_wrap()
+        .gap(px(metrics.s(8.)))
+        .children(ratings.iter().cloned().enumerate().map(|(index, rating)| {
+            div()
+                .id(SharedString::from(format!("seerr-rating-{index}")))
+                .px(px(metrics.s(10.)))
+                .py(px(metrics.s(8.)))
+                .rounded(radii::control())
+                .bg(colors::details_card_bg())
+                .border_1()
+                .border_color(colors::border_faint())
+                .flex()
+                .items_center()
+                .gap(px(metrics.s(7.)))
+                .child(icon(rating.icon, metrics.s(17.), rating.color))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(metrics.s(1.)))
+                        .child(
+                            div()
+                                .text_size(px(metrics.t(10.)))
+                                .font_weight(gpui::FontWeight::BOLD)
+                                .text_color(colors::text_muted())
+                                .child(rating.label),
+                        )
+                        .children(rating.values.into_iter().map(|(label, value)| {
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(metrics.s(5.)))
+                                .text_size(px(metrics.t(11.)))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(rating.color)
+                                .child(
+                                    div()
+                                        .text_color(colors::text_muted())
+                                        .child(format!("{label}:")),
+                                )
+                                .child(value)
+                        })),
+                )
+        }))
+}
+
+fn format_currency(value: i64) -> String {
+    let value = value as f64;
+    if value >= 1_000_000_000. {
+        format!("${:.1}B", value / 1_000_000_000.)
+    } else if value >= 1_000_000. {
+        format!("${:.1}M", value / 1_000_000.)
+    } else if value >= 1_000. {
+        format!("${:.0}K", value / 1_000.)
+    } else {
+        format!("${value:.0}")
+    }
+}
+
+fn rating_entries(value: &serde_json::Value) -> Vec<SiteRating> {
+    let Some(object) = value.as_object() else {
+        return Vec::new();
+    };
+    let mut entries = Vec::new();
+    let has_rotten_tomatoes = object.contains_key("rt")
+        || object.contains_key("rottenTomatoes")
+        || object.contains_key("rotten_tomatoes");
+    if !has_rotten_tomatoes
+        && (object.contains_key("criticsScore")
+            || object.contains_key("criticScore")
+            || object.contains_key("critics")
+            || object.contains_key("audienceScore")
+            || object.contains_key("audience"))
+    {
+        let mut values = Vec::new();
+        for key in [
+            "criticsScore",
+            "criticScore",
+            "critics",
+            "audienceScore",
+            "audience",
+        ] {
+            if let Some(number) = object.get(key).and_then(rating_number) {
+                let label = if key.starts_with("critic") {
+                    "Critics"
+                } else {
+                    "Audience"
+                };
+                if values.iter().any(|(existing, _)| existing == label) {
+                    continue;
+                }
+                values.push((
+                    label.to_string(),
+                    format!("{number:.0}%"),
+                ));
+            }
+        }
+        if !values.is_empty() {
+            entries.push(SiteRating {
+                label: "Rotten Tomatoes".to_string(),
+                values,
+                icon: IconName::RottenTomatoes,
+                color: colors::emerald_light(),
+            });
+        }
+    }
+    for (source, source_value) in object {
+        if matches!(
+            source.as_str(),
+            "criticsScore" | "criticScore" | "critics" | "audienceScore" | "audience"
+        ) {
+            continue;
+        }
+        let (label, icon, color, percentage) = match source.as_str() {
+            "imdb" => ("IMDb", IconName::Imdb, colors::amber_light(), false),
+            "rt" | "rottenTomatoes" | "rotten_tomatoes" => (
+                "Rotten Tomatoes",
+                IconName::RottenTomatoes,
+                colors::emerald_light(),
+                true,
+            ),
+            "metacritic" => (
+                "Metacritic",
+                IconName::Metacritic,
+                colors::cyan_light(),
+                false,
+            ),
+            "tmdb" => ("TMDB", IconName::Film, colors::accent(), false),
+            other => (other, IconName::Star, colors::text_secondary(), false),
+        };
+        let Some(source_values) = source_value.as_object() else {
+            let Some(number) = rating_number(source_value) else {
+                continue;
+            };
+            entries.push(SiteRating {
+                label: label.to_string(),
+                values: vec![(
+                    "Score".to_string(),
+                    if percentage {
+                        format!("{number:.0}%")
+                    } else {
+                        format!("{number:.1}")
+                    },
+                )],
+                icon,
+                color,
+            });
+            continue;
+        };
+        let mut rating_values = Vec::new();
+        for key in [
+            "rating",
+            "score",
+            "criticsScore",
+            "criticScore",
+            "critics",
+            "audienceScore",
+            "audience",
+            "value",
+        ] {
+            let Some(number) = source_values.get(key).and_then(rating_number) else {
+                continue;
+            };
+            let metric_label = match key {
+                "criticsScore" | "criticScore" | "critics" => "Critics",
+                "audienceScore" | "audience" => "Audience",
+                "rating" => "Rating",
+                _ => "Score",
+            };
+            if rating_values
+                .iter()
+                .any(|(existing, _)| existing == metric_label)
+            {
+                continue;
+            }
+            let formatted = if percentage {
+                format!("{number:.0}%")
+            } else {
+                format!("{number:.1}")
+            };
+            rating_values.push((metric_label.to_string(), formatted));
+        }
+        if !rating_values.is_empty() {
+            entries.push(SiteRating {
+                label: label.to_string(),
+                values: rating_values,
+                icon,
+                color,
+            });
+        }
+    }
+    entries
+}
+
+fn rating_number(value: &serde_json::Value) -> Option<f64> {
+    value
+        .as_f64()
+        .or_else(|| value.as_str().and_then(|value| value.parse().ok()))
 }
 
 fn primary_button(
@@ -1728,6 +2665,9 @@ fn primary_button(
         .when(disabled, |button| {
             button.child(spinner("seerr-button-loading", 13., colors::on_accent()))
         })
+        .when(!disabled && label == "Request", |button| {
+            button.child(icon(IconName::CloudDownload, 14., colors::on_accent()))
+        })
         .child(label)
 }
 
@@ -1746,9 +2686,15 @@ fn quiet_button(
         .text_size(px(11.))
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .text_color(colors::text_secondary())
+        .flex()
+        .items_center()
+        .gap(px(6.))
         .hover(|style| style.bg(colors::pill_hover()))
         .on_click(click)
         .child(label)
+        .when(label == "Close", |button| {
+            button.child(icon(IconName::X, 13., colors::text_secondary()))
+        })
 }
 
 fn filter_pill(

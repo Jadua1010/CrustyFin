@@ -8,8 +8,10 @@ use std::time::Duration;
 
 use crate::backend::audio_ranker;
 use crate::backend::metadata::{season_to_media_item, truncate_text_at_word};
+use crate::backend::seerr::SeerrMedia;
 use crate::ui::app_state::{ActiveModal, ContextMenuState, CrustyFinState};
-use crate::ui::icons::{IconName, icon};
+use crate::ui::components::discover_page::{SeerrMovieRecommendations, SeerrPage};
+use crate::ui::icons::{IconName, icon, spinner};
 use crate::ui::theme::{
     self, AmbientPagePalette, DisplayMetrics, colors, format_duration_colon, format_end_time,
     format_runtime_hm, hover_glow, hover_pill_layer, lerp_f32, lerp_hsla, radii, with_alpha,
@@ -105,6 +107,8 @@ pub fn render_details_page(
     ambient: &AmbientPagePalette,
     episode_search_input: &Entity<TextInput>,
     cast_scroll: &gpui::ScrollHandle,
+    seerr_page: Option<&Entity<SeerrPage>>,
+    seerr_recommendations: &SeerrMovieRecommendations,
 ) -> impl IntoElement {
     let Some(item) = state.selected_media_for_details.as_ref() else {
         return div().into_any_element();
@@ -251,6 +255,13 @@ pub fn render_details_page(
     let st_more_ref = entity.clone();
     let st_hero_ctx = entity.clone();
     let item_hero_ctx = item.clone();
+    let seerr_movie_id = item
+        .provider_id("Tmdb")
+        .and_then(|id| id.parse::<i64>().ok());
+    let is_movie = item
+        .media_type
+        .as_deref()
+        .is_some_and(|kind| kind.eq_ignore_ascii_case("movie"));
 
     let play_source_id = active_source.map(|s| s.key());
     let play_audio = active_audio_idx;
@@ -2848,6 +2859,68 @@ pub fn render_details_page(
                     ),
             )
         })
+        .when_some(
+            seerr_page.filter(|_| is_movie && seerr_movie_id.is_some()),
+            |col, page| {
+                let mut titles = seerr_recommendations
+                    .recommendations
+                    .iter()
+                    .chain(seerr_recommendations.similar.iter())
+                    .cloned()
+                    .collect::<Vec<_>>();
+                let mut seen = std::collections::HashSet::new();
+                titles.retain(|media| seen.insert(media.id));
+                let more_like_this = titles.iter().take(8).cloned().collect::<Vec<_>>();
+                let recommended = titles.iter().skip(8).take(8).cloned().collect::<Vec<_>>();
+                let similar = titles.iter().skip(16).take(8).cloned().collect::<Vec<_>>();
+                col.child(
+                    div()
+                        .w_full()
+                        .mt(px(metrics.s(22.)))
+                        .p(px(metrics.s(14.)))
+                        .rounded(radii::wizard())
+                        .bg(colors::details_card_bg())
+                        .border_1()
+                        .border_color(colors::border_subtle())
+                        .flex()
+                        .flex_col()
+                        .gap(px(metrics.s(4.)))
+                        .child(render_seerr_section(
+                            "MORE LIKE THIS",
+                            "Because you watched this movie",
+                            IconName::Sparkles,
+                            &more_like_this,
+                            page.clone(),
+                            metrics,
+                            "seerr-more-like-this",
+                            seerr_recommendations.loading,
+                            &seerr_recommendations.requested_ids,
+                        ))
+                        .child(render_seerr_section(
+                            "RECOMMENDED",
+                            "Picked from Seerr’s recommendation engine",
+                            IconName::Film,
+                            &recommended,
+                            page.clone(),
+                            metrics,
+                            "seerr-recommended",
+                            seerr_recommendations.loading,
+                            &seerr_recommendations.requested_ids,
+                        ))
+                        .child(render_seerr_section(
+                            "SIMILAR",
+                            "More movies with a similar feel",
+                            IconName::Layers,
+                            &similar,
+                            page.clone(),
+                            metrics,
+                            "seerr-similar",
+                            seerr_recommendations.loading,
+                            &seerr_recommendations.requested_ids,
+                        )),
+                )
+            },
+        )
         )
         .with_animation(
             SharedString::from(format!("details-fade-{}", item.id)),
@@ -3211,6 +3284,356 @@ fn track_select_row(
                         colors::amber_light()
                     })
                     .child(btxt),
+            )
+        })
+}
+
+fn render_seerr_section(
+    title: &'static str,
+    subtitle: &'static str,
+    section_icon: IconName,
+    items: &[SeerrMedia],
+    page: Entity<SeerrPage>,
+    metrics: &DisplayMetrics,
+    id: &'static str,
+    loading: bool,
+    requested_ids: &std::collections::HashSet<i64>,
+) -> impl IntoElement {
+    let visible = items.iter().take(8).cloned().collect::<Vec<_>>();
+    div()
+        .id(id)
+        .w_full()
+        .mt(px(metrics.s(16.)))
+        .flex()
+        .flex_col()
+        .gap(px(metrics.s(12.)))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(metrics.s(10.)))
+                .child(
+                    div()
+                        .size(px(metrics.s(32.)))
+                        .rounded(radii::control())
+                        .bg(colors::accent_tint())
+                        .border_1()
+                        .border_color(colors::accent_border())
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(icon(
+                            section_icon,
+                            metrics.s(16.),
+                            colors::accent(),
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(metrics.s(2.)))
+                        .child(
+                            div()
+                                .text_size(px(metrics.section_title_px))
+                                .font_weight(gpui::FontWeight::EXTRA_BOLD)
+                                .text_color(colors::text_primary())
+                                .child(title),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(metrics.t(11.)))
+                                .text_color(colors::text_muted())
+                                .child(subtitle),
+                        ),
+                )
+        )
+        .when(visible.is_empty(), |section| {
+            section.child(
+                div()
+                    .px(px(metrics.s(14.)))
+                    .py(px(metrics.s(12.)))
+                    .rounded(radii::control())
+                    .bg(colors::details_card_bg())
+                    .border_1()
+                    .border_color(colors::border_faint())
+                    .flex()
+                    .items_center()
+                    .gap(px(metrics.s(8.)))
+                    .text_size(px(metrics.t(12.)))
+                    .text_color(colors::text_muted())
+                    .when(loading, |state| {
+                        state.child(spinner(
+                            SharedString::from(format!("{id}-loading")),
+                            13.,
+                            colors::accent(),
+                        ))
+                    })
+                    .when(!loading, |state| {
+                        state.child(icon(IconName::Film, 14., colors::text_subtle()))
+                    })
+                    .child(if loading {
+                        "Loading Seerr titles..."
+                    } else {
+                        "No titles available yet"
+                    }),
+            )
+        })
+        .when(!visible.is_empty(), |section| {
+            section.child(
+                div()
+                    .id(SharedString::from(format!("{id}-scroll")))
+                    .w_full()
+                    .overflow_x_scroll()
+                    .flex()
+                    .gap(px(metrics.s(14.)))
+                    .children(visible.into_iter().map(|media| {
+                    let poster = media
+                        .poster_path
+                        .as_deref()
+                        .filter(|path| path.starts_with('/'))
+                        .map(|path| format!("https://image.tmdb.org/t/p/w342{path}"));
+                    let has_poster = poster.is_some();
+                    let title = media.display_title().to_string();
+                    let year = media.year().unwrap_or("").to_string();
+                    let open_media = media.clone();
+                    let request_media = media.clone();
+                    let page_open = page.clone();
+                    let page_title = page.clone();
+                    let page_request = page.clone();
+                    let title_media = media.clone();
+                    let requested =
+                        media.request_status().is_some() || requested_ids.contains(&media.id);
+                    let hover_key = format!("{id}-card-hover-{}", media.id);
+                    let hover_key_handler = hover_key.clone();
+                    let hover_t = transitions::is_hover_animated(&hover_key);
+                    let grow = 3.0 * hover_t;
+                    div()
+                        .w(px(metrics.s(182.)))
+                        .p(px(metrics.s(8.)))
+                        .rounded(radii::control())
+                        .flex_shrink_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(metrics.s(8.)))
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("{id}-poster-{}", media.id)))
+                                .relative()
+                                .h(px(metrics.s(250.)))
+                                .w_full()
+                                .rounded(radii::media_card())
+                                .cursor(CursorStyle::PointingHand)
+                                .on_hover(move |hovered, window, cx| {
+                                    transitions::set_target(
+                                        &hover_key_handler,
+                                        if *hovered { 1.0 } else { 0.0 },
+                                        175,
+                                        window,
+                                        cx,
+                                    );
+                                })
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .top(px(-grow))
+                                        .bottom(px(-grow))
+                                        .left(px(-grow))
+                                        .right(px(-grow))
+                                        .rounded(radii::media_card())
+                                        .shadow(hover_glow(colors::hover_glow(), hover_t, 0.34))
+                                        .child(
+                                            div()
+                                                .relative()
+                                                .size_full()
+                                                .rounded(radii::media_card())
+                                                .overflow_hidden()
+                                                .bg(colors::card_placeholder())
+                                                .border_1()
+                                                .border_color(lerp_hsla(
+                                                    colors::border_faint(),
+                                                    colors::accent(),
+                                                    hover_t,
+                                                ))
+                                                .when_some(poster, |card, uri| {
+                                                    card.child(
+                                                        img(SharedUri::from(uri))
+                                                            .size_full()
+                                                            .object_fit(ObjectFit::Cover),
+                                                    )
+                                                })
+                                                .when(!has_poster, |card| {
+                                                    card.flex()
+                                                        .items_center()
+                                                        .justify_center()
+                                                        .child(icon(
+                                                            IconName::Film,
+                                                            28.,
+                                                            colors::text_subtle(),
+                                                        ))
+                                                })
+                                                .child(
+                                                    div()
+                                                        .absolute()
+                                                        .bottom_0()
+                                                        .left_0()
+                                                        .right_0()
+                                                        .h(px(metrics.s(76.)))
+                                                        .rounded_b(radii::media_card())
+                                                        .bg(linear_gradient(
+                                                            0.0,
+                                                            linear_color_stop(
+                                                                gpui::rgba(0x0D0D0FF5),
+                                                                0.0,
+                                                            ),
+                                                            linear_color_stop(
+                                                                gpui::rgba(0x0D0D0F00),
+                                                                1.0,
+                                                            ),
+                                                        )),
+                                                )
+                                                .when_some(
+                                                    media.vote_average.filter(|score| *score > 0.0),
+                                                    |card, score| {
+                                                        card.child(
+                                                            div()
+                                                                .absolute()
+                                                                .top(px(8.))
+                                                                .left(px(8.))
+                                                                .px(px(7.))
+                                                                .py(px(4.))
+                                                                .rounded(radii::pill())
+                                                                .bg(colors::overlay_backdrop())
+                                                                .flex()
+                                                                .items_center()
+                                                                .gap(px(4.))
+                                                                .text_size(px(10.))
+                                                                .font_weight(gpui::FontWeight::BOLD)
+                                                                .text_color(colors::amber_light())
+                                                                .child(icon(
+                                                                    IconName::Star,
+                                                                    10.,
+                                                                    colors::amber_light(),
+                                                                ))
+                                                                .child(format!("{score:.1}")),
+                                                        )
+                                                    },
+                                                )
+                                                .when(hover_t > 0.02, |card| {
+                                                    card.child(
+                                                        div()
+                                                            .absolute()
+                                                            .inset_0()
+                                                            .flex()
+                                                            .items_center()
+                                                            .justify_center()
+                                                            .opacity(hover_t)
+                                                            .child(
+                                                                div()
+                                                                    .size(px(metrics.s(44.)))
+                                                                    .rounded(radii::pill())
+                                                                    .bg(colors::overlay_heavy())
+                                                                    .border_1()
+                                                                    .border_color(colors::border_medium())
+                                                                    .flex()
+                                                                    .items_center()
+                                                                    .justify_center()
+                                                                    .child(icon(
+                                                                        IconName::Info,
+                                                                        18.,
+                                                                        colors::white(),
+                                                                    )),
+                                                            ),
+                                                    )
+                                                }),
+                                        ),
+                                )
+                                .on_click(move |_, _, cx| {
+                                    page_open.update(cx, |page, cx| {
+                                        page.open_media(open_media.clone(), cx)
+                                    });
+                                }),
+                        )
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("{id}-title-{}", media.id)))
+                                .cursor(CursorStyle::PointingHand)
+                                .min_w_0()
+                                .text_size(px(metrics.card_title_px))
+                                .font_weight(gpui::FontWeight::BOLD)
+                                .text_color(lerp_hsla(
+                                    colors::text_secondary(),
+                                    colors::text_primary(),
+                                    hover_t,
+                                ))
+                                .truncate()
+                                .on_click(move |_, _, cx| {
+                                    page_title.update(cx, |page, cx| {
+                                        page.open_media(title_media.clone(), cx)
+                                    });
+                                })
+                                .child(title),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(metrics.card_sub_px))
+                                .text_color(colors::text_muted())
+                                .child(format!("Movie  ·  {year}")),
+                        )
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("{id}-request-{}", media.id)))
+                                .h(px(34.))
+                                .rounded(radii::pill())
+                                .cursor(if requested {
+                                    CursorStyle::Arrow
+                                } else {
+                                    CursorStyle::PointingHand
+                                })
+                                .bg(if requested {
+                                    colors::emerald_tint()
+                                } else {
+                                    colors::accent()
+                                })
+                                .border_1()
+                                .border_color(if requested {
+                                    colors::emerald_border()
+                                } else {
+                                    colors::accent_border()
+                                })
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(10.))
+                                .font_weight(gpui::FontWeight::BOLD)
+                                .text_color(if requested {
+                                    colors::emerald_light()
+                                } else {
+                                    colors::on_accent()
+                                })
+                                .when(!requested, |button| {
+                                    button.on_click(move |_, _, cx| {
+                                        page_request.update(cx, |page, cx| {
+                                            page.request_media(request_media.clone(), cx)
+                                        });
+                                    })
+                                })
+                                .child(icon(
+                                    if requested {
+                                        IconName::Check
+                                    } else {
+                                        IconName::CloudDownload
+                                    },
+                                    13.,
+                                    if requested {
+                                        colors::emerald_light()
+                                    } else {
+                                        colors::on_accent()
+                                    },
+                                ))
+                                .child(if requested { "Requested" } else { "Request" }),
+                        )
+                    })),
             )
         })
 }

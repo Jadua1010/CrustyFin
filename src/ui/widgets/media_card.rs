@@ -98,8 +98,6 @@ pub fn render_poster_card_with_info(
     let poster_url = item.poster_url.clone();
     let is_fav = item.is_favorite.unwrap_or(false);
     let is_played = item.is_played.unwrap_or(false);
-    let genre = item.genres.first().cloned().unwrap_or_default();
-    let score_opt = item.community_rating;
     let year = item.year;
     let resolution = item.resolution.clone();
     let server = server_badge(item);
@@ -471,42 +469,6 @@ div()
                                                     colors::black(),
                                                 )),
                                         ),
-                                )
-                            })
-                            // Bottom inside text: Genre • ★ score
-                            .when(!genre.is_empty() || score_opt.is_some(), |d| {
-                                d.child(
-                                    div()
-                                        .absolute()
-                                        .bottom(px(10.0 * ui_scale))
-                                        .left(px(12.0 * ui_scale))
-                                        .right(px(12.0 * ui_scale))
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(5.0 * ui_scale))
-                                        .text_size(px(sub_px))
-                                        .font_weight(gpui::FontWeight::MEDIUM)
-                                        .text_color(gpui::rgba(0xFFFFFFD6))
-                                        .when(!genre.is_empty(), |r| {
-                                            r.child(div().truncate().child(ellipsis(genre.clone())))
-                                        })
-                                        .when(!genre.is_empty() && score_opt.is_some(), |r| {
-                                            r.child("•")
-                                        })
-                                        .when_some(score_opt, |r, s| {
-                                            r.child(
-                                                div()
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap(px(3.0 * ui_scale))
-                                                    .child(icon(
-                                                        IconName::StarFilled,
-                                                        10.0 * ui_scale,
-                                                        colors::amber_light(),
-                                                    ))
-                                                    .child(format!("{:.1}", s)),
-                                            )
-                                        }),
                                 )
                             })
                             // Crisp outer border ring overlay

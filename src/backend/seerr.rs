@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use anyhow::{Context, Result, anyhow, bail};
 use futures::future::try_join_all;
 use reqwest::{cookie::Jar, header::SET_COOKIE};
-use serde::Deserialize;
+use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
 use super::SEERR_URL;
@@ -37,7 +37,69 @@ pub struct SeerrMedia {
     #[serde(default)]
     pub vote_average: Option<f64>,
     #[serde(default)]
+    pub vote_count: Option<i64>,
+    #[serde(default)]
+    pub runtime: Option<i64>,
+    #[serde(default)]
+    pub tagline: Option<String>,
+    #[serde(default)]
+    pub budget: Option<i64>,
+    #[serde(default)]
+    pub revenue: Option<i64>,
+    #[serde(default, deserialize_with = "deserialize_vec_or_default")]
+    pub genres: Vec<SeerrNamedValue>,
+    #[serde(default, deserialize_with = "deserialize_vec_or_default")]
+    pub production_companies: Vec<SeerrNamedValue>,
+    #[serde(default)]
+    pub credits: Option<SeerrCredits>,
+    #[serde(default, deserialize_with = "deserialize_vec_or_default")]
+    pub related_videos: Vec<SeerrVideo>,
+    #[serde(default)]
+    pub keywords: Option<SeerrKeywords>,
+    #[serde(default)]
+    pub homepage: Option<String>,
+    #[serde(default)]
+    pub ratings: Option<Value>,
+    #[serde(default)]
     pub media_info: Option<SeerrMediaInfo>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SeerrNamedValue {
+    #[serde(default, deserialize_with = "deserialize_string_or_default")]
+    pub name: String,
+    #[serde(default)]
+    pub job: Option<String>,
+    #[serde(default)]
+    pub character: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct SeerrCredits {
+    #[serde(default, deserialize_with = "deserialize_vec_or_default")]
+    pub cast: Vec<SeerrNamedValue>,
+    #[serde(default, deserialize_with = "deserialize_vec_or_default")]
+    pub crew: Vec<SeerrNamedValue>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SeerrVideo {
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_string_or_default")]
+    pub key: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub r#type: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct SeerrKeywords {
+    #[serde(default, deserialize_with = "deserialize_vec_or_default")]
+    pub keywords: Vec<SeerrNamedValue>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -59,7 +121,7 @@ pub struct SeerrDiscoverPage {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SeerrMediaInfo {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_optional_status")]
     pub status: Option<u8>,
 }
 
@@ -307,6 +369,7 @@ impl SeerrService {
                 item.media_type
                     .get_or_insert_with(|| seed.media_type().to_string());
             }
+
             Ok::<_, anyhow::Error>(media)
         }))
         .await?;
@@ -323,6 +386,66 @@ impl SeerrService {
             }
         }
         Ok(results)
+    }
+
+    pub async fn movie_details(&self, id: i64) -> Result<SeerrMedia> {
+        let details_endpoint = format!("movie/{id}");
+        let ratings_endpoint = format!("movie/{id}/ratingscombined");
+        let (value, ratings) = futures::join!(
+            self.get_value(&details_endpoint, &[]),
+            self.get_value(&ratings_endpoint, &[])
+        );
+        let value = value?;
+        let ratings = match ratings {
+            Ok(ratings) => Some(ratings),
+            Err(error) => {
+                log::warn!("Could not load Seerr movie ratings for {id}: {error:#}");
+                None
+            }
+        };
+        let top_level = parse_movie_media(value.clone());
+        let nested = value.get("media").cloned().map(parse_movie_media);
+        match (top_level, nested) {
+            (Ok(top_level), Some(Ok(nested))) => {
+                let mut details = merge_request_details(nested, top_level);
+                details.ratings = ratings;
+                Ok(details)
+            }
+            (Ok(mut details), _) | (Err(_), Some(Ok(mut details))) => {
+                details.ratings = ratings;
+                Ok(details)
+            }
+            (Err(top_level_error), Some(Err(nested_error))) => bail!(
+                "Seerr returned an invalid movie details response. Top-level: {top_level_error}; nested media: {nested_error}"
+            ),
+            (Err(top_level_error), None) => bail!(
+                "Seerr returned an invalid movie details response. Top-level: {top_level_error}"
+            ),
+        }
+    }
+
+    pub async fn movie_recommendation_lists(
+        &self,
+        id: i64,
+    ) -> Result<(Vec<SeerrMedia>, Vec<SeerrMedia>)> {
+        let recommendations_endpoint = format!("movie/{id}/recommendations");
+        let similar_endpoint = format!("movie/{id}/similar");
+        let (recommendations, similar) = futures::join!(
+            self.get_results(&recommendations_endpoint, &[]),
+            self.get_results(&similar_endpoint, &[])
+        );
+        let mut recommendations = recommendations?;
+        let mut similar = match similar {
+            Ok(similar) => similar,
+            Err(error) => {
+                log::warn!("Could not load Seerr similar movies for {id}: {error:#}");
+                Vec::new()
+            }
+        };
+        for media in recommendations.iter_mut().chain(similar.iter_mut()) {
+            media.media_type.get_or_insert_with(|| "movie".to_string());
+        }
+        Ok((recommendations, similar))
     }
 
     pub async fn search(&self, query: &str) -> Result<Vec<SeerrMedia>> {
@@ -421,7 +544,7 @@ impl SeerrService {
     }
 }
 
-fn merge_request_details(requested: SeerrMedia, mut details: SeerrMedia) -> SeerrMedia {
+pub(crate) fn merge_request_details(requested: SeerrMedia, mut details: SeerrMedia) -> SeerrMedia {
     details.media_type = details.media_type.or(requested.media_type);
     details.title = details.title.or(requested.title);
     details.name = details.name.or(requested.name);
@@ -430,6 +553,24 @@ fn merge_request_details(requested: SeerrMedia, mut details: SeerrMedia) -> Seer
     details.release_date = details.release_date.or(requested.release_date);
     details.first_air_date = details.first_air_date.or(requested.first_air_date);
     details.vote_average = details.vote_average.or(requested.vote_average);
+    details.vote_count = details.vote_count.or(requested.vote_count);
+    details.runtime = details.runtime.or(requested.runtime);
+    details.tagline = details.tagline.or(requested.tagline);
+    details.budget = details.budget.or(requested.budget);
+    details.revenue = details.revenue.or(requested.revenue);
+    if details.genres.is_empty() {
+        details.genres = requested.genres;
+    }
+    if details.production_companies.is_empty() {
+        details.production_companies = requested.production_companies;
+    }
+    details.credits = details.credits.or(requested.credits);
+    if details.related_videos.is_empty() {
+        details.related_videos = requested.related_videos;
+    }
+    details.keywords = details.keywords.or(requested.keywords);
+    details.homepage = details.homepage.or(requested.homepage);
+    details.ratings = details.ratings.or(requested.ratings);
     if details
         .media_info
         .as_ref()
@@ -470,6 +611,106 @@ where
         .as_i64()
         .or_else(|| value.as_str().and_then(|s| s.parse().ok()))
         .ok_or_else(|| serde::de::Error::custom("expected numeric Seerr media ID"))
+}
+
+fn deserialize_string_or_default<'de, D>(deserializer: D) -> std::result::Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<String>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+fn deserialize_vec_or_default<'de, D, T>(
+    deserializer: D,
+) -> std::result::Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Ok(Option::<Vec<T>>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+fn deserialize_optional_status<'de, D>(
+    deserializer: D,
+) -> std::result::Result<Option<u8>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Option::<Value>::deserialize(deserializer)?;
+    let status = match value {
+        None => None,
+        Some(Value::Number(number)) => number.as_u64().and_then(|status| u8::try_from(status).ok()),
+        Some(Value::String(status)) => status.parse().ok().or_else(|| {
+            match status.to_ascii_uppercase().as_str() {
+                "UNKNOWN" => Some(1),
+                "PENDING" => Some(2),
+                "PROCESSING" => Some(3),
+                "PARTIALLY_AVAILABLE" => Some(4),
+                "AVAILABLE" => Some(5),
+                "DELETED" => Some(6),
+                _ => None,
+            }
+        }),
+        Some(_) => None,
+    };
+    Ok(status)
+}
+
+fn parse_movie_media(value: Value) -> Result<SeerrMedia> {
+    let object = value
+        .as_object()
+        .ok_or_else(|| anyhow!("movie details response was not an object"))?;
+    let id = object
+        .get("id")
+        .or_else(|| object.get("tmdbId"))
+        .or_else(|| object.get("mediaInfo").and_then(|info| info.get("tmdbId")))
+        .and_then(value_as_i64)
+        .ok_or_else(|| anyhow!("movie details are missing id/tmdbId"))?;
+    let keywords = parse_movie_field::<SeerrKeywords>(object, "keywords").or_else(|| {
+        parse_movie_field::<Vec<SeerrNamedValue>>(object, "keywords")
+            .map(|keywords| SeerrKeywords { keywords })
+    });
+
+    Ok(SeerrMedia {
+        id,
+        media_type: parse_movie_field(object, "mediaType"),
+        title: parse_movie_field(object, "title"),
+        name: parse_movie_field(object, "name"),
+        overview: parse_movie_field(object, "overview"),
+        poster_path: parse_movie_field(object, "posterPath"),
+        release_date: parse_movie_field(object, "releaseDate"),
+        first_air_date: parse_movie_field(object, "firstAirDate"),
+        vote_average: parse_movie_field(object, "voteAverage"),
+        vote_count: parse_movie_field(object, "voteCount"),
+        runtime: parse_movie_field(object, "runtime"),
+        tagline: parse_movie_field(object, "tagline"),
+        budget: parse_movie_field(object, "budget"),
+        revenue: parse_movie_field(object, "revenue"),
+        genres: parse_movie_field(object, "genres").unwrap_or_default(),
+        production_companies: parse_movie_field(object, "productionCompanies").unwrap_or_default(),
+        credits: parse_movie_field(object, "credits"),
+        related_videos: parse_movie_field(object, "relatedVideos").unwrap_or_default(),
+        keywords,
+        homepage: parse_movie_field(object, "homepage"),
+        ratings: None,
+        media_info: parse_movie_field(object, "mediaInfo"),
+    })
+}
+
+fn parse_movie_field<T: DeserializeOwned>(
+    object: &serde_json::Map<String, Value>,
+    key: &str,
+) -> Option<T> {
+    object
+        .get(key)
+        .cloned()
+        .and_then(|value| serde_json::from_value(value).ok())
+}
+
+fn value_as_i64(value: &Value) -> Option<i64> {
+    value
+        .as_i64()
+        .or_else(|| value.as_str().and_then(|value| value.parse().ok()))
 }
 
 fn parse_requests(value: Value) -> Result<Vec<SeerrMedia>> {
@@ -542,7 +783,7 @@ impl SeerrMedia {
 mod tests {
     use super::{
         SeerrMedia, SeerrQuickConnect, SeerrRecommendationSeed, SeerrService,
-        jellyfin_login_payload, merge_request_details, parse_requests,
+        jellyfin_login_payload, merge_request_details, parse_movie_media, parse_requests,
     };
 
     #[test]
@@ -603,6 +844,67 @@ mod tests {
         assert_eq!(media.display_title(), "Example Series");
         assert_eq!(media.year(), Some("2025"));
         assert_eq!(media.media_type.as_deref(), Some("tv"));
+    }
+
+    #[test]
+    fn reads_movie_detail_metadata_from_seerr_shape() {
+        let media: SeerrMedia = serde_json::from_value(serde_json::json!({
+            "id": 123,
+            "title": "Example Movie",
+            "releaseDate": "2025-09-01",
+            "credits": {
+                "cast": [{ "name": "Actor", "character": "Hero" }],
+                "crew": [{ "name": "Director", "job": "Director" }]
+            },
+            "relatedVideos": [{
+                "url": "https://www.youtube.com/watch?v=abc",
+                "key": "abc",
+                "name": "Official Trailer",
+                "type": "Trailer"
+            }],
+            "productionCompanies": [{ "name": "Example Studios" }]
+        }))
+        .expect("Seerr movie details should deserialize");
+
+        assert_eq!(media.display_title(), "Example Movie");
+        assert_eq!(media.related_videos.len(), 1);
+        assert_eq!(media.related_videos[0].r#type.as_deref(), Some("Trailer"));
+        assert_eq!(
+            media.credits.as_ref().unwrap().cast[0].character.as_deref(),
+            Some("Hero")
+        );
+        assert_eq!(media.production_companies[0].name, "Example Studios");
+    }
+
+    #[test]
+    fn reads_wrapped_movie_details_using_tmdb_id() {
+        let media = parse_movie_media(serde_json::json!({
+            "tmdbId": 123,
+            "title": "Wrapped Movie",
+            "budget": 1000
+        }))
+        .expect("wrapped movie details should deserialize");
+
+        assert_eq!(media.id, 123);
+        assert_eq!(media.display_title(), "Wrapped Movie");
+        assert_eq!(media.budget, Some(1000));
+    }
+
+    #[test]
+    fn keeps_movie_details_when_optional_blocks_are_variant_shaped() {
+        let media = parse_movie_media(serde_json::json!({
+            "id": 123,
+            "title": "Variant Movie",
+            "credits": { "cast": null, "crew": [{ "name": "Director", "job": "Director" }] },
+            "keywords": [{ "name": "adventure" }],
+            "mediaInfo": { "status": "AVAILABLE" }
+        }))
+        .expect("variant movie details should deserialize");
+
+        assert_eq!(media.display_title(), "Variant Movie");
+        assert_eq!(media.credits.unwrap().crew.len(), 1);
+        assert_eq!(media.keywords.unwrap().keywords.len(), 1);
+        assert_eq!(media.media_info.unwrap().status, Some(5));
     }
 
     #[test]

@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changes
 - Added remote control support for mobile devices, allowing users to control playback and navigate the media library from their smartphones or tablets.
 - Fixed slight dimming of playback video compared to other players, ensuring consistent brightness and color accuracy across all platforms.
+- Improved SEERR integration with enhanced search capabilities and better handling of media metadata, providing a more seamless experience when discovering new content.
 
 ## [1.0.1] - 2026-12-24
 ### Changes
