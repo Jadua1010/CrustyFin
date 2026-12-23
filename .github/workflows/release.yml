@@ -130,7 +130,7 @@ jobs:
   build-macos:
     name: macOS (${{ matrix.arch_label }})
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
-    runs-on: rig-macos-latest
+    runs-on: rig-new-macos-latest
     strategy:
       fail-fast: false
       matrix:
