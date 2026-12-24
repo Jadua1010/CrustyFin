@@ -14,6 +14,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crate::backend::{
     audio_ranker,
     cache::{CacheManager, default_cache_dir},
+    downloads::{DownloadManager, DownloadPlaybackServer, DownloadStatus, OfflineDownload},
     inbuilt_player::{ExternalSubtitle, InbuiltMpvPlayer, InbuiltPlaybackRequest, PlayerSnapshot},
     jellyfin::{
         JellyfinService, PlaybackReportMeta, PlaybackSessionReporter, SyncPlayGroupInfo,
@@ -37,6 +38,9 @@ use crate::backend::{
         RemotePlaystateCommand, SyncPlayCommand, SyncPlayQueueUpdate,
     },
     seerr::SeerrService,
+    syncplay::{
+        clock_sync::ClockSync, controller::PlaybackController, scheduler::SyncPlayCommandScheduler,
+    },
 };
 use crate::ui::components::inbuilt_player_view::{InbuiltPlaybackSession, InbuiltPlayerView};
 use crate::ui::widgets::text_input::TextInputMenuRequest;
@@ -183,6 +187,7 @@ impl MusicSubView {
 pub enum ViewCategory {
     Home,
     Discover,
+    Downloads,
     Movies,
     TvShows,
     YouTube,
@@ -305,10 +310,22 @@ fn syncplay_queue_update_requires_playback(
 ) -> bool {
     match reason {
         Some("NewPlaylist" | "SetCurrentItem" | "NextItem" | "PreviousItem") => true,
-        Some("RemoveItems") => item_changed || playlist_item_changed,
-        Some("MoveItem" | "Queue" | "QueueNext" | "RepeatMode" | "ShuffleMode") => false,
         _ => item_changed || playlist_item_changed,
     }
+}
+
+fn syncplay_queue_update_is_stale(
+    incoming_update: Option<&str>,
+    current_update: Option<&str>,
+    starts_new_playback: bool,
+) -> bool {
+    let (Some(incoming), Some(current)) = (
+        incoming_update.and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok()),
+        current_update.and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok()),
+    ) else {
+        return false;
+    };
+    incoming < current || (incoming == current && !starts_new_playback)
 }
 
 fn syncplay_clock_measurement(
@@ -317,22 +334,12 @@ fn syncplay_clock_measurement(
     request_reception: &str,
     response_transmission: &str,
 ) -> Option<(i64, i64)> {
-    let request_received_ms = chrono::DateTime::parse_from_rfc3339(request_reception)
-        .ok()?
-        .timestamp_millis();
-    let response_sent_ms = chrono::DateTime::parse_from_rfc3339(response_transmission)
-        .ok()?
-        .timestamp_millis();
-    let server_elapsed_ms = response_sent_ms.saturating_sub(request_received_ms).max(0);
-    let round_trip_ms = response_received_ms
-        .saturating_sub(request_sent_ms)
-        .saturating_sub(server_elapsed_ms)
-        .max(0);
-    let offset_ms = ((request_received_ms.saturating_sub(request_sent_ms) as i128
-        + response_sent_ms.saturating_sub(response_received_ms) as i128)
-        / 2)
-    .clamp(i64::MIN as i128, i64::MAX as i128) as i64;
-    Some((round_trip_ms, offset_ms))
+    ClockSync::measure(
+        request_sent_ms,
+        response_received_ms,
+        request_reception,
+        response_transmission,
+    )
 }
 
 fn syncplay_command_delay_ms(
@@ -340,12 +347,7 @@ fn syncplay_command_delay_ms(
     local_now_ms: i64,
     server_time_offset_ms: i64,
 ) -> u64 {
-    when_ms
-        .map(|when| {
-            when.saturating_sub(local_now_ms.saturating_add(server_time_offset_ms))
-                .clamp(0, 30_000) as u64
-        })
-        .unwrap_or(0)
+    ClockSync::delay_until(when_ms, local_now_ms, server_time_offset_ms).as_millis() as u64
 }
 
 fn syncplay_command_position_secs(
@@ -354,20 +356,19 @@ fn syncplay_command_position_secs(
     when_ms: Option<i64>,
     server_now_ms: i64,
 ) -> Option<f64> {
-    position_ticks.map(|ticks| {
-        let mut position = ticks.max(0) as f64 / 10_000_000.0;
-        if matches!(command, "Play" | "Unpause")
-            && let Some(when) = when_ms
-        {
-            position += server_now_ms.saturating_sub(when).max(0) as f64 / 1000.0;
-        }
-        position
-    })
+    ClockSync::command_position_secs(command, position_ticks, when_ms, server_now_ms)
 }
 
 pub struct CrustyFinState {
     pub cache: Arc<CacheManager>,
     pub jellyfin: Arc<JellyfinService>,
+    pub downloads: Vec<OfflineDownload>,
+    pub downloads_error: Option<String>,
+    pub auto_remove_downloads_when_watched: bool,
+    downloads_manager: Option<Arc<DownloadManager>>,
+    download_reconcile_running: bool,
+    download_reconcile_last_at: Option<Instant>,
+    offline_playback: Option<ActiveOfflinePlayback>,
     pub seerr: Option<SeerrService>,
     pub seerr_init_error: Option<String>,
 
@@ -380,8 +381,10 @@ pub struct CrustyFinState {
     syncplay_playlist_item_id: Option<String>,
     syncplay_pending_local_item_id: Option<String>,
     syncplay_queue_last_update: Option<String>,
+    syncplay_queue_request_epoch: Arc<AtomicU64>,
     pending_syncplay_command: Option<SyncPlayCommand>,
     syncplay_command_epoch: Arc<AtomicU64>,
+    syncplay_command_scheduler: SyncPlayCommandScheduler,
     pub(crate) syncplay_command_lock: Arc<tokio::sync::Mutex<()>>,
     pub(crate) syncplay_server_time_offset_ms: i64,
     pub(crate) syncplay_clock_ready: bool,
@@ -542,6 +545,11 @@ pub struct CrustyFinState {
     next_removal_id: u64,
 }
 
+struct ActiveOfflinePlayback {
+    item_key: String,
+    server: DownloadPlaybackServer,
+}
+
 /// The app setting holding the interface language's code.
 const UI_LANGUAGE_KEY: &str = "ui_language";
 
@@ -560,6 +568,26 @@ impl CrustyFinState {
                     .expect("in-memory SQLite cache must always be constructible")
             }
         });
+        let (downloads_manager, downloads, downloads_error) =
+            match DownloadManager::new(cache.clone()) {
+                Ok(manager) => {
+                    let downloads = manager.snapshot();
+                    (Some(Arc::new(manager)), downloads, None)
+                }
+                Err(error) => {
+                    log::error!("Could not initialize encrypted downloads: {error:#}");
+                    (None, Vec::new(), Some(format!("{error:#}")))
+                }
+            };
+        let auto_remove_downloads_when_watched =
+            match cache.get_setting("auto_remove_downloads_when_watched") {
+                Ok(Some(value)) => value == "true",
+                Ok(None) => false,
+                Err(error) => {
+                    log::warn!("Could not read the auto-remove downloads setting: {error:#}");
+                    false
+                }
+            };
         let client_dev_id = cache.get_or_create_device_id();
         set_client_device_id(&client_dev_id);
         if let Some(lang) = cache
@@ -644,6 +672,13 @@ impl CrustyFinState {
         let mut state = Self {
             cache,
             jellyfin,
+            downloads,
+            downloads_error,
+            auto_remove_downloads_when_watched,
+            downloads_manager,
+            download_reconcile_running: false,
+            download_reconcile_last_at: None,
+            offline_playback: None,
             seerr,
             seerr_init_error,
             saved_servers,
@@ -654,8 +689,10 @@ impl CrustyFinState {
             syncplay_playlist_item_id: None,
             syncplay_pending_local_item_id: None,
             syncplay_queue_last_update: None,
+            syncplay_queue_request_epoch: Arc::new(AtomicU64::new(0)),
             pending_syncplay_command: None,
             syncplay_command_epoch: Arc::new(AtomicU64::new(0)),
+            syncplay_command_scheduler: SyncPlayCommandScheduler::default(),
             syncplay_command_lock: Arc::new(tokio::sync::Mutex::new(())),
             syncplay_server_time_offset_ms: 0,
             syncplay_clock_generation: 0,
@@ -886,12 +923,26 @@ impl CrustyFinState {
         let group_changed = self.syncplay_group.as_ref().map(|g| &g.group_id)
             != group.as_ref().map(|g| &g.group_id);
         self.syncplay_group = group.clone();
+        if group_changed {
+            if let Some(group) = group.as_ref() {
+                log::info!(
+                    "[SyncPlay] joined group_id={} name={}",
+                    group.group_id,
+                    group.group_name
+                );
+            } else {
+                log::info!("[SyncPlay] left group");
+            }
+        }
         if group_changed || group.is_none() {
             self.syncplay_item_id = None;
             self.syncplay_playlist_item_id = None;
             self.syncplay_pending_local_item_id = None;
             self.syncplay_queue_last_update = None;
             self.pending_syncplay_command = None;
+            self.syncplay_command_scheduler.reset();
+            self.syncplay_queue_request_epoch
+                .fetch_add(1, Ordering::Relaxed);
             self.syncplay_command_epoch.fetch_add(1, Ordering::Relaxed);
             self.syncplay_clock_generation = self.syncplay_clock_generation.wrapping_add(1);
             self.syncplay_clock_ready = false;
@@ -943,19 +994,51 @@ impl CrustyFinState {
                 }
             }
             let best_sample = samples.into_iter().min_by_key(|(delay, _)| *delay);
-            let _ = this.update(cx, |state, cx| {
+            let should_resync = this.update(cx, |state, cx| {
                 if state.syncplay_clock_generation != generation || state.syncplay_group.is_none() {
-                    return;
+                    return false;
                 }
-                if let Some((_, offset_ms)) = best_sample {
-                    state.syncplay_server_time_offset_ms = offset_ms;
+                let was_ready = state.syncplay_clock_ready;
+                match best_sample {
+                    Some((round_trip_ms, offset_ms)) => {
+                        state.syncplay_server_time_offset_ms = offset_ms;
+                        log::info!(
+                            "[SyncPlay] clock synchronized group_id={} offset_ms={} round_trip_ms={}",
+                            state
+                                .syncplay_group
+                                .as_ref()
+                                .map(|group| group.group_id.as_str())
+                                .unwrap_or_default(),
+                            offset_ms,
+                            round_trip_ms
+                        );
+                    }
+                    None if !was_ready => state.show_toast(
+                        tr("Could not synchronize SyncPlay timing; playback may be less accurate"),
+                        true,
+                        cx,
+                    ),
+                    None => {}
                 }
                 state.syncplay_clock_ready = true;
                 if let Some(command) = state.pending_syncplay_command.take() {
                     state.apply_syncplay_command(command, cx);
                 }
                 cx.notify();
+                true
             });
+            if matches!(should_resync, Ok(true)) {
+                cx.background_executor()
+                    .timer(Duration::from_secs(60))
+                    .await;
+                let _ = this.update(cx, |state, cx| {
+                    if state.syncplay_clock_generation == generation
+                        && state.syncplay_group.is_some()
+                    {
+                        state.syncplay_sync_server_clock(cx);
+                    }
+                });
+            }
         })
         .detach();
     }
@@ -1005,22 +1088,25 @@ impl CrustyFinState {
         }
     }
 
-    pub(crate) fn queue_local_item_for_syncplay(
+    pub(crate) fn queue_local_item_for_syncplay<F>(
         &mut self,
         item: &MediaItem,
         resume: bool,
+        on_queued: F,
         cx: &mut Context<Self>,
-    ) -> bool {
+    ) where
+        F: FnOnce(&mut Self, &mut Context<Self>) + Send + 'static,
+    {
         let Some(group) = self.syncplay_group.as_ref() else {
-            return true;
+            return;
         };
         let Some(item_session) = self.session_for_item(item) else {
             self.show_toast(tr("The server this title is on isn't connected"), true, cx);
-            return false;
+            return;
         };
         let Some(active_session) = self.active_session.as_ref() else {
             self.show_toast(tr("Connect to a server first"), true, cx);
-            return false;
+            return;
         };
         if item_session.user_id != active_session.user_id
             || !server_urls_equal(&item_session.server_url, &active_session.server_url)
@@ -1030,7 +1116,7 @@ impl CrustyFinState {
                 true,
                 cx,
             );
-            return false;
+            return;
         }
 
         let item_id = item.id.clone();
@@ -1047,14 +1133,20 @@ impl CrustyFinState {
         let group_id = group.group_id.clone();
         let jellyfin = self.jellyfin.clone();
         let command_lock = self.syncplay_command_lock.clone();
-        self.syncplay_item_id = Some(item_id.clone());
-        self.syncplay_playlist_item_id = None;
+        let queue_request_epoch = self
+            .syncplay_queue_request_epoch
+            .fetch_add(1, Ordering::Relaxed)
+            .wrapping_add(1);
+        let queue_request_epoch_source = self.syncplay_queue_request_epoch.clone();
         self.syncplay_pending_local_item_id = Some(item_id.clone());
         self.syncplay_command_epoch.fetch_add(1, Ordering::Relaxed);
         cx.spawn(async move |this, cx| {
             let queue_item_id = item_id.clone();
             let result = crate::tokio_rt::run_tokio(async move {
                 let _guard = command_lock.lock().await;
+                if queue_request_epoch_source.load(Ordering::Relaxed) != queue_request_epoch {
+                    return Ok(false);
+                }
                 jellyfin
                     .syncplay_set_queue(
                         &server_url,
@@ -1063,37 +1155,60 @@ impl CrustyFinState {
                         position_ticks,
                         &token,
                     )
-                    .await
+                    .await?;
+                Ok(true)
             })
             .await;
-            if let Err(error) = result {
-                let _ = this.update(cx, |state, cx| {
-                    if state.syncplay_group.as_ref().map(|group| &group.group_id) == Some(&group_id)
-                    {
+            let queued = this.update(cx, |state, cx| {
+                if state.syncplay_group.as_ref().map(|group| &group.group_id) != Some(&group_id)
+                    || state.syncplay_queue_request_epoch.load(Ordering::Relaxed)
+                        != queue_request_epoch
+                {
+                    return false;
+                }
+                match result {
+                    Ok(false) => false,
+                    Ok(true) => {
+                        on_queued(state, cx);
+                        true
+                    }
+                    Err(error) => {
                         if state.syncplay_pending_local_item_id.as_deref() == Some(item_id.as_str())
                         {
                             state.syncplay_pending_local_item_id = None;
                         }
-                        if state.syncplay_item_id.as_deref() == Some(item_id.as_str())
-                            && state.syncplay_playlist_item_id.is_none()
-                        {
-                            state.syncplay_item_id = None;
-                            state.syncplay_command_epoch.fetch_add(1, Ordering::Relaxed);
-                        }
+                        state.show_toast(
+                            trf(
+                                "SyncPlay failed: {}",
+                                &[&crate::backend::jellyfin::user_facing_error(&error)],
+                            ),
+                            true,
+                            cx,
+                        );
+                        false
                     }
+                }
+            });
+            if !matches!(queued, Ok(true)) {
+                return;
+            }
+            cx.background_executor().timer(Duration::from_secs(8)).await;
+            let _ = this.update(cx, |state, cx| {
+                if state.syncplay_group.as_ref().map(|group| &group.group_id) == Some(&group_id)
+                    && state.syncplay_queue_request_epoch.load(Ordering::Relaxed)
+                        == queue_request_epoch
+                    && state.syncplay_pending_local_item_id.as_deref() == Some(item_id.as_str())
+                {
+                    state.syncplay_pending_local_item_id = None;
                     state.show_toast(
-                        trf(
-                            "SyncPlay failed: {}",
-                            &[&crate::backend::jellyfin::user_facing_error(&error)],
-                        ),
+                        tr("SyncPlay queue update was not received; other devices may not switch"),
                         true,
                         cx,
                     );
-                });
-            }
+                }
+            });
         })
         .detach();
-        true
     }
 
     pub(crate) fn send_syncplay_command_for_item(
@@ -1133,8 +1248,7 @@ impl CrustyFinState {
         let group_id = group.group_id.clone();
         let jellyfin = self.jellyfin.clone();
         let command_lock = self.syncplay_command_lock.clone();
-        let position_ticks =
-            position_secs.map(|secs| (secs.max(0.0) * 10_000_000.0) as i64);
+        let position_ticks = position_secs.map(|secs| (secs.max(0.0) * 10_000_000.0) as i64);
         cx.spawn(async move |this, cx| {
             let result = crate::tokio_rt::run_tokio(async move {
                 let _guard = command_lock.lock().await;
@@ -1145,8 +1259,7 @@ impl CrustyFinState {
             .await;
             if let Err(error) = result {
                 let _ = this.update(cx, |state, cx| {
-                    if state.syncplay_group.as_ref().map(|group| &group.group_id)
-                        == Some(&group_id)
+                    if state.syncplay_group.as_ref().map(|group| &group.group_id) == Some(&group_id)
                     {
                         state.show_toast(
                             trf(
@@ -1200,6 +1313,14 @@ impl CrustyFinState {
         let jellyfin = self.jellyfin.clone();
         let server_time_offset_ms = self.syncplay_server_time_offset_ms;
         let position_ticks = (position_secs.max(0.0) * 10_000_000.0) as i64;
+        log::info!(
+            "[SyncPlay] reporting group_id={} status={} playlist_item_id={} position_ticks={} is_playing={}",
+            group.group_id,
+            if buffering { "buffering" } else { "ready" },
+            playlist_item_id,
+            position_ticks,
+            is_playing
+        );
         cx.spawn(async move |this, cx| {
             let result = crate::tokio_rt::run_tokio(async move {
                 jellyfin
@@ -1217,8 +1338,7 @@ impl CrustyFinState {
             .await;
             if let Err(error) = result {
                 let _ = this.update(cx, |state, cx| {
-                    if state.syncplay_group.as_ref().map(|group| &group.group_id)
-                        == Some(&group_id)
+                    if state.syncplay_group.as_ref().map(|group| &group.group_id) == Some(&group_id)
                     {
                         state.show_toast(
                             trf(
@@ -1524,9 +1644,19 @@ impl CrustyFinState {
             RemoteControlCommand::General(command) => {
                 self.apply_remote_general_command(command, cx)
             }
-            RemoteControlCommand::SyncPlay(command) => self.apply_syncplay_command(command, cx),
+            RemoteControlCommand::SyncPlay(command) => {
+                if self.syncplay_group.is_some() && self.syncplay_command_scheduler.accept(&command)
+                {
+                    self.apply_syncplay_command(command, cx);
+                }
+            }
             RemoteControlCommand::SyncPlayQueue(update) => {
                 self.apply_syncplay_queue_update(update, cx)
+            }
+            RemoteControlCommand::SyncPlayGroupChanged => {
+                if self.syncplay_group.is_some() {
+                    self.refresh_syncplay_groups(cx);
+                }
             }
             RemoteControlCommand::SyncPlayGroupError(message) => {
                 self.set_syncplay_group(None, cx);
@@ -1544,18 +1674,6 @@ impl CrustyFinState {
         if self.syncplay_group.is_none() {
             return;
         }
-        if let (Some(incoming), Some(current)) = (
-            update
-                .last_update
-                .as_deref()
-                .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok()),
-            self.syncplay_queue_last_update
-                .as_deref()
-                .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok()),
-        ) && incoming <= current
-        {
-            return;
-        }
         let item_changed = self.syncplay_item_id
             != update
                 .current_item
@@ -1571,6 +1689,31 @@ impl CrustyFinState {
             item_changed,
             playlist_item_changed,
         );
+        if syncplay_queue_update_is_stale(
+            update.last_update.as_deref(),
+            self.syncplay_queue_last_update.as_deref(),
+            should_apply,
+        ) {
+            return;
+        }
+        log::info!(
+            "[SyncPlay] queue update group_id={} reason={} item_id={} playlist_item_id={}",
+            self.syncplay_group
+                .as_ref()
+                .map(|group| group.group_id.as_str())
+                .unwrap_or_default(),
+            update.reason.as_deref().unwrap_or("unknown"),
+            update
+                .current_item
+                .as_ref()
+                .map(|item| item.item_id.as_str())
+                .unwrap_or_default(),
+            update
+                .current_item
+                .as_ref()
+                .and_then(|item| item.playlist_item_id.as_deref())
+                .unwrap_or_default()
+        );
         let reposition_current_item = matches!(
             update.reason.as_deref(),
             Some("NewPlaylist" | "SetCurrentItem" | "NextItem" | "PreviousItem")
@@ -1584,9 +1727,7 @@ impl CrustyFinState {
             .syncplay_pending_local_item_id
             .as_deref()
             .is_some_and(|item_id| Some(item_id) == queued_item_id);
-        if self.syncplay_pending_local_item_id.is_some()
-            && (locally_starting_item || update.current_item.is_none() || item_changed)
-        {
+        if locally_starting_item {
             self.syncplay_pending_local_item_id = None;
         }
         self.set_syncplay_queue_item(update.current_item.as_ref(), update.last_update, cx);
@@ -1622,11 +1763,11 @@ impl CrustyFinState {
             let position = request.start_position_ticks.max(0) as f64 / 10_000_000.0;
             if reposition_current_item {
                 if let Some(session) = self.active_pip_session.as_ref() {
-                    session.player.seek_absolute(position);
+                    PlaybackController::new(session.player.clone()).seek(position);
                 } else if let Some(view) = self.active_inbuilt_player.clone() {
                     let _ = view.update(cx, |view, _| {
                         if let Some(session) = view.media_session() {
-                            session.player.seek_absolute(position);
+                            PlaybackController::new(session.player.clone()).seek(position);
                         }
                     });
                 }
@@ -1666,6 +1807,7 @@ impl CrustyFinState {
             }
             return;
         };
+        let controller = PlaybackController::new(player);
         if let Some(playlist_item_id) = command.playlist_item_id.as_deref() {
             let active_playlist_item_id = self
                 .active_pip_session
@@ -1716,6 +1858,19 @@ impl CrustyFinState {
         let delay_ms = syncplay_command_delay_ms(when_ms, now, server_time_offset_ms);
         let position_ticks = command.position_ticks;
         let command_name = command.command;
+        let group_id = self
+            .syncplay_group
+            .as_ref()
+            .map(|group| group.group_id.clone())
+            .unwrap_or_default();
+        log::info!(
+            "[SyncPlay] command scheduled group_id={} command={} when={} delay_ms={} clock_offset_ms={}",
+            group_id,
+            command_name,
+            command.when.as_deref().unwrap_or("immediate"),
+            delay_ms,
+            server_time_offset_ms
+        );
 
         crate::tokio_rt::runtime().handle().spawn(async move {
             if delay_ms > 0 {
@@ -1733,25 +1888,31 @@ impl CrustyFinState {
                 when_ms,
                 server_now_ms,
             );
+            log::info!(
+                "[SyncPlay] executing group_id={} command={} position_secs={:?}",
+                group_id,
+                command_name,
+                position_secs
+            );
             if let Some(position) = position_secs
                 && matches!(command_name.as_str(), "Play" | "Unpause")
             {
-                player.seek_absolute(position);
+                controller.seek(position);
             }
             match command_name.as_str() {
-                "Play" | "Unpause" => player.set_paused(false),
+                "Play" | "Unpause" => controller.play(),
                 "Pause" => {
                     if let Some(position) = position_secs {
-                        player.seek_absolute(position);
+                        controller.seek(position);
                     }
-                    player.set_paused(true);
+                    controller.pause();
                 }
                 "Seek" => {
                     if let Some(position) = position_secs {
-                        player.seek_absolute(position);
+                        controller.seek(position);
                     }
                 }
-                "Stop" => player.set_paused(true),
+                "Stop" => controller.stop(),
                 _ => {}
             }
         });
@@ -1908,8 +2069,9 @@ impl CrustyFinState {
                         },
                         None,
                     )),
-                    RemotePlaystateCommand::Seek => seek_position_ticks
-                        .map(|ticks| ("Seek", Some(ticks as f64 / 10_000_000.0))),
+                    RemotePlaystateCommand::Seek => {
+                        seek_position_ticks.map(|ticks| ("Seek", Some(ticks as f64 / 10_000_000.0)))
+                    }
                     RemotePlaystateCommand::Rewind => {
                         Some(("Seek", Some(player.snapshot().position_secs - 10.0)))
                     }
@@ -1917,7 +2079,8 @@ impl CrustyFinState {
                         Some(("Seek", Some(player.snapshot().position_secs + 30.0)))
                     }
                     RemotePlaystateCommand::PreviousTrack => Some(("Seek", Some(0.0))),
-                    RemotePlaystateCommand::Stop | RemotePlaystateCommand::NextTrack => None,
+                    RemotePlaystateCommand::Stop => Some(("Stop", None)),
+                    RemotePlaystateCommand::NextTrack => None,
                 };
                 if let Some((syncplay_command, position)) = syncplay_command {
                     self.send_syncplay_command_for_item(
@@ -1927,6 +2090,7 @@ impl CrustyFinState {
                         cx,
                     );
                 }
+                return;
             }
             match command {
                 RemotePlaystateCommand::Pause => player.set_paused(true),
@@ -1948,9 +2112,18 @@ impl CrustyFinState {
         }
         if let Some(view) = self.active_inbuilt_player.clone() {
             if command == RemotePlaystateCommand::Stop {
-                cx.defer(move |app| {
-                    let _ = view.update(app, |view, cx| view.close_player(None, cx));
-                });
+                if self.syncplay_group.is_some() {
+                    let item = view.update(cx, |view, _| {
+                        view.media_session().map(|session| session.item.clone())
+                    });
+                    if let Some(item) = item {
+                        self.send_syncplay_command_for_item(&item, "Stop", None, cx);
+                    }
+                } else {
+                    cx.defer(move |app| {
+                        let _ = view.update(app, |view, cx| view.close_player(None, cx));
+                    });
+                }
             } else {
                 let _ = view.update(cx, |view, cx| {
                     view.apply_remote_playstate(command, seek_position_ticks, cx)
@@ -2028,6 +2201,9 @@ impl CrustyFinState {
         if self.active_view_id == "discover" {
             return ViewCategory::Discover;
         }
+        if self.active_view_id == "downloads" {
+            return ViewCategory::Downloads;
+        }
         if let Some(v) = self
             .library_views
             .iter()
@@ -2093,6 +2269,14 @@ impl CrustyFinState {
     fn tick_connectivity_monitor(&mut self, cx: &mut Context<Self>) {
         if !self.is_loading_content && !self.is_initializing && self.active_session.is_some() {
             self.tick_federation_members(crate::http::take_network_trouble(), cx);
+        }
+        if self.active_session.is_some()
+            && self.server_online
+            && self
+                .download_reconcile_last_at
+                .is_none_or(|last| last.elapsed() >= Duration::from_secs(5 * 60))
+        {
+            self.reconcile_downloads(cx);
         }
     }
 
@@ -2455,6 +2639,7 @@ impl CrustyFinState {
 
     pub fn sign_out(&mut self, cx: &mut Context<Self>) {
         self.content_generation = self.content_generation.wrapping_add(1);
+        self.offline_playback = None;
         self.stop_remote_control();
         if let Some(sess) = self.session_for_origin(None) {
             let jf = self.jellyfin.clone();
@@ -2502,6 +2687,7 @@ impl CrustyFinState {
         if self.active_session.is_none() || self.session_auth_failed {
             return;
         }
+        self.reconcile_downloads(cx);
         self.rebuild_federation_pool();
         let req_gen = self.content_generation;
         self.is_loading_content = true;
@@ -4326,7 +4512,452 @@ impl CrustyFinState {
             .state_for(origin.as_deref(), &id)
             .played
             .unwrap_or(false);
+        if played {
+            self.remove_download_for_item_if_watched(&item, cx);
+        }
         self.write_copies(&item, server, &id, UserChange::Watched(played), false, cx);
+    }
+
+    pub fn download_for_item(&self, item: &MediaItem) -> Option<&OfflineDownload> {
+        let session = self.session_for_item(item)?;
+        let id = DownloadManager::id_for(&session.server_url, &session.user_id, &item.id);
+        self.downloads.iter().find(|download| download.id == id)
+    }
+
+    fn download_id_for_source(
+        &self,
+        item: &MediaItem,
+        source: Option<&crate::backend::models::MediaSourceItem>,
+    ) -> Option<String> {
+        let origin = source
+            .and_then(|source| source.origin_server_id.as_deref())
+            .or(item.origin_server_id.as_deref());
+        let session = self.session_for_origin(origin)?;
+        let expected_user = source
+            .and_then(|source| source.origin_user_id.as_ref())
+            .or(item.origin_user_id.as_ref());
+        if expected_user.is_some_and(|user_id| user_id != &session.user_id) {
+            return None;
+        }
+        let item_id = source
+            .and_then(|source| source.origin_item_id.as_deref())
+            .filter(|id| !id.is_empty())
+            .unwrap_or(&item.id);
+        Some(DownloadManager::id_for(
+            &session.server_url,
+            &session.user_id,
+            item_id,
+        ))
+    }
+
+    pub(crate) fn completed_download_id_for_item(
+        &self,
+        item: &MediaItem,
+        source_override: Option<&SourceKey>,
+    ) -> Option<String> {
+        let manager = self.downloads_manager.as_ref()?;
+        let sources = item.media_sources.as_deref().unwrap_or_default();
+        let mut candidate_ids = Vec::new();
+        if let Some(source) =
+            source_override.and_then(|key| sources.iter().find(|s| s.matches(key)))
+            && let Some(id) = self.download_id_for_source(item, Some(source))
+        {
+            candidate_ids.push(id);
+        }
+        if let Some(id) = self.download_id_for_source(item, None) {
+            candidate_ids.push(id);
+        }
+        for source in sources {
+            if let Some(id) = self.download_id_for_source(item, Some(source))
+                && !candidate_ids.contains(&id)
+            {
+                candidate_ids.push(id);
+            }
+        }
+        candidate_ids.into_iter().find(|id| {
+            manager
+                .find(id)
+                .is_some_and(|download| download.status == DownloadStatus::Complete)
+        })
+    }
+
+    pub fn play_download(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.active_session.is_none() {
+            self.show_toast(tr("Connect to a server first"), true, cx);
+            return;
+        }
+        let Some(manager) = self.downloads_manager.clone() else {
+            self.show_toast(tr("Encrypted downloads are unavailable"), true, cx);
+            return;
+        };
+        let Some(download) = manager.find(id) else {
+            self.show_toast(tr("Download no longer exists"), true, cx);
+            return;
+        };
+        if download.status != DownloadStatus::Complete {
+            self.show_toast(tr("This download is not ready to play"), true, cx);
+            return;
+        }
+        let server = match manager.start_playback_server(id) {
+            Ok(server) => server,
+            Err(error) => {
+                self.show_toast(
+                    trf(
+                        "Could not play encrypted download: {}",
+                        &[&format!("{error:#}")],
+                    ),
+                    true,
+                    cx,
+                );
+                return;
+            }
+        };
+        let item = download.media_item();
+        self.offline_playback = Some(ActiveOfflinePlayback {
+            item_key: item.ui_key(),
+            server,
+        });
+        self.play_item(item, None, None, None, false, cx);
+    }
+
+    pub fn start_download(&mut self, item: MediaItem, cx: &mut Context<Self>) {
+        let Some(session) = self.session_for_item(&item) else {
+            self.show_toast(tr("The server this title is on isn't connected"), true, cx);
+            return;
+        };
+        let Some(manager) = self.downloads_manager.clone() else {
+            self.show_toast(
+                trf(
+                    "Encrypted downloads are unavailable: {}",
+                    &[&self.downloads_error.as_deref().unwrap_or("unknown error")],
+                ),
+                true,
+                cx,
+            );
+            return;
+        };
+        let (id, should_start) = match manager.queue_item(&item, &session) {
+            Ok(result) => result,
+            Err(error) => {
+                self.show_toast(
+                    trf("Could not queue download: {}", &[&format!("{error:#}")]),
+                    true,
+                    cx,
+                );
+                return;
+            }
+        };
+        self.refresh_downloads();
+        cx.notify();
+        if should_start {
+            self.run_download(id, session, manager, cx);
+        }
+    }
+
+    pub fn toggle_season_downloads(&mut self, items: &[MediaItem], cx: &mut Context<Self>) {
+        if items.is_empty() {
+            return;
+        }
+
+        let active_ids: Vec<String> = items
+            .iter()
+            .filter_map(|item| self.download_for_item(item))
+            .filter(|download| download.status.is_active())
+            .map(|download| download.id.clone())
+            .collect();
+        if !active_ids.is_empty() {
+            for id in active_ids {
+                self.cancel_download(&id, cx);
+            }
+            return;
+        }
+
+        let pending_items: Vec<MediaItem> = items
+            .iter()
+            .filter(|item| {
+                !self
+                    .download_for_item(item)
+                    .is_some_and(|download| download.status == DownloadStatus::Complete)
+            })
+            .cloned()
+            .collect();
+        if pending_items.is_empty() {
+            self.select_nav_view("downloads", cx);
+            return;
+        }
+        for item in pending_items {
+            self.start_download(item, cx);
+        }
+    }
+
+    pub fn cancel_download(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(manager) = self.downloads_manager.clone() else {
+            return;
+        };
+        match manager.cancel(id) {
+            Ok(true) => {
+                self.refresh_downloads();
+                cx.notify();
+            }
+            Ok(false) => {}
+            Err(error) => self.show_toast(
+                trf("Could not cancel download: {}", &[&format!("{error:#}")]),
+                true,
+                cx,
+            ),
+        }
+    }
+
+    pub fn remove_download(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(manager) = self.downloads_manager.clone() else {
+            return;
+        };
+        match manager.remove(id) {
+            Ok(_) => {
+                self.refresh_downloads();
+                cx.notify();
+            }
+            Err(error) => self.show_toast(
+                trf("Could not remove download: {}", &[&format!("{error:#}")]),
+                true,
+                cx,
+            ),
+        }
+    }
+
+    pub fn retry_download(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(manager) = self.downloads_manager.clone() else {
+            return;
+        };
+        let Some(record) = manager.find(id) else {
+            return;
+        };
+        let Some(session) = self
+            .session_for_origin(record.origin_server_id.as_deref())
+            .filter(|session| {
+                session.user_id == record.user_id
+                    && server_urls_equal(&session.server_url, &record.server_url)
+            })
+        else {
+            self.show_toast(tr("Connect to this server to retry the download"), true, cx);
+            return;
+        };
+        match manager.retry(id) {
+            Ok(true) => {
+                self.refresh_downloads();
+                cx.notify();
+                self.run_download(id.to_owned(), session, manager, cx);
+            }
+            Ok(false) => {}
+            Err(error) => self.show_toast(
+                trf("Could not retry download: {}", &[&format!("{error:#}")]),
+                true,
+                cx,
+            ),
+        }
+    }
+
+    pub fn set_auto_remove_downloads_when_watched(
+        &mut self,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.auto_remove_downloads_when_watched == enabled {
+            return;
+        }
+        self.auto_remove_downloads_when_watched = enabled;
+        if let Err(error) = self.cache.set_setting(
+            "auto_remove_downloads_when_watched",
+            if enabled { "true" } else { "false" },
+        ) {
+            self.show_toast(
+                trf(
+                    "Could not save download settings: {}",
+                    &[&format!("{error:#}")],
+                ),
+                true,
+                cx,
+            );
+        }
+        cx.notify();
+    }
+
+    fn refresh_downloads(&mut self) {
+        if let Some(manager) = &self.downloads_manager {
+            self.downloads = manager.snapshot();
+        }
+    }
+
+    fn reconcile_downloads(&mut self, cx: &mut Context<Self>) {
+        if self.download_reconcile_running || self.offline_playback.is_some() {
+            return;
+        }
+        let Some(manager) = self.downloads_manager.clone() else {
+            return;
+        };
+
+        let mut sessions = self.active_session.iter().cloned().collect::<Vec<_>>();
+        sessions.extend(self.saved_profiles.iter().cloned());
+        let candidates = manager
+            .snapshot()
+            .into_iter()
+            .filter(|download| download.status == DownloadStatus::Complete)
+            .filter_map(|download| {
+                let session = sessions
+                    .iter()
+                    .find(|session| {
+                        session.user_id == download.user_id
+                            && server_urls_equal(&session.server_url, &download.server_url)
+                    })?
+                    .clone();
+                Some((download, session))
+            })
+            .collect::<Vec<_>>();
+        if candidates.is_empty() {
+            return;
+        }
+
+        self.download_reconcile_running = true;
+        self.download_reconcile_last_at = Some(Instant::now());
+        let jellyfin = self.jellyfin.clone();
+        let manager_for_checks = manager.clone();
+        cx.spawn(async move |this, cx| {
+            let results = crate::tokio_rt::run_tokio(async move {
+                use futures::StreamExt;
+                futures::stream::iter(candidates)
+                    .map(|(download, session)| {
+                        let jellyfin = jellyfin.clone();
+                        let manager = manager_for_checks.clone();
+                        async move {
+                            let id = download.id.clone();
+                            let result = manager
+                                .reconcile_download(
+                                    &jellyfin,
+                                    &id,
+                                    &session.server_url,
+                                    &session.user_id,
+                                    &session.token,
+                                )
+                                .await;
+                            (id, session, result)
+                        }
+                    })
+                    .buffer_unordered(4)
+                    .collect::<Vec<_>>()
+                    .await
+            })
+            .await;
+
+            let _ = this.update(cx, |state, cx| {
+                state.download_reconcile_running = false;
+                let mut requeued = Vec::new();
+                for (id, session, result) in results {
+                    match result {
+                        Ok(true) => requeued.push((id, session)),
+                        Ok(false) => {}
+                        Err(error) => {
+                            log::warn!("Could not reconcile offline download {id}: {error:#}");
+                        }
+                    }
+                }
+                state.refresh_downloads();
+                for (id, session) in requeued {
+                    state.run_download(id, session, manager.clone(), cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn run_download(
+        &mut self,
+        id: String,
+        session: JellyfinSession,
+        manager: Arc<DownloadManager>,
+        cx: &mut Context<Self>,
+    ) {
+        let jellyfin = self.jellyfin.clone();
+        let manager_for_progress = manager.clone();
+        let progress_id = id.clone();
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(350))
+                    .await;
+                let status = manager_for_progress.find(&progress_id).map(|r| r.status);
+                let _ = this.update(cx, |state, cx| {
+                    state.refresh_downloads();
+                    cx.notify();
+                });
+                if !status.is_some_and(DownloadStatus::is_active) {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        cx.spawn(async move |this, cx| {
+            let download_id = id.clone();
+            let manager_for_download = manager.clone();
+            let result = crate::tokio_rt::run_tokio(async move {
+                manager_for_download
+                    .download(
+                        &jellyfin,
+                        &download_id,
+                        &session.server_url,
+                        &session.user_id,
+                        &session.token,
+                    )
+                    .await
+            })
+            .await;
+            let error_message = result
+                .as_ref()
+                .err()
+                .map(|error| crate::backend::jellyfin::user_facing_error(error));
+            if let Some(message) = &error_message
+                && let Err(error) = manager.fail(&id, message.clone())
+            {
+                log::error!("Could not persist failed download state: {error:#}");
+            }
+            let _ = this.update(cx, |state, cx| {
+                state.refresh_downloads();
+                if let Some(message) = error_message {
+                    state.show_toast(trf("Download failed: {}", &[&message]), true, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn remove_download_for_item_if_watched(&mut self, item: &MediaItem, cx: &mut Context<Self>) {
+        if !self.auto_remove_downloads_when_watched {
+            return;
+        }
+        let Some(session) = self.session_for_item(item) else {
+            return;
+        };
+        let id = DownloadManager::id_for(&session.server_url, &session.user_id, &item.id);
+        let Some(manager) = self.downloads_manager.clone() else {
+            return;
+        };
+        match manager.remove_if_complete(&id) {
+            Ok(true) => {
+                self.refresh_downloads();
+                cx.notify();
+            }
+            Ok(false) => {}
+            Err(error) => self.show_toast(
+                trf(
+                    "Could not remove watched download: {}",
+                    &[&format!("{error:#}")],
+                ),
+                true,
+                cx,
+            ),
+        }
     }
 
     pub fn toggle_favorite(&mut self, item: MediaItem, cx: &mut Context<Self>) {
@@ -4349,6 +4980,7 @@ impl CrustyFinState {
 
     fn mirror_completed(&mut self, item: &MediaItem, cx: &mut Context<Self>) {
         let server = item.origin_server_id.as_deref().unwrap_or_default();
+        self.remove_download_for_item_if_watched(item, cx);
         self.apply_user_change(server, &item.id, UserChange::Watched(true));
         self.write_copies(item, server, &item.id, UserChange::Watched(true), true, cx);
     }
@@ -4511,6 +5143,22 @@ impl CrustyFinState {
         resume: bool,
         cx: &mut Context<Self>,
     ) {
+        let item_key = item.ui_key();
+        if self
+            .offline_playback
+            .as_ref()
+            .is_some_and(|offline| offline.item_key != item_key)
+        {
+            self.offline_playback = None;
+        }
+        if self.offline_playback.is_none()
+            && self.syncplay_group.is_none()
+            && let Some(download_id) =
+                self.completed_download_id_for_item(&item, source_override.as_ref())
+        {
+            self.play_download(&download_id, cx);
+            return;
+        }
         if self.active_session.is_none() {
             self.show_toast(tr("Connect to a server first"), true, cx);
             return;
@@ -4741,6 +5389,14 @@ impl CrustyFinState {
         if completed && self.session_for_item(&sess_info.item).is_some() {
             self.mirror_completed(&sess_info.item, cx);
         }
+        let was_offline_playback = self
+            .offline_playback
+            .as_ref()
+            .is_some_and(|offline| offline.server.url == sess_info.stream_url);
+        if was_offline_playback {
+            self.offline_playback = None;
+            self.reconcile_downloads(cx);
+        }
 
         let Some(stop_fut) = sess_info.reporter.stop_future(pos_secs) else {
             if refresh_after_stop {
@@ -4907,6 +5563,7 @@ impl CrustyFinState {
         bool,
         String,
         MediaItem,
+        bool,
     )> {
         self.build_inbuilt_playback_request_with_mode(
             item,
@@ -4932,6 +5589,7 @@ impl CrustyFinState {
         bool,
         String,
         MediaItem,
+        bool,
     )> {
         let (target, sess) = self.playback_target(item, source_override)?;
         let item = &target;
@@ -5066,12 +5724,24 @@ impl CrustyFinState {
             None
         };
 
-        let stream_url = crate::backend::normalizer::build_stream_url_with_options(
-            &sess.server_url,
-            &item.id,
-            resolved_source_id.as_deref(),
-            is_audio,
-        );
+        let is_downloaded = self
+            .offline_playback
+            .as_ref()
+            .is_some_and(|offline| offline.item_key == item.ui_key());
+        let stream_url = if is_downloaded {
+            self.offline_playback
+                .as_ref()
+                .map(|offline| offline.server.url.clone())?
+        } else {
+            {
+                crate::backend::normalizer::build_stream_url_with_options(
+                    &sess.server_url,
+                    &item.id,
+                    resolved_source_id.as_deref(),
+                    is_audio,
+                )
+            }
+        };
 
         let start_secs = if resume {
             item.playback_position_seconds
@@ -5089,7 +5759,9 @@ impl CrustyFinState {
             item.title.clone()
         };
 
-        let method_label = if is_audio {
+        let method_label = if is_downloaded {
+            tr("Downloaded Copy").to_string()
+        } else if is_audio {
             "DirectPlay (Audio Stream)".to_string()
         } else {
             "DirectPlay".to_string()
@@ -5116,7 +5788,14 @@ impl CrustyFinState {
             initial_muted: audio_only && self.music_muted,
         };
         let is_local = is_probable_local_url(&sess.server_url);
-        Some((req, resolved_source_id, is_local, method_label, target))
+        Some((
+            req,
+            resolved_source_id,
+            is_local,
+            method_label,
+            target,
+            is_downloaded,
+        ))
     }
 
     pub fn play_music_queue(
@@ -5233,7 +5912,7 @@ impl CrustyFinState {
         let Some(track) = queue.get(idx).cloned() else {
             return;
         };
-        let Some((req, resolved_source_id, _, _, played)) = self
+        let Some((req, resolved_source_id, _, _, played, _)) = self
             .build_inbuilt_playback_request_with_mode(
                 &track,
                 source_override.as_ref(),
@@ -5548,6 +6227,36 @@ impl CrustyFinState {
             !syncplay_queue_item && live.is_none() && self.syncplay_group.is_some();
         if starts_syncplay_queue {
             mpv_cfg.playback_mode = PlaybackEngineMode::Inbuilt;
+            if mpv_runner::find_libmpv_library().is_none() {
+                self.active_modal = Some(ActiveModal::Settings(SettingsTab::Engine));
+                self.show_toast(
+                    tr("Inbuilt player engine (libmpv) not installed — install it or switch to System Player in Engine settings"),
+                    true,
+                    cx,
+                );
+                return;
+            }
+            let queued_item = item.clone();
+            self.queue_local_item_for_syncplay(
+                &queued_item,
+                resume,
+                move |state, cx| {
+                    state.spawn_mpv_for_item(
+                        item,
+                        source_override,
+                        audio_override,
+                        subtitle_override,
+                        resume,
+                        prefs,
+                        mpv_cfg,
+                        live,
+                        true,
+                        cx,
+                    );
+                },
+                cx,
+            );
+            return;
         }
         // A Live TV stream plays from where the server opened it, from "now", and its reports
         // name the stream so the server can close the tuner afterwards.
@@ -5578,13 +6287,6 @@ impl CrustyFinState {
                 );
                 return;
             }
-            if !syncplay_queue_item
-                && live.is_none()
-                && self.syncplay_group.is_some()
-                && !self.queue_local_item_for_syncplay(&item, resume, cx)
-            {
-                return;
-            }
             self.shutdown_active_music_session(cx);
             if let Some(prev_player) = self.active_inbuilt_player.take()
                 && let Some((prev_sess, live_snap)) =
@@ -5595,8 +6297,8 @@ impl CrustyFinState {
             if self.active_pip_session.is_some() || self.active_pip_window.is_some() {
                 self.close_active_pip_window(true, cx);
             }
-            let Some((mut req, resolved_source_id, is_local, method_label, _)) = self
-                .build_inbuilt_playback_request(
+            let Some((mut req, resolved_source_id, is_local, method_label, _, is_downloaded)) =
+                self.build_inbuilt_playback_request(
                     &item,
                     source_override.as_ref(),
                     audio_override,
@@ -5604,6 +6306,11 @@ impl CrustyFinState {
                     resume,
                 )
             else {
+                self.show_toast(
+                    tr("Could not build a playback request for this item"),
+                    true,
+                    cx,
+                );
                 return;
             };
             use_live(&mut req);
@@ -5625,6 +6332,7 @@ impl CrustyFinState {
                         source_id: resolved_source_id,
                         stream_url,
                         stream_method_label: method_label,
+                        is_downloaded,
                         server_is_local: is_local,
                         title,
                         reporter,
@@ -5647,7 +6355,7 @@ impl CrustyFinState {
 
         let mpv_cfg = self.mpv_settings.clone();
         self.shutdown_active_music_session(cx);
-        let Some((mut req, resolved_source_id, _, _, _)) = self.build_inbuilt_playback_request(
+        let Some((mut req, resolved_source_id, _, _, _, _)) = self.build_inbuilt_playback_request(
             &item,
             source_override.as_ref(),
             audio_override,
@@ -5675,6 +6383,7 @@ impl CrustyFinState {
         );
         let played_item = item.clone();
         let server = item.origin_server_id.clone().unwrap_or_default();
+        let offline_stream_url = stream_url.clone();
 
         self.show_toast(
             trf("Launching external player for “{}”", &[&title]),
@@ -5795,6 +6504,11 @@ impl CrustyFinState {
                                         &item_id,
                                         pos_secs.round() as i64,
                                     );
+                                    if state.offline_playback.as_ref().is_some_and(|offline| {
+                                        offline.server.url == offline_stream_url
+                                    }) {
+                                        state.offline_playback = None;
+                                    }
                                     if completed {
                                         state.mirror_completed(&played_item, cx);
                                     }
@@ -6527,6 +7241,11 @@ mod tests {
             false,
             false
         ));
+        assert!(syncplay_queue_update_requires_playback(
+            Some("Queue"),
+            true,
+            false
+        ));
         assert!(!syncplay_queue_update_requires_playback(
             Some("MoveItem"),
             false,
@@ -6543,6 +7262,31 @@ mod tests {
             false
         ));
         assert!(syncplay_queue_update_requires_playback(None, false, true));
+    }
+
+    #[test]
+    fn syncplay_queue_updates_allow_same_timestamp_item_transitions() {
+        let same = "2026-12-24T12:00:00.000Z";
+        assert!(syncplay_queue_update_is_stale(
+            Some(same),
+            Some(same),
+            false
+        ));
+        assert!(!syncplay_queue_update_is_stale(
+            Some(same),
+            Some(same),
+            true
+        ));
+        assert!(syncplay_queue_update_is_stale(
+            Some("2026-12-24T11:59:59.999Z"),
+            Some(same),
+            true
+        ));
+        assert!(!syncplay_queue_update_is_stale(
+            Some("2026-12-24T12:00:00.001Z"),
+            Some(same),
+            false
+        ));
     }
 
     fn sample_item(

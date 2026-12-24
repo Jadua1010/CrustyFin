@@ -1,5 +1,5 @@
-use std::cell::Cell;
 use crate::i18n::{tr, trf};
+use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -20,11 +20,10 @@ use crate::ui::components::{
     catalog_shows::render_shows_catalog,
     catalog_youtube::render_youtube_catalog,
     context_menu::{render_context_menu, render_text_input_context_menu},
-    continue_watching::{
-        render_continue_watching, render_continue_watching_only, render_next_up,
-    },
+    continue_watching::{render_continue_watching, render_continue_watching_only, render_next_up},
     details_page::render_details_page,
     discover_page::{SeerrPage, render_details_dialog},
+    downloads_page::render_downloads_page,
     hero_banner::{render_hero_backdrop, render_hero_banner, render_hero_foreground_sized},
     inbuilt_player_view::bounds_fraction_x,
     music_player_bar::{
@@ -45,7 +44,7 @@ use crate::ui::theme::{
     self, AmbientPagePalette, DisplayMetrics, colors, hover_pill_layer, lerp_hsla, radii,
 };
 use crate::ui::transitions;
-use crate::ui::widgets::media_card::render_poster_card_scaled;
+use crate::ui::widgets::media_card::render_poster_card_scaled_with_download;
 use crate::ui::widgets::text_input::{self, TextInput, TextInputEvent};
 use crate::ui::widgets::window_frame;
 
@@ -508,11 +507,9 @@ impl CrustyFinApp {
                 ActiveModal::Settings(tab) => {
                     MountedModal::Settings(cx.new(|cx| SettingsModal::new(st, tab, cx)))
                 }
-                ActiveModal::QuickSearch => {
-                    MountedModal::QuickSearch(cx.new(|cx| {
-                        QuickSearchModal::new(st, seerr_page.clone(), cx)
-                    }))
-                }
+                ActiveModal::QuickSearch => MountedModal::QuickSearch(
+                    cx.new(|cx| QuickSearchModal::new(st, seerr_page.clone(), cx)),
+                ),
                 ActiveModal::ServerDashboard => {
                     MountedModal::ServerDashboard(cx.new(|cx| ServerDashboardModal::new(st, cx)))
                 }
@@ -1210,11 +1207,10 @@ impl Render for CrustyFinApp {
         );
         let show_details = state.selected_media_for_details.is_some();
         let details_open = show_details || self.is_discover_details_open(cx);
-        let playback_active = state.active_inbuilt_player.is_some()
-            || !state.active_external_sessions.is_empty();
-        let should_play_menu_music = state.music_mode == MusicMode::StartupAndMenu
-            && !details_open
-            && !playback_active;
+        let playback_active =
+            state.active_inbuilt_player.is_some() || !state.active_external_sessions.is_empty();
+        let should_play_menu_music =
+            state.music_mode == MusicMode::StartupAndMenu && !details_open && !playback_active;
         if should_play_menu_music != self.menu_music_active {
             self.menu_music_active = should_play_menu_music;
             let result = if should_play_menu_music {
@@ -1251,6 +1247,7 @@ impl Render for CrustyFinApp {
             ViewCategory::LiveTv => state.live_tv_loading,
             ViewCategory::Other => state.active_custom_loading(),
             ViewCategory::Discover => false,
+            ViewCategory::Downloads => false,
         };
         let in_music_drill = active_cat == ViewCategory::Music && state.music_drill_title.is_some();
         let home_prefs = state.home_prefs.normalized();
@@ -1709,6 +1706,7 @@ impl Render for CrustyFinApp {
                                                 tr("Recently Added Movies"),
                                                 "rec-mov",
                                                 &state.recently_added_movies,
+                                                state,
                                                 entity.clone(),
                                                 &self.rec_mov_scroll,
                                                 &metrics,
@@ -1721,6 +1719,7 @@ impl Render for CrustyFinApp {
                                                 tr("Recently Added Shows"),
                                                 "rec-shw",
                                                 &state.recently_added_shows,
+                                                state,
                                                 entity.clone(),
                                                 &self.rec_shw_scroll,
                                                 &metrics,
@@ -1733,6 +1732,7 @@ impl Render for CrustyFinApp {
                                                 tr("Recently Added"),
                                                 "rec-all",
                                                 &state.recently_added,
+                                                state,
                                                 entity.clone(),
                                                 &self.rec_all_scroll,
                                                 &metrics,
@@ -1774,6 +1774,11 @@ impl Render for CrustyFinApp {
                                     .map(|page| page.clone().into_any_element())
                                     .unwrap_or_else(|| div().into_any_element()),
                             ),
+                            ViewCategory::Downloads => scroll_body.child(render_downloads_page(
+                                state,
+                                entity.clone(),
+                                &metrics,
+                            )),
                             ViewCategory::Movies => scroll_body.child(render_movies_catalog(
                                 state,
                                 entity.clone(),
@@ -2263,15 +2268,13 @@ fn render_playlists_view(
                         .flex()
                         .flex_col()
                         .gap(px(16.0 * metrics.scale))
-                        .child(
-                            div().flex().items_center().child(
-                                crate::ui::components::loading_skeleton::status_loading_pill(
-                                    "pl-sync-pill",
-                                    tr("Loading Playlists...").to_string(),
-                                    metrics.scale,
-                                ),
+                        .child(div().flex().items_center().child(
+                            crate::ui::components::loading_skeleton::status_loading_pill(
+                                "pl-sync-pill",
+                                tr("Loading Playlists...").to_string(),
+                                metrics.scale,
                             ),
-                        )
+                        ))
                         .child(
                             crate::ui::components::loading_skeleton::render_poster_grid_skeleton(
                                 "pl-skel", metrics, 2,
@@ -2299,7 +2302,7 @@ fn render_playlists_view(
             } else {
                 col.child(div().grid().grid_cols(cols).gap(px(gap)).children(
                     state.playlists_catalog.iter().map(|pl| {
-                        render_poster_card_scaled(
+                        render_poster_card_scaled_with_download(
                             pl,
                             "pl-view",
                             None,
@@ -2307,6 +2310,7 @@ fn render_playlists_view(
                             card_title_px,
                             card_sub_px,
                             metrics.scale,
+                            state,
                             entity.clone(),
                         )
                     }),

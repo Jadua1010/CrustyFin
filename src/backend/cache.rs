@@ -15,7 +15,10 @@ const HIDDEN_NEXT_UP_KEY: &str = "next_up_hidden.v1";
 const PIP_PLACEMENT_KEY: &str = "pip_window.v1";
 
 fn is_sensitive_setting_key(key: &str) -> bool {
-    matches!(key, "active_session" | "seerr_session_cookie")
+    matches!(
+        key,
+        "active_session" | "seerr_session_cookie" | "download_encryption_key"
+    )
 }
 
 #[cfg(target_os = "windows")]
@@ -1244,7 +1247,10 @@ impl CacheManager {
             }
         }
 
-        match (self.get_startup_sound_enabled(), self.get_menu_music_enabled()) {
+        match (
+            self.get_startup_sound_enabled(),
+            self.get_menu_music_enabled(),
+        ) {
             (true, true) => MusicMode::StartupAndMenu,
             (true, false) => MusicMode::StartupOnly,
             (false, true) => MusicMode::StartupAndMenu,

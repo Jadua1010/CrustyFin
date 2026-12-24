@@ -641,6 +641,7 @@ pub enum PersonFilter<'a> {
 
 pub struct JellyfinService {
     client: reqwest::Client,
+    download_client: reqwest::Client,
 }
 
 /// Short, user-facing description of a network failure (the full chain goes to the log).
@@ -726,6 +727,7 @@ impl JellyfinService {
     pub fn new() -> Self {
         Self {
             client: crate::http::build_api_client(Some(Duration::from_secs(20))),
+            download_client: crate::http::build_api_client(None),
         }
     }
 
@@ -1527,6 +1529,18 @@ impl JellyfinService {
         item_id: &str,
         token: &str,
     ) -> Result<serde_json::Value> {
+        self.get_item_details_if_exists(server_url, user_id, item_id, token)
+            .await?
+            .context("Jellyfin item no longer exists")
+    }
+
+    pub async fn get_item_details_if_exists(
+        &self,
+        server_url: &str,
+        user_id: &str,
+        item_id: &str,
+        token: &str,
+    ) -> Result<Option<serde_json::Value>> {
         let url = format!(
             "{}/Users/{}/Items/{}?Fields=Overview,Genres,MediaStreams,MediaSources,ProductionLocations,OriginalTitle,CommunityRating,OfficialRating,PrimaryImageAspectRatio,UserData,AlbumArtist,DateCreated,PremiereDate,People,Studios,Taglines,Chapters,BackdropImageTags,ParentBackdropItemId,ParentBackdropImageTags,ParentLogoItemId,ParentLogoImageTag,ParentThumbItemId,ParentThumbImageTag,SeriesThumbImageTag,ImageTags,ProviderIds",
             server_url.trim_end_matches('/'),
@@ -1539,11 +1553,40 @@ impl JellyfinService {
             .headers(Self::auth_headers(server_url, Some(token)))
             .send_tracked()
             .await?;
+        if resp.status() == reqwest::StatusCode::NOT_FOUND
+            || resp.status() == reqwest::StatusCode::GONE
+        {
+            return Ok(None);
+        }
         if !resp.status().is_success() {
             anyhow::bail!("Failed to fetch item details: HTTP {}", resp.status());
         }
         let data: serde_json::Value = resp.json().await?;
-        Ok(data)
+        Ok(Some(data))
+    }
+
+    /// Stream the original item file for encrypted offline storage.
+    pub async fn download_item(
+        &self,
+        server_url: &str,
+        item_id: &str,
+        token: &str,
+    ) -> Result<reqwest::Response> {
+        let url = format!(
+            "{}/Items/{}/Download",
+            server_url.trim_end_matches('/'),
+            crate::backend::normalizer::encode_path_segment(item_id)
+        );
+        let response = self
+            .download_client
+            .get(&url)
+            .headers(Self::auth_headers(server_url, Some(token)))
+            .send_tracked()
+            .await?;
+        if !response.status().is_success() {
+            anyhow::bail!("Download failed: HTTP {}", response.status());
+        }
+        Ok(response)
     }
 
     /// Fetch seasons for a show
@@ -2003,6 +2046,7 @@ impl JellyfinService {
         let (endpoint, body) = match command {
             "Pause" => ("/SyncPlay/Pause", serde_json::json!({})),
             "Unpause" => ("/SyncPlay/Unpause", serde_json::json!({})),
+            "Stop" => ("/SyncPlay/Stop", serde_json::json!({})),
             "Seek" => (
                 "/SyncPlay/Seek",
                 serde_json::json!({ "PositionTicks": position_ticks.unwrap_or_default().max(0) }),

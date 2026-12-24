@@ -8,7 +8,7 @@ use crate::ui::app_state::{
 use crate::ui::icons::{IconName, icon};
 use crate::ui::theme::{DisplayMetrics, colors, hover_pill_layer, lerp_hsla, radii};
 use crate::ui::transitions;
-use crate::ui::widgets::media_card::render_poster_card_scaled;
+use crate::ui::widgets::media_card::render_poster_card_scaled_with_download;
 
 pub fn render_movies_catalog(
     state: &CrustyFinState,
@@ -226,7 +226,7 @@ pub fn render_movies_catalog(
                     cols,
                     18.,
                     |i| {
-                        render_poster_card_scaled(
+                        render_poster_card_scaled_with_download(
                             filtered[i],
                             "mov",
                             None,
@@ -234,6 +234,7 @@ pub fn render_movies_catalog(
                             card_title_px,
                             card_sub_px,
                             ui_scale,
+                            state,
                             entity.clone(),
                         )
                         .into_any_element()
@@ -900,7 +901,7 @@ pub fn render_custom_collection_catalog(
                     cols,
                     18.,
                     |i| {
-                        render_poster_card_scaled(
+                        render_poster_card_scaled_with_download(
                             filtered[i],
                             "cust",
                             None,
@@ -908,6 +909,7 @@ pub fn render_custom_collection_catalog(
                             card_title_px,
                             card_sub_px,
                             ui_scale,
+                            state,
                             entity.clone(),
                         )
                         .into_any_element()

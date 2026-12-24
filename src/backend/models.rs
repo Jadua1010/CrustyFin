@@ -1051,7 +1051,7 @@ impl SeasonItem {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MediaItem {
     #[serde(default)]
@@ -2011,7 +2011,9 @@ impl HomeSectionKind {
     pub fn description(self) -> &'static str {
         match self {
             Self::HeroSpotlight => tr("Full-bleed featured showcase carousel at the top of Home"),
-            Self::ContinueWatching => tr("Resume in-progress movies and episodes, followed by upcoming episodes from active series"),
+            Self::ContinueWatching => tr(
+                "Resume in-progress movies and episodes, followed by upcoming episodes from active series",
+            ),
             Self::ContinueWatchingOnly => {
                 tr("Resume in-progress movies and episodes with progress bars")
             }
@@ -3746,12 +3748,21 @@ mod tests {
         assert_eq!(legacy.ui_scale, UiScaleMode::Compact);
         assert_eq!(legacy.home_hero_height_pct, 100);
         assert_eq!(legacy.details_hero_height_pct, 100);
-        assert!(legacy.shows_next_up, "Next Up stays on the Shows tab until hidden");
+        assert!(
+            legacy.shows_next_up,
+            "Next Up stays on the Shows tab until hidden"
+        );
         let hidden: UserHomePreferences =
             serde_json::from_str(r#"{"sections":[],"showsNextUp":false}"#).expect("parses");
         assert!(!hidden.normalized().shows_next_up);
-        assert_eq!(legacy.home_card_size_pct, 100, "Home cards keep their size until changed");
-        assert!(!legacy.home_hover_info, "info on hover is off until turned on");
+        assert_eq!(
+            legacy.home_card_size_pct, 100,
+            "Home cards keep their size until changed"
+        );
+        assert!(
+            !legacy.home_hover_info,
+            "info on hover is off until turned on"
+        );
 
         let dirty = UserHomePreferences {
             sections: Vec::new(),
@@ -3765,12 +3776,7 @@ mod tests {
                 "view-b".into(),
                 "view-a".into(),
             ],
-            nav_view_order: vec![
-                "v1".into(),
-                "  ".into(),
-                "v1".into(),
-                "v2".into(),
-            ],
+            nav_view_order: vec!["v1".into(), "  ".into(), "v1".into(), "v2".into()],
             shows_next_up: true,
             home_card_size_pct: 20,
             home_hover_info: true,
@@ -3779,9 +3785,12 @@ mod tests {
         assert_eq!(norm.home_card_size_pct, HOME_CARD_PCT_MIN);
         assert!(norm.home_hover_info);
         assert_eq!(
-            UserHomePreferences { home_card_size_pct: 250, ..UserHomePreferences::default() }
-                .normalized()
-                .home_card_size_pct,
+            UserHomePreferences {
+                home_card_size_pct: 250,
+                ..UserHomePreferences::default()
+            }
+            .normalized()
+            .home_card_size_pct,
             HOME_CARD_PCT_MAX
         );
         assert_eq!(norm.hidden_nav_views, vec!["view-b", "view-a"]);

@@ -109,6 +109,7 @@ pub struct InbuiltPlaybackSession {
     pub source_id: Option<String>,
     pub stream_url: String,
     pub stream_method_label: String,
+    pub is_downloaded: bool,
     pub server_is_local: bool,
     pub title: String,
     pub reporter: crate::backend::jellyfin::PlaybackSessionReporter,
@@ -660,6 +661,22 @@ impl InbuiltPlayerView {
                 .find(|s| Some(&s.id) == cur.source_id.as_ref())?;
             matching_source(playing, ep.media_sources.as_deref()?).map(|s| s.key())
         });
+        if self.syncplay_group.is_some() {
+            self.app_state.update(cx, |state, cx| {
+                state.play_item(ep, same_version, None, None, true, cx);
+            });
+            return;
+        }
+        if let Some(download_id) = self
+            .app_state
+            .read(cx)
+            .completed_download_id_for_item(&ep, same_version.as_ref())
+        {
+            self.app_state.update(cx, |state, cx| {
+                state.play_download(&download_id, cx);
+            });
+            return;
+        }
         let req_opt = self.app_state.read(cx).build_inbuilt_playback_request(
             &ep,
             same_version.as_ref(),
@@ -667,7 +684,7 @@ impl InbuiltPlayerView {
             None,
             true,
         );
-        let Some((req, source_id, is_local, method_label, played)) = req_opt else {
+        let Some((req, source_id, is_local, method_label, played, is_downloaded)) = req_opt else {
             self.app_state.update(cx, |s, cx| {
                 s.show_toast(
                     tr("Cannot build playback request for selected episode"),
@@ -677,14 +694,6 @@ impl InbuiltPlayerView {
             });
             return;
         };
-        if self.syncplay_group.is_some() {
-            let queued = self
-                .app_state
-                .update(cx, |state, cx| state.queue_local_item_for_syncplay(&played, true, cx));
-            if !queued {
-                return;
-            }
-        }
 
         let prev_sess = self.session.take();
         if let Some(ref prev) = prev_sess {
@@ -712,6 +721,7 @@ impl InbuiltPlayerView {
                     source_id,
                     stream_url,
                     stream_method_label: method_label,
+                    is_downloaded,
                     server_is_local: is_local,
                     title,
                     reporter,
@@ -1324,8 +1334,13 @@ impl InbuiltPlayerView {
                 crate::ui::media_controls::set_video_volume(&sess.player, percent)
             }
             MediaCommand::Next => self.play_next_episode(None, cx),
-            // As the back button does: report the stop and go back to the library.
-            MediaCommand::Stop => self.close_player(None, cx),
+            MediaCommand::Stop => {
+                if self.syncplay_group.is_some() {
+                    self.send_syncplay_command("Stop", None, cx);
+                } else {
+                    self.close_player(None, cx);
+                }
+            }
             // The media controls bring the window up themselves.
             MediaCommand::Raise => {}
         }
@@ -1719,8 +1734,8 @@ impl InbuiltPlayerView {
 
     fn set_playback_paused(&mut self, paused: bool, cx: &mut Context<Self>) {
         if self.syncplay_group.is_some() {
-            self.set_syncplay_expected_paused(paused);
             self.send_syncplay_command(if paused { "Pause" } else { "Unpause" }, None, cx);
+            return;
         }
         if let Some(session) = self.session.as_ref() {
             session.player.set_paused(paused);
@@ -1730,6 +1745,7 @@ impl InbuiltPlayerView {
     fn seek_to_position(&mut self, position_secs: f64, cx: &mut Context<Self>) {
         if self.syncplay_group.is_some() {
             self.send_syncplay_command("Seek", Some(position_secs), cx);
+            return;
         }
         if let Some(session) = self.session.as_ref() {
             session.player.seek_absolute(position_secs);
@@ -1953,13 +1969,35 @@ impl InbuiltPlayerView {
         if self.is_closed {
             return;
         }
-        if self.syncplay_group.is_some() {
-            self.leave_syncplay_group(cx);
-        }
         self.is_closed = true;
         let stopped_sess = if !self.transferred_to_pip {
             self.session.take().map(|sess| {
                 let live_snap = merge_player_snapshot(&self.snapshot, &sess);
+                if let (Some(group), Some(playlist_item_id)) = (
+                    self.syncplay_group.as_ref(),
+                    self.syncplay_playlist_item_id.as_deref(),
+                ) {
+                    let group_id = group.group_id.clone();
+                    let item = sess.item.clone();
+                    let playlist_item_id = playlist_item_id.to_string();
+                    let position_secs = live_snap.position_secs;
+                    let is_playing = !live_snap.paused;
+                    log::info!(
+                        "[SyncPlay] local player closed while staying in group_id={} playlist_item_id={}",
+                        group_id,
+                        playlist_item_id
+                    );
+                    self.app_state.update(cx, |state, cx| {
+                        state.report_syncplay_status_for_item(
+                            &item,
+                            &playlist_item_id,
+                            true,
+                            position_secs,
+                            is_playing,
+                            cx,
+                        );
+                    });
+                }
                 sess.player.shutdown();
                 (sess, live_snap)
             })
@@ -5335,14 +5373,19 @@ fn render_stream_info_popover(
         (Some(vo), None) => trf("{} frames", &[&vo]),
         _ => tr("0 frames").into(),
     };
-    let network_tag = if s_info.server_is_local {
+    let network_tag = if s_info.is_downloaded {
+        tr("This Device")
+    } else if s_info.server_is_local {
         tr("Local LAN")
     } else {
         tr("Remote HTTPS")
     };
-    let file_path = src
-        .and_then(|s| s.path.clone())
-        .unwrap_or_else(|| crate::backend::normalizer::redact_url_token(&s_info.stream_url));
+    let file_path = if s_info.is_downloaded {
+        tr("Encrypted offline download").into()
+    } else {
+        src.and_then(|s| s.path.clone())
+            .unwrap_or_else(|| crate::backend::normalizer::redact_url_token(&s_info.stream_url))
+    };
     let path_copy = file_path.clone();
     let max_pop_h = (metrics.vh - metrics.s(78.) - metrics.s(112.))
         .max(200.)
@@ -5481,26 +5524,28 @@ fn render_stream_info_popover(
                         .truncate()
                         .child(ellipsis(file_path)),
                 )
-                .child(
-                    div()
-                        .id("ip-info-copy-path")
-                        .flex_shrink_0()
-                        .cursor(CursorStyle::PointingHand)
-                        .size(px(26.))
-                        .rounded(px(6.))
-                        .bg(colors::pill_surface())
-                        .hover(|s| s.bg(colors::pill_hover()))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(path_copy.clone()));
-                            this.app_state.update(cx, |s, cx| {
-                                s.show_toast(tr("Copied stream file path"), false, cx);
-                            });
-                        }))
-                        .child(icon(IconName::Copy, 12., colors::text_secondary())),
-                ),
+                .when(!s_info.is_downloaded, |path_row| {
+                    path_row.child(
+                        div()
+                            .id("ip-info-copy-path")
+                            .flex_shrink_0()
+                            .cursor(CursorStyle::PointingHand)
+                            .size(px(26.))
+                            .rounded(px(6.))
+                            .bg(colors::pill_surface())
+                            .hover(|s| s.bg(colors::pill_hover()))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(path_copy.clone()));
+                                this.app_state.update(cx, |s, cx| {
+                                    s.show_toast(tr("Copied stream file path"), false, cx);
+                                });
+                            }))
+                            .child(icon(IconName::Copy, 12., colors::text_secondary())),
+                    )
+                }),
         )
 }
 
@@ -5809,8 +5854,8 @@ impl InbuiltPipView {
     fn set_playback_paused(&mut self, paused: bool, cx: &mut Context<Self>) {
         let syncplay_active = self.app_state.read(cx).syncplay_group.is_some();
         if syncplay_active {
-            self.optimistic_syncplay_paused = Some(paused);
             self.send_syncplay_command(if paused { "Pause" } else { "Unpause" }, None, cx);
+            return;
         }
         if let Some(session) = self.session.as_ref() {
             session.player.set_paused(paused);
@@ -5834,6 +5879,7 @@ impl InbuiltPipView {
     fn seek_to_position(&mut self, position_secs: f64, cx: &mut Context<Self>) {
         if self.app_state.read(cx).syncplay_group.is_some() {
             self.send_syncplay_command("Seek", Some(position_secs), cx);
+            return;
         }
         if let Some(session) = self.session.as_ref() {
             session.player.seek_absolute(position_secs);

@@ -325,6 +325,23 @@ pub fn render_top_nav(
                 })
                 .child({
                     let st = entity.clone();
+                    let active = !show_back && active_view_id == "downloads";
+                    nav_pill(
+                        "nav-downloads",
+                        IconName::CloudDownload,
+                        tr("Downloads"),
+                        active,
+                        pill_h,
+                        font_sz,
+                        scale,
+                        compact,
+                        move |cx| {
+                            st.update(cx, |s, cx| s.select_nav_view("downloads", cx));
+                        },
+                    )
+                })
+                .child({
+                    let st = entity.clone();
                     let s_hover = transitions::is_hover_animated("nav-search-btn");
                     div()
                         .id("nav-search-btn")

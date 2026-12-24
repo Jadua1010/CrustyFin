@@ -1,9 +1,9 @@
+use crate::i18n::{tr, trf};
 use crate::ui::widgets::ellipsis_text::ellipsis;
 use gpui::{
     Animation, AnimationExt, CursorStyle, Entity, IntoElement, MouseButton, ObjectFit,
     SharedString, SharedUri, div, img, linear_color_stop, linear_gradient, prelude::*, px,
 };
-use crate::i18n::{tr, trf};
 use std::time::Duration;
 
 use crate::backend::audio_ranker;
@@ -140,6 +140,12 @@ pub fn render_details_page(
         .as_deref()
         .map(|t| t.eq_ignore_ascii_case("Episode"))
         .unwrap_or(false);
+    let is_movie = item
+        .media_type
+        .as_deref()
+        .is_some_and(|t| t.eq_ignore_ascii_case("Movie"));
+    let show_download = is_movie || is_episode;
+    let item_download = state.download_for_item(item).cloned();
     let show_media_info = !is_series
         && crate::ui::components::context_menu::supports_media_info(item.media_type.as_deref());
 
@@ -245,6 +251,7 @@ pub fn render_details_page(
     let st_play = entity.clone();
     let st_watch = entity.clone();
     let st_fav = entity.clone();
+    let st_download = entity.clone();
     let st_info = entity.clone();
     let st_refresh = entity.clone();
     // Metadata/image editing needs an administrator (the server answers 403 otherwise).
@@ -658,6 +665,111 @@ pub fn render_details_page(
                                         });
                                     },
                                 ))
+                                .when(show_download, |row| {
+                                    let status = item_download.as_ref().map(|download| download.status);
+                                    let download_id =
+                                        item_download.as_ref().map(|download| download.id.clone());
+                                    let progress = item_download
+                                        .as_ref()
+                                        .and_then(crate::backend::downloads::OfflineDownload::progress_pct);
+                                    let color = match status {
+                                        Some(crate::backend::downloads::DownloadStatus::Complete) => {
+                                            colors::emerald_light()
+                                        }
+                                        Some(crate::backend::downloads::DownloadStatus::Failed) => {
+                                            colors::rose()
+                                        }
+                                        Some(status) if status.is_active() => colors::accent(),
+                                        _ => colors::white(),
+                                    };
+                                    let bg = if status
+                                        == Some(crate::backend::downloads::DownloadStatus::Complete)
+                                    {
+                                        colors::emerald_tint()
+                                    } else {
+                                        gpui::rgba(0xFFFFFF12).into()
+                                    };
+                                    let border = match status {
+                                        Some(status) if status.is_active() => colors::accent(),
+                                        Some(crate::backend::downloads::DownloadStatus::Complete) => {
+                                            colors::emerald_border()
+                                        }
+                                        _ => colors::border_medium(),
+                                    };
+                                    let hover_t =
+                                        transitions::is_hover_animated("details-download-btn");
+                                    let st = st_download.clone();
+                                    let item_to_download = item.clone();
+                                    row.child(
+                                        div()
+                                            .id("details-download-btn")
+                                            .cursor(CursorStyle::PointingHand)
+                                            .relative()
+                                            .size(px(circle_sz))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .on_hover(|hovered, window, cx| {
+                                                transitions::set_target(
+                                                    "details-download-btn",
+                                                    if *hovered { 1.0 } else { 0.0 },
+                                                    175,
+                                                    window,
+                                                    cx,
+                                                );
+                                            })
+                                            .on_click(move |_, _, cx| {
+                                                st.update(cx, |s, cx| {
+                                                    match (download_id.as_deref(), status) {
+                                                        (
+                                                            Some(_),
+                                                            Some(crate::backend::downloads::DownloadStatus::Complete),
+                                                        ) => s.select_nav_view("downloads", cx),
+                                                        (Some(id), Some(status)) if status.is_active() => {
+                                                            s.cancel_download(id, cx)
+                                                        }
+                                                        _ => s.start_download(item_to_download.clone(), cx),
+                                                    }
+                                                });
+                                            })
+                                            .child(hover_pill_layer(
+                                                hover_t,
+                                                2.0 * ui_scale,
+                                                radii::pill(),
+                                                lerp_hsla(bg, gpui::rgba(0xFFFFFF2A).into(), hover_t),
+                                                lerp_hsla(border, colors::white(), hover_t),
+                                                color,
+                                                1.0,
+                                            ))
+                                            .child(
+                                                if let Some(pct) = progress.filter(|_| {
+                                                    status.is_some_and(
+                                                        crate::backend::downloads::DownloadStatus::is_active,
+                                                    )
+                                                }) {
+                                                    div()
+                                                        .text_size(px(metrics.t(10.0)))
+                                                        .font_weight(gpui::FontWeight::BOLD)
+                                                        .text_color(colors::white())
+                                                        .child(format!("{pct}%"))
+                                                        .into_any_element()
+                                                } else {
+                                                    icon(
+                                                        if status
+                                                            == Some(crate::backend::downloads::DownloadStatus::Complete)
+                                                        {
+                                                            IconName::CheckCircle2
+                                                        } else {
+                                                            IconName::CloudDownload
+                                                        },
+                                                        (circle_sz * 0.42).clamp(17., 25.),
+                                                        color,
+                                                    )
+                                                    .into_any_element()
+                                                },
+                                            ),
+                                    )
+                                })
                                 // Media Info circle (only for playable video items like movies/episodes, not shows)
                                 .when(show_media_info, |row| {
                                     row.child(circle_action_btn(
@@ -1524,8 +1636,91 @@ pub fn render_details_page(
                                     let st_clear = entity.clone();
                                     let unwatched_on = state.details_episodes_unwatched_only;
                                     let st_unwatched = entity.clone();
+                                    let mut active_downloads = 0;
+                                    let mut completed_downloads = 0;
+                                    for episode in &state.details_episodes {
+                                        if let Some(download) = state.download_for_item(episode) {
+                                            if download.status.is_active() {
+                                                active_downloads += 1;
+                                            } else if download.status
+                                                == crate::backend::downloads::DownloadStatus::Complete
+                                            {
+                                                completed_downloads += 1;
+                                            }
+                                        }
+                                    }
+                                    let total_episodes = state.details_episodes.len();
+                                    let all_downloaded = completed_downloads == total_episodes;
+                                    let season_items = state.details_episodes.clone();
+                                    let st_season_download = entity.clone();
 
                                     right
+                                        .child({
+                                            let (label, color, background, border, download_icon) =
+                                                if all_downloaded {
+                                                    (
+                                                        tr("Season Downloaded"),
+                                                        colors::emerald_light(),
+                                                        colors::emerald_tint(),
+                                                        colors::emerald_border(),
+                                                        IconName::CheckCircle2,
+                                                    )
+                                                } else if active_downloads > 0 {
+                                                    (
+                                                        tr("Cancel Season Download"),
+                                                        colors::on_accent(),
+                                                        colors::accent(),
+                                                        colors::accent(),
+                                                        IconName::CloudDownload,
+                                                    )
+                                                } else {
+                                                    (
+                                                        tr("Download Season"),
+                                                        colors::text_primary(),
+                                                        colors::ink_alpha(0.055),
+                                                        colors::ink_alpha(0.12),
+                                                        IconName::CloudDownload,
+                                                    )
+                                                };
+                                            div()
+                                                .id("det-season-download-toggle")
+                                                .cursor_pointer()
+                                                .h(px(metrics.s(28.0)))
+                                                .px(px(metrics.s(10.0)))
+                                                .rounded(px(999.))
+                                                .bg(background)
+                                                .border_1()
+                                                .border_color(border)
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(metrics.s(5.0)))
+                                                .on_click(move |_, _, cx| {
+                                                    st_season_download.update(cx, |s, cx| {
+                                                        s.toggle_season_downloads(&season_items, cx);
+                                                    });
+                                                })
+                                                .child(crate::ui::icons::icon(
+                                                    download_icon,
+                                                    metrics.s(12.0),
+                                                    color,
+                                                ))
+                                                .child(
+                                                    div()
+                                                        .text_size(px(metrics.t(11.0)))
+                                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                        .text_color(color)
+                                                        .child(label),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_size(px(metrics.t(10.0)))
+                                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                                        .text_color(color)
+                                                        .child(format!(
+                                                            "{completed_downloads}/{total_episodes}"
+                                                        )),
+                                                )
+                                        })
                                         .child(
                                             div()
                                                 .id("det-ep-search-box")
@@ -2343,6 +2538,7 @@ pub fn render_details_page(
                                         .unwrap_or(ep.duration_minutes * 60),
                                 );
                                 let is_ep_played = ep.is_played.unwrap_or(false);
+                                let ep_download = state.download_for_item(ep).cloned();
                                 let ep_id = ep.id.clone();
                                 let ep_origin = ep.origin_server_id.clone();
                                 let ep_name = ep.title.clone();
@@ -2452,6 +2648,57 @@ pub fn render_details_page(
                                                                     .items_center()
                                                                     .gap(px(5.))
                                                                     .when(state.is_admin_for(ep.origin_server_id.as_deref()) == Some(true), |buttons| buttons
+                                                                    .child({
+                                                                        let status = ep_download
+                                                                            .as_ref()
+                                                                            .map(|download| download.status);
+                                                                        let download_id = ep_download
+                                                                            .as_ref()
+                                                                            .map(|download| download.id.clone());
+                                                                        let st_download = entity.clone();
+                                                                        let item_download = ep.clone();
+                                                                        mini_badge_btn(
+                                                                            format!("ep-dl-{}", ep.ui_key()),
+                                                                            26.0 * ui_scale,
+                                                                            if status == Some(crate::backend::downloads::DownloadStatus::Complete) {
+                                                                                IconName::CheckCircle2
+                                                                            } else {
+                                                                                IconName::CloudDownload
+                                                                            },
+                                                                            11.0 * ui_scale,
+                                                                            if status == Some(crate::backend::downloads::DownloadStatus::Complete) {
+                                                                                colors::emerald_light()
+                                                                            } else if status.is_some_and(crate::backend::downloads::DownloadStatus::is_active) {
+                                                                                colors::accent()
+                                                                            } else {
+                                                                                colors::white()
+                                                                            },
+                                                                            if status == Some(crate::backend::downloads::DownloadStatus::Complete) {
+                                                                                colors::emerald_tint()
+                                                                            } else {
+                                                                                gpui::rgba(0x00000090).into()
+                                                                            },
+                                                                            if status == Some(crate::backend::downloads::DownloadStatus::Complete) {
+                                                                                colors::emerald_border()
+                                                                            } else {
+                                                                                colors::border_medium()
+                                                                            },
+                                                                            colors::white(),
+                                                                            move |cx| {
+                                                                                st_download.update(cx, |s, cx| {
+                                                                                    match (download_id.as_deref(), status) {
+                                                                                        (Some(_), Some(crate::backend::downloads::DownloadStatus::Complete)) => {
+                                                                                            s.select_nav_view("downloads", cx)
+                                                                                        }
+                                                                                        (Some(id), Some(status)) if status.is_active() => {
+                                                                                            s.cancel_download(id, cx)
+                                                                                        }
+                                                                                        _ => s.start_download(item_download.clone(), cx),
+                                                                                    }
+                                                                                });
+                                                                            },
+                                                                        )
+                                                                    })
                                                                     .child(mini_badge_btn(
                                                                         format!("ep-ed-{}", ep.ui_key()),
                                                                         26.0 * ui_scale,
@@ -2968,10 +3215,18 @@ fn credit_lines(
     metrics: &DisplayMetrics,
 ) -> Option<gpui::AnyElement> {
     const MAX_NAMES: usize = 8;
-    let rows: Vec<(&'static str, &'static str, &[crate::backend::models::CastMember])> = [
+    let rows: Vec<(
+        &'static str,
+        &'static str,
+        &[crate::backend::models::CastMember],
+    )> = [
         (tr("Directed by"), "dir", credits.directors.as_slice()),
         (tr("Written by"), "wri", credits.writers.as_slice()),
-        (tr("Cinematography"), "cin", credits.cinematographers.as_slice()),
+        (
+            tr("Cinematography"),
+            "cin",
+            credits.cinematographers.as_slice(),
+        ),
     ]
     .into_iter()
     .filter(|(_, _, people)| !people.is_empty())
@@ -3353,11 +3608,7 @@ fn render_seerr_section(
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(icon(
-                            section_icon,
-                            metrics.s(18.),
-                            colors::accent(),
-                        )),
+                        .child(icon(section_icon, metrics.s(18.), colors::accent())),
                 )
                 .child(
                     div()
@@ -3377,7 +3628,7 @@ fn render_seerr_section(
                                 .text_color(colors::text_muted())
                                 .child(subtitle),
                         ),
-                )
+                ),
         )
         .when(visible.is_empty(), |section| {
             section.child(
@@ -3419,308 +3670,318 @@ fn render_seerr_section(
                     .flex()
                     .gap(px(metrics.s(18.)))
                     .children(visible.into_iter().map(|media| {
-                    let poster = media
-                        .poster_path
-                        .as_deref()
-                        .filter(|path| path.starts_with('/'))
-                        .map(|path| format!("https://image.tmdb.org/t/p/w342{path}"));
-                    let has_poster = poster.is_some();
-                    let title = media.display_title().to_string();
-                    let year = media.year().unwrap_or("").to_string();
-                    let open_media = media.clone();
-                    let request_media = media.clone();
-                    let page_open = page.clone();
-                    let page_title = page.clone();
-                    let page_request = page.clone();
-                    let title_media = media.clone();
-                    let in_library = state.library_item_for_tmdb_id(media.id).is_some();
-                    let library_status =
-                        in_library || media.request_status() == Some("In library");
-                    let library_id = media.id;
-                    let st_library_poster = app_state.clone();
-                    let st_library_title = app_state.clone();
-                    let st_library_button = app_state.clone();
-                    let requested =
-                        media.request_status().is_some() || requested_ids.contains(&media.id);
-                    let hover_key = format!("{id}-card-hover-{}", media.id);
-                    let hover_key_handler = hover_key.clone();
-                    let hover_t = transitions::is_hover_animated(&hover_key);
-                    let grow = 3.0 * hover_t;
-                    div()
-                        .w(px(metrics.s(208.)))
-                        .p(px(metrics.s(12.)))
-                        .rounded(radii::control())
-                        .bg(colors::details_card_bg())
-                        .border_1()
-                        .border_color(colors::border_faint())
-                        .flex_shrink_0()
-                        .flex()
-                        .flex_col()
-                        .gap(px(metrics.s(11.)))
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("{id}-poster-{}", media.id)))
-                                .relative()
-                                .h(px(metrics.s(278.)))
-                                .w_full()
-                                .rounded(radii::media_card())
-                                .cursor(CursorStyle::PointingHand)
-                                .on_hover(move |hovered, window, cx| {
-                                    transitions::set_target(
-                                        &hover_key_handler,
-                                        if *hovered { 1.0 } else { 0.0 },
-                                        175,
-                                        window,
-                                        cx,
-                                    );
-                                })
-                                .child(
-                                    div()
-                                        .absolute()
-                                        .top(px(-grow))
-                                        .bottom(px(-grow))
-                                        .left(px(-grow))
-                                        .right(px(-grow))
-                                        .rounded(radii::media_card())
-                                        .shadow(hover_glow(colors::hover_glow(), hover_t, 0.34))
-                                        .child(
-                                            div()
-                                                .relative()
-                                                .size_full()
-                                                .rounded(radii::media_card())
-                                                .overflow_hidden()
-                                                .bg(colors::card_placeholder())
-                                                .border_1()
-                                                .border_color(lerp_hsla(
-                                                    colors::border_faint(),
-                                                    colors::accent(),
-                                                    hover_t,
-                                                ))
-                                                .when_some(poster, |card, uri| {
-                                                    card.child(
-                                                        img(SharedUri::from(uri))
-                                                            .size_full()
-                                                            .rounded(radii::media_card())
-                                                            .object_fit(ObjectFit::Cover),
-                                                    )
-                                                })
-                                                .when(!has_poster, |card| {
-                                                    card.flex()
-                                                        .items_center()
-                                                        .justify_center()
-                                                        .child(icon(
-                                                            IconName::Film,
-                                                            28.,
-                                                            colors::text_subtle(),
-                                                        ))
-                                                })
-                                                .child(
-                                                    div()
-                                                        .absolute()
-                                                        .bottom_0()
-                                                        .left_0()
-                                                        .right_0()
-                                                        .h(px(metrics.s(76.)))
-                                                        .rounded_b(radii::media_card())
-                                                        .bg(linear_gradient(
-                                                            0.0,
-                                                            linear_color_stop(
-                                                                colors::media_scrim(0.90),
+                        let poster = media
+                            .poster_path
+                            .as_deref()
+                            .filter(|path| path.starts_with('/'))
+                            .map(|path| format!("https://image.tmdb.org/t/p/w342{path}"));
+                        let has_poster = poster.is_some();
+                        let title = media.display_title().to_string();
+                        let year = media.year().unwrap_or("").to_string();
+                        let open_media = media.clone();
+                        let request_media = media.clone();
+                        let page_open = page.clone();
+                        let page_title = page.clone();
+                        let page_request = page.clone();
+                        let title_media = media.clone();
+                        let in_library = state.library_item_for_tmdb_id(media.id).is_some();
+                        let library_status =
+                            in_library || media.request_status() == Some("In library");
+                        let library_id = media.id;
+                        let st_library_poster = app_state.clone();
+                        let st_library_title = app_state.clone();
+                        let st_library_button = app_state.clone();
+                        let requested =
+                            media.request_status().is_some() || requested_ids.contains(&media.id);
+                        let hover_key = format!("{id}-card-hover-{}", media.id);
+                        let hover_key_handler = hover_key.clone();
+                        let hover_t = transitions::is_hover_animated(&hover_key);
+                        let grow = 3.0 * hover_t;
+                        div()
+                            .w(px(metrics.s(208.)))
+                            .p(px(metrics.s(12.)))
+                            .rounded(radii::control())
+                            .bg(colors::details_card_bg())
+                            .border_1()
+                            .border_color(colors::border_faint())
+                            .flex_shrink_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(metrics.s(11.)))
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("{id}-poster-{}", media.id)))
+                                    .relative()
+                                    .h(px(metrics.s(278.)))
+                                    .w_full()
+                                    .rounded(radii::media_card())
+                                    .cursor(CursorStyle::PointingHand)
+                                    .on_hover(move |hovered, window, cx| {
+                                        transitions::set_target(
+                                            &hover_key_handler,
+                                            if *hovered { 1.0 } else { 0.0 },
+                                            175,
+                                            window,
+                                            cx,
+                                        );
+                                    })
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .top(px(-grow))
+                                            .bottom(px(-grow))
+                                            .left(px(-grow))
+                                            .right(px(-grow))
+                                            .rounded(radii::media_card())
+                                            .shadow(hover_glow(colors::hover_glow(), hover_t, 0.34))
+                                            .child(
+                                                div()
+                                                    .relative()
+                                                    .size_full()
+                                                    .rounded(radii::media_card())
+                                                    .overflow_hidden()
+                                                    .bg(colors::card_placeholder())
+                                                    .border_1()
+                                                    .border_color(lerp_hsla(
+                                                        colors::border_faint(),
+                                                        colors::accent(),
+                                                        hover_t,
+                                                    ))
+                                                    .when_some(poster, |card, uri| {
+                                                        card.child(
+                                                            img(SharedUri::from(uri))
+                                                                .size_full()
+                                                                .rounded(radii::media_card())
+                                                                .object_fit(ObjectFit::Cover),
+                                                        )
+                                                    })
+                                                    .when(!has_poster, |card| {
+                                                        card.flex()
+                                                            .items_center()
+                                                            .justify_center()
+                                                            .child(icon(
+                                                                IconName::Film,
+                                                                28.,
+                                                                colors::text_subtle(),
+                                                            ))
+                                                    })
+                                                    .child(
+                                                        div()
+                                                            .absolute()
+                                                            .bottom_0()
+                                                            .left_0()
+                                                            .right_0()
+                                                            .h(px(metrics.s(76.)))
+                                                            .rounded_b(radii::media_card())
+                                                            .bg(linear_gradient(
                                                                 0.0,
-                                                            ),
-                                                            linear_color_stop(
-                                                                colors::media_scrim(0.0),
-                                                                1.0,
-                                                            ),
-                                                        )),
-                                                )
-                                                .when_some(
-                                                    media.vote_average.filter(|score| *score > 0.0),
-                                                    |card, score| {
+                                                                linear_color_stop(
+                                                                    colors::media_scrim(0.90),
+                                                                    0.0,
+                                                                ),
+                                                                linear_color_stop(
+                                                                    colors::media_scrim(0.0),
+                                                                    1.0,
+                                                                ),
+                                                            )),
+                                                    )
+                                                    .when_some(
+                                                        media
+                                                            .vote_average
+                                                            .filter(|score| *score > 0.0),
+                                                        |card, score| {
+                                                            card.child(
+                                                                div()
+                                                                    .absolute()
+                                                                    .top(px(8.))
+                                                                    .left(px(8.))
+                                                                    .px(px(metrics.s(7.)))
+                                                                    .py(px(metrics.s(4.)))
+                                                                    .rounded(radii::pill())
+                                                                    .bg(colors::overlay_backdrop())
+                                                                    .flex()
+                                                                    .items_center()
+                                                                    .gap(px(metrics.s(4.)))
+                                                                    .text_size(px(metrics.t(10.)))
+                                                                    .font_weight(
+                                                                        gpui::FontWeight::BOLD,
+                                                                    )
+                                                                    .text_color(
+                                                                        colors::amber_light(),
+                                                                    )
+                                                                    .child(icon(
+                                                                        IconName::Star,
+                                                                        metrics.s(10.),
+                                                                        colors::amber_light(),
+                                                                    ))
+                                                                    .child(format!("{score:.1}")),
+                                                            )
+                                                        },
+                                                    )
+                                                    .when(hover_t > 0.02, |card| {
+                                                        card.child(
+                                                            div()
+                                                                .absolute()
+                                                                .inset_0()
+                                                                .flex()
+                                                                .items_center()
+                                                                .justify_center()
+                                                                .opacity(hover_t)
+                                                                .child(
+                                                                    div()
+                                                                        .size(px(metrics.s(44.)))
+                                                                        .rounded(radii::pill())
+                                                                        .bg(colors::overlay_heavy())
+                                                                        .border_1()
+                                                                        .border_color(
+                                                                            colors::border_medium(),
+                                                                        )
+                                                                        .flex()
+                                                                        .items_center()
+                                                                        .justify_center()
+                                                                        .child(icon(
+                                                                            IconName::Info,
+                                                                            metrics.s(18.),
+                                                                            colors::white(),
+                                                                        )),
+                                                                ),
+                                                        )
+                                                    })
+                                                    .when(library_status, |card| {
                                                         card.child(
                                                             div()
                                                                 .absolute()
                                                                 .top(px(8.))
-                                                                .left(px(8.))
+                                                                .right(px(8.))
                                                                 .px(px(metrics.s(7.)))
                                                                 .py(px(metrics.s(4.)))
                                                                 .rounded(radii::pill())
-                                                                .bg(colors::overlay_backdrop())
-                                                                .flex()
-                                                                .items_center()
-                                                                .gap(px(metrics.s(4.)))
-                                                                .text_size(px(metrics.t(10.)))
+                                                                .bg(colors::emerald_tint())
+                                                                .border_1()
+                                                                .border_color(
+                                                                    colors::emerald_border(),
+                                                                )
+                                                                .text_size(px(metrics.t(9.)))
                                                                 .font_weight(gpui::FontWeight::BOLD)
-                                                                .text_color(colors::amber_light())
-                                                                .child(icon(
-                                                                    IconName::Star,
-                                                                    metrics.s(10.),
-                                                                    colors::amber_light(),
-                                                                ))
-                                                                .child(format!("{score:.1}")),
+                                                                .text_color(colors::emerald_light())
+                                                                .child("In library"),
                                                         )
-                                                    },
-                                                )
-                                                .when(hover_t > 0.02, |card| {
-                                                    card.child(
-                                                        div()
-                                                            .absolute()
-                                                            .inset_0()
-                                                            .flex()
-                                                            .items_center()
-                                                            .justify_center()
-                                                            .opacity(hover_t)
-                                                            .child(
-                                                                div()
-                                                                    .size(px(metrics.s(44.)))
-                                                                    .rounded(radii::pill())
-                                                                    .bg(colors::overlay_heavy())
-                                                                    .border_1()
-                                                                    .border_color(colors::border_medium())
-                                                                    .flex()
-                                                                    .items_center()
-                                                                    .justify_center()
-                                                                    .child(icon(
-                                                                        IconName::Info,
-                                                                        metrics.s(18.),
-                                                                        colors::white(),
-                                                                    )),
-                                                            ),
-                                                    )
-                                                })
-                                                .when(library_status, |card| {
-                                                    card.child(
-                                                        div()
-                                                            .absolute()
-                                                            .top(px(8.))
-                                                            .right(px(8.))
-                                                            .px(px(metrics.s(7.)))
-                                                            .py(px(metrics.s(4.)))
-                                                            .rounded(radii::pill())
-                                                            .bg(colors::emerald_tint())
-                                                            .border_1()
-                                                            .border_color(colors::emerald_border())
-                                                            .text_size(px(metrics.t(9.)))
-                                                            .font_weight(gpui::FontWeight::BOLD)
-                                                            .text_color(colors::emerald_light())
-                                                            .child("In library"),
-                                                    )
-                                                }),
-                                        ),
-                                )
-                                .on_click(move |_, _, cx| {
-                                    if in_library {
-                                        st_library_poster.update(cx, |state, cx| {
-                                            state.open_library_item_by_tmdb_id(library_id, cx);
-                                        });
-                                    } else {
-                                        page_open.update(cx, |page, cx| {
-                                            page.open_media(open_media.clone(), cx)
-                                        });
-                                    }
-                                }),
-                        )
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("{id}-title-{}", media.id)))
-                                .cursor(CursorStyle::PointingHand)
-                                .min_w_0()
-                                .text_size(px(metrics.card_title_px))
-                                .font_weight(gpui::FontWeight::BOLD)
-                                .text_color(lerp_hsla(
-                                    colors::text_secondary(),
-                                    colors::text_primary(),
-                                    hover_t,
-                                ))
-                                .truncate()
-                                .on_click(move |_, _, cx| {
-                                    if in_library {
-                                        st_library_title.update(cx, |state, cx| {
-                                            state.open_library_item_by_tmdb_id(library_id, cx);
-                                        });
-                                    } else {
-                                        page_title.update(cx, |page, cx| {
-                                            page.open_media(title_media.clone(), cx)
-                                        });
-                                    }
-                                })
-                                .child(title),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(metrics.t(11.)))
-                                .text_color(colors::text_muted())
-                                .child(format!("Movie  ·  {year}")),
-                        )
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("{id}-request-{}", media.id)))
-                                .h(px(metrics.s(32.)))
-                                .rounded(radii::pill())
-                                .cursor(if in_library {
-                                    CursorStyle::PointingHand
-                                } else if requested {
-                                    CursorStyle::Arrow
-                                } else {
-                                    CursorStyle::PointingHand
-                                })
-                                .bg(if library_status {
-                                    colors::emerald_tint()
-                                } else {
-                                    colors::accent()
-                                })
-                                .border_1()
-                                .border_color(if library_status {
-                                    colors::emerald_border()
-                                } else {
-                                    colors::accent_border()
-                                })
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .gap(px(metrics.s(6.)))
-                                .text_size(px(metrics.t(10.)))
-                                .font_weight(gpui::FontWeight::BOLD)
-                                .text_color(if library_status {
-                                    colors::emerald_light()
-                                } else {
-                                    colors::on_accent()
-                                })
-                                .when(in_library, |button| {
-                                    button.on_click(move |_, _, cx| {
-                                        st_library_button.update(cx, |state, cx| {
-                                            state.open_library_item_by_tmdb_id(library_id, cx);
-                                        });
+                                                    }),
+                                            ),
+                                    )
+                                    .on_click(move |_, _, cx| {
+                                        if in_library {
+                                            st_library_poster.update(cx, |state, cx| {
+                                                state.open_library_item_by_tmdb_id(library_id, cx);
+                                            });
+                                        } else {
+                                            page_open.update(cx, |page, cx| {
+                                                page.open_media(open_media.clone(), cx)
+                                            });
+                                        }
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("{id}-title-{}", media.id)))
+                                    .cursor(CursorStyle::PointingHand)
+                                    .min_w_0()
+                                    .text_size(px(metrics.card_title_px))
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_color(lerp_hsla(
+                                        colors::text_secondary(),
+                                        colors::text_primary(),
+                                        hover_t,
+                                    ))
+                                    .truncate()
+                                    .on_click(move |_, _, cx| {
+                                        if in_library {
+                                            st_library_title.update(cx, |state, cx| {
+                                                state.open_library_item_by_tmdb_id(library_id, cx);
+                                            });
+                                        } else {
+                                            page_title.update(cx, |page, cx| {
+                                                page.open_media(title_media.clone(), cx)
+                                            });
+                                        }
                                     })
-                                })
-                                .when(!requested && !in_library, |button| {
-                                    button.on_click(move |_, _, cx| {
-                                        page_request.update(cx, |page, cx| {
-                                            page.request_media(request_media.clone(), cx)
-                                        });
-                                    })
-                                })
-                                .child(icon(
-                                    if library_status {
-                                        IconName::Check
+                                    .child(title),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(metrics.t(11.)))
+                                    .text_color(colors::text_muted())
+                                    .child(format!("Movie  ·  {year}")),
+                            )
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("{id}-request-{}", media.id)))
+                                    .h(px(metrics.s(32.)))
+                                    .rounded(radii::pill())
+                                    .cursor(if in_library {
+                                        CursorStyle::PointingHand
+                                    } else if requested {
+                                        CursorStyle::Arrow
                                     } else {
-                                        IconName::CloudDownload
-                                    },
-                                    metrics.s(13.),
-                                    if library_status {
+                                        CursorStyle::PointingHand
+                                    })
+                                    .bg(if library_status {
+                                        colors::emerald_tint()
+                                    } else {
+                                        colors::accent()
+                                    })
+                                    .border_1()
+                                    .border_color(if library_status {
+                                        colors::emerald_border()
+                                    } else {
+                                        colors::accent_border()
+                                    })
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .gap(px(metrics.s(6.)))
+                                    .text_size(px(metrics.t(10.)))
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_color(if library_status {
                                         colors::emerald_light()
                                     } else {
                                         colors::on_accent()
-                                    },
-                                ))
-                                .child(if in_library {
-                                    "Open in library"
-                                } else if requested {
-                                    "Requested"
-                                } else {
-                                    "Request"
-                                }),
-                        )
+                                    })
+                                    .when(in_library, |button| {
+                                        button.on_click(move |_, _, cx| {
+                                            st_library_button.update(cx, |state, cx| {
+                                                state.open_library_item_by_tmdb_id(library_id, cx);
+                                            });
+                                        })
+                                    })
+                                    .when(!requested && !in_library, |button| {
+                                        button.on_click(move |_, _, cx| {
+                                            page_request.update(cx, |page, cx| {
+                                                page.request_media(request_media.clone(), cx)
+                                            });
+                                        })
+                                    })
+                                    .child(icon(
+                                        if library_status {
+                                            IconName::Check
+                                        } else {
+                                            IconName::CloudDownload
+                                        },
+                                        metrics.s(13.),
+                                        if library_status {
+                                            colors::emerald_light()
+                                        } else {
+                                            colors::on_accent()
+                                        },
+                                    ))
+                                    .child(if in_library {
+                                        "Open in library"
+                                    } else if requested {
+                                        "Requested"
+                                    } else {
+                                        "Request"
+                                    }),
+                            )
                     })),
             )
         })

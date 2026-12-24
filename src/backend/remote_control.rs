@@ -69,6 +69,7 @@ pub enum RemoteControlCommand {
     General(RemoteGeneralCommand),
     SyncPlay(SyncPlayCommand),
     SyncPlayQueue(SyncPlayQueueUpdate),
+    SyncPlayGroupChanged,
     SyncPlayGroupError(&'static str),
     SyncPlayGroupLeft,
 }
@@ -140,6 +141,12 @@ pub fn parse_message(raw: &str) -> Option<RemoteControlCommand> {
             "LibraryAccessDenied" => Some(RemoteControlCommand::SyncPlayGroupError(
                 "This user cannot access all items in the SyncPlay group",
             )),
+            "JoinGroupDenied" => Some(RemoteControlCommand::SyncPlayGroupError(
+                "Could not join this SyncPlay group",
+            )),
+            "UserJoined" | "UserLeft" | "GroupJoined" | "StateUpdate" => {
+                Some(RemoteControlCommand::SyncPlayGroupChanged)
+            }
             "GroupLeft" => Some(RemoteControlCommand::SyncPlayGroupLeft),
             _ => None,
         },
@@ -285,11 +292,8 @@ async fn connect_and_listen(
         _ = &mut *cancel => return Ok(true),
         result = connect => result.context("Could not open Jellyfin remote-control WebSocket")?,
     };
+    log::info!("[SyncPlay] Jellyfin WebSocket connected");
 
-    tokio::select! {
-        _ = &mut *cancel => return Ok(true),
-        _ = tokio::time::sleep(Duration::from_secs(1)) => {}
-    }
     let register =
         jellyfin.register_remote_control_capabilities(&session.server_url, &session.token);
     tokio::select! {
@@ -318,10 +322,27 @@ async fn connect_and_listen(
             incoming = socket.next() => {
                 match incoming {
                     Some(Ok(Message::Text(text))) => {
-                        if let Some(command) = parse_message(text.as_str())
-                            && events.unbounded_send(command).is_err()
-                        {
-                            return Ok(false);
+                        match parse_message(text.as_str()) {
+                            Some(command) => {
+                                if events.unbounded_send(command).is_err() {
+                                    return Ok(false);
+                                }
+                            }
+                            None => {
+                                let is_syncplay = serde_json::from_str::<Value>(text.as_str())
+                                    .ok()
+                                    .and_then(|message| {
+                                        message["MessageType"].as_str().map(str::to_string)
+                                    })
+                                    .is_some_and(|message_type| {
+                                        message_type.starts_with("SyncPlay")
+                                    });
+                                if is_syncplay {
+                                    log::warn!(
+                                        "[SyncPlay] Ignoring malformed or unsupported WebSocket event"
+                                    );
+                                }
+                            }
                         }
                     }
                     Some(Ok(Message::Ping(payload))) => socket.send(Message::Pong(payload)).await?,
@@ -483,6 +504,26 @@ mod tests {
                 emitted_at: Some("2025-12-31T23:59:59Z".into()),
                 playlist_item_id: Some("playlist-2".into()),
             }))
+        );
+    }
+
+    #[test]
+    fn parses_syncplay_group_membership_and_state_updates() {
+        for update_type in ["UserJoined", "UserLeft", "GroupJoined", "StateUpdate"] {
+            assert_eq!(
+                parse_message(&format!(
+                    r#"{{"MessageType":"SyncPlayGroupUpdate","Data":{{"Type":"{update_type}","Data":{{}}}}}}"#
+                )),
+                Some(RemoteControlCommand::SyncPlayGroupChanged)
+            );
+        }
+        assert_eq!(
+            parse_message(
+                r#"{"MessageType":"SyncPlayGroupUpdate","Data":{"Type":"JoinGroupDenied","Data":{}}}"#
+            ),
+            Some(RemoteControlCommand::SyncPlayGroupError(
+                "Could not join this SyncPlay group"
+            ))
         );
     }
 

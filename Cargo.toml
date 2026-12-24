@@ -26,6 +26,7 @@ urlencoding = "2.1"
 url = "2.5"
 sha2 = "0.10"
 base64 = "0.22"
+chacha20poly1305 = "0.10"
 # Already in the tree through gpui's rand 0.9; OS randomness for per-launch player secrets.
 getrandom = "0.3"
 image = { version = "0.25", default-features = false }
@@ -106,3 +107,22 @@ wayland-client = "0.31"
 # run every frame). Slower release builds, faster app.
 lto = "fat"
 codegen-units = 1
+
+# Keep the crypto hot path optimized in debug builds, where downloads otherwise run at 0.
+[profile.dev]
+opt-level = 3
+
+[profile.dev.package.chacha20poly1305]
+opt-level = 3
+
+[profile.dev.package.chacha20]
+opt-level = 3
+
+[profile.dev.package.poly1305]
+opt-level = 3
+
+[profile.dev.package.cipher]
+opt-level = 3
+
+[profile.dev.package.universal-hash]
+opt-level = 3

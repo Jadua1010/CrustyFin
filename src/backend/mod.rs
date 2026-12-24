@@ -2,6 +2,7 @@ pub mod app_updater;
 pub mod audio_ranker;
 pub mod cache;
 pub mod credits;
+pub mod downloads;
 pub mod federation;
 pub mod inbuilt_player;
 pub mod jellyfin;
@@ -12,6 +13,7 @@ pub mod mpv_runner;
 pub mod normalizer;
 pub mod remote_control;
 pub mod seerr;
+pub mod syncplay;
 pub mod wake_lock;
 
 pub const REQUIRED_JELLYFIN_URL: &str = "http://play.jaduastudios.com:8096";

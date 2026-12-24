@@ -6,13 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+### Changes
 
 ## [1.2.0] - 2027-01-24
 ### Changes
 - Added startup sound
 - Added music in while browsing the menus, why, because why not, it is a media player after all
 - Added syncplay support, allowing users to watch media in sync with friends or family over the internet
+- Added encrypted offline downloads for movies, episodes, and full seasons, with progress/cancel controls, in-memory playback, right-side Downloads navigation, and no API timeout on media streams. Transfers temporarily stage plaintext, which is encrypted and removed before completion.
+- Failed downloads can be removed manually and are automatically cleaned up on restart.
 - Fixed local controls and episode changes not syncing across SyncPlay devices
+- Queue new films with the party before switching local playback, and report queue or clock-sync failures
+- Start remote film changes even when Jellyfin reports a queue-only reason or equal update timestamp
 - A few extra bug fixes and improvements here and there, including some performance optimisations
 
 ## [1.1.1] - 2027-01-23

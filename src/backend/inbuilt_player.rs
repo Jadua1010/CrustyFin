@@ -498,6 +498,7 @@ enum PlayerCmd {
     SetPropertyStr(&'static str, String),
     SetPropertyDouble(&'static str, f64),
     RefreshStats,
+    StopPlayback,
     Stop,
 }
 
@@ -857,6 +858,10 @@ impl InbuiltMpvPlayer {
             s.position_secs = target;
         }
         self.send_cmd(PlayerCmd::SeekAbsolute(target));
+    }
+
+    pub fn stop_playback(&self) {
+        self.send_cmd(PlayerCmd::StopPlayback);
     }
 
     pub fn seek_relative(&self, delta_secs: f64) {
@@ -1653,6 +1658,22 @@ fn run_mpv_session(
                 PlayerCmd::Stop => {
                     stop_flag.store(true, Ordering::SeqCst);
                     break;
+                }
+                PlayerCmd::StopPlayback => {
+                    if let Ok(c) = CString::new("stop") {
+                        let args = [c.as_ptr(), ptr::null()];
+                        let rc = unsafe { (api.command)(mpv, args.as_ptr()) };
+                        if rc < 0 {
+                            log::warn!("Could not stop local playback: {}", api.err_msg(rc));
+                        }
+                    }
+                    if let Ok(mut s) = snapshot.lock() {
+                        s.file_loaded = false;
+                        s.buffering = false;
+                        s.paused = true;
+                        s.position_secs = 0.0;
+                        s.eof_reached = false;
+                    }
                 }
                 PlayerCmd::TogglePause => {
                     let cur = unsafe { api.get_prop_flag(mpv, "pause") }.unwrap_or(false);

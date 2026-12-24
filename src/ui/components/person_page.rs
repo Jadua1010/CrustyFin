@@ -9,11 +9,21 @@ use crate::ui::app_state::CrustyFinState;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::theme::{AmbientPagePalette, DisplayMetrics, colors, radii};
 use crate::ui::widgets::cover_image::cover_img;
-use crate::ui::widgets::media_card::render_poster_card_scaled;
+use crate::ui::widgets::media_card::render_poster_card_scaled_with_download;
 
 const MONTHS: [&str; 12] = [
-    "January", "February", "March", "April", "May", "June", "July", "August", "September",
-    "October", "November", "December",
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
 ];
 
 /// "12 March 1970" from a Jellyfin date ("1970-03-12T00:00:00.0000000Z"); `None` when the date
@@ -39,7 +49,11 @@ fn initials(name: &str) -> String {
         .to_uppercase()
 }
 
-fn header(person: &MediaItem, metrics: &DisplayMetrics, ambient: &AmbientPagePalette) -> AnyElement {
+fn header(
+    person: &MediaItem,
+    metrics: &DisplayMetrics,
+    ambient: &AmbientPagePalette,
+) -> AnyElement {
     let photo_w = metrics.s(190.);
     let photo_h = (photo_w * 1.5).round();
     let born = long_date(person.premiere_date.as_deref());
@@ -182,11 +196,14 @@ pub fn render_person_page(
     } else if titles.is_empty() {
         notice(
             IconName::Film,
-            trf("No other movies or shows with {} on your servers", &[&person.title]),
+            trf(
+                "No other movies or shows with {} on your servers",
+                &[&person.title],
+            ),
         )
     } else {
         crate::ui::widgets::virtual_grid::virtual_grid("person-grid", count, cols, 18., |i| {
-            render_poster_card_scaled(
+            render_poster_card_scaled_with_download(
                 &titles[i],
                 "person",
                 None,
@@ -194,6 +211,7 @@ pub fn render_person_page(
                 metrics.card_title_px,
                 metrics.card_sub_px,
                 metrics.scale,
+                state,
                 entity.clone(),
             )
             .into_any_element()
@@ -257,7 +275,10 @@ mod tests {
             long_date(Some("1970-03-12T00:00:00.0000000Z")).as_deref(),
             Some("12 March 1970")
         );
-        assert_eq!(long_date(Some("1985-11-05")).as_deref(), Some("5 November 1985"));
+        assert_eq!(
+            long_date(Some("1985-11-05")).as_deref(),
+            Some("5 November 1985")
+        );
         assert_eq!(long_date(Some("0001-01-01T00:00:00.0000000Z")), None);
         assert_eq!(long_date(Some("soon")), None);
         assert_eq!(long_date(None), None);
