@@ -21,8 +21,9 @@ use windows::core::{HSTRING, Ref};
 
 use super::{Display, MediaCommand, MediaKind, NowPlaying, timeline_is_off};
 
-/// Windows fetches the artwork itself from its address.
-pub const FETCHES_ARTWORK: bool = false;
+pub fn fetches_artwork() -> bool {
+    false
+}
 
 pub struct Controls {
     smtc: SystemMediaTransportControls,
@@ -91,7 +92,7 @@ impl Controls {
         }
     }
 
-    /// Windows fetches the artwork itself (`FETCHES_ARTWORK`), so there is nothing to take.
+    /// Windows fetches the artwork itself, so there is nothing to take.
     pub fn set_artwork(&mut self, _url: &str, _bytes: Vec<u8>) {}
 
     fn try_show(&mut self, now: Option<&NowPlaying>) -> windows::core::Result<()> {

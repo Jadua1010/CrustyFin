@@ -16,7 +16,8 @@ use crate::backend::{
         ColorSchemeMode, CustomThemeSpec, FontScaleMode, HERO_HEIGHT_PCT_DEFAULT,
 HERO_HEIGHT_PCT_MAX, HERO_HEIGHT_PCT_MIN, HOME_CARD_PCT_DEFAULT, HOME_CARD_PCT_MAX,
         HOME_CARD_PCT_MIN, HomeSectionKind, InterfaceFontMode,
-        PlaybackEngineMode, UiScaleMode, built_in_theme_presets, format_hex_rgb, parse_hex_rgb,
+        MusicMode, MUSIC_VOLUME_DEFAULT_PCT, PlaybackEngineMode, UiScaleMode,
+        built_in_theme_presets, format_hex_rgb, parse_hex_rgb,
     },
     mpv_runner::{
         self, DetectedSystemPlayer, InbuiltLibMpvStatus, MpvInstallSource, MpvLocalStatus,
@@ -63,13 +64,15 @@ enum ThemeSlider {
     HomeHeroHeight,
     DetailsHeroHeight,
     HomeCardSize,
+    MusicVolume,
 }
 
 impl ThemeSlider {
-    /// The lowest, highest and usual value of a size slider.
+    /// The lowest, highest, and reset value for this slider.
     fn size_range(self) -> (u8, u8, u8) {
         match self {
             Self::HomeCardSize => (HOME_CARD_PCT_MIN, HOME_CARD_PCT_MAX, HOME_CARD_PCT_DEFAULT),
+            Self::MusicVolume => (0, 100, MUSIC_VOLUME_DEFAULT_PCT),
             _ => (HERO_HEIGHT_PCT_MIN, HERO_HEIGHT_PCT_MAX, HERO_HEIGHT_PCT_DEFAULT),
         }
     }
@@ -121,6 +124,7 @@ pub struct SettingsModal {
     home_hero_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
     details_hero_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
     home_card_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    music_volume_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
     theme_creator_open: bool,
     editing_custom_theme_id: Option<String>,
     custom_theme_name_input: Entity<TextInput>,
@@ -262,6 +266,7 @@ impl SettingsModal {
             home_hero_slider_bounds: Rc::new(Cell::new(Bounds::default())),
             details_hero_slider_bounds: Rc::new(Cell::new(Bounds::default())),
             home_card_slider_bounds: Rc::new(Cell::new(Bounds::default())),
+            music_volume_slider_bounds: Rc::new(Cell::new(Bounds::default())),
             theme_creator_open: false,
             editing_custom_theme_id: None,
             custom_theme_name_input,
@@ -293,6 +298,21 @@ impl SettingsModal {
             });
         })
         .detach();
+    }
+
+    fn set_music_mode(&mut self, mode: MusicMode, cx: &mut Context<Self>) {
+        match self
+            .app_state
+            .update(cx, |state, cx| state.set_music_mode(mode, cx))
+        {
+            Ok(()) => self.flash_saved(cx),
+            Err(error) => {
+                log::error!("Could not save music setting: {error:#}");
+                self.app_state.update(cx, |state, cx| {
+                    state.show_toast(tr("Could not save music setting"), true, cx);
+                });
+            }
+        }
     }
 
     fn refresh_engine_and_app_checks(&mut self, cx: &mut Context<Self>) {
@@ -629,7 +649,7 @@ this.mpv_msg = Some((
                 cx.notify();
             });
             if should_quit {
-                let _ = cx.update(|cx| cx.quit());
+                crate::audio::quit_after_menu_music_async(cx);
             }
         })
         .detach();
@@ -658,6 +678,11 @@ this.mpv_msg = Some((
                 self.home_card_slider_bounds.get(),
                 HOME_CARD_PCT_MIN as f32,
                 HOME_CARD_PCT_MAX as f32,
+            ),
+            ThemeSlider::MusicVolume => (
+                self.music_volume_slider_bounds.get(),
+                0.0_f32,
+                100.0_f32,
             ),
         };
         let w: f32 = bounds.size.width.into();
@@ -688,6 +713,7 @@ this.mpv_msg = Some((
             ThemeSlider::HomeCardSize => {
                 self.app_state.read(cx).home_prefs.normalized().home_card_size_pct
             }
+            ThemeSlider::MusicVolume => self.app_state.read(cx).music_volume_pct,
         };
         if next_val != current {
             self.app_state.update(cx, |s, cx| match slider {
@@ -696,6 +722,12 @@ this.mpv_msg = Some((
                 ThemeSlider::HomeHeroHeight => s.set_home_hero_height_pct(next_val, cx),
                 ThemeSlider::DetailsHeroHeight => s.set_details_hero_height_pct(next_val, cx),
                 ThemeSlider::HomeCardSize => s.set_home_card_size_pct(next_val, cx),
+                ThemeSlider::MusicVolume => {
+                    if let Err(error) = s.set_music_volume_pct(next_val, cx) {
+                        log::error!("Could not save music volume setting: {error:#}");
+                        s.show_toast(tr("Could not save music volume setting"), true, cx);
+                    }
+                }
             });
         }
     }
@@ -765,7 +797,7 @@ this.mpv_msg = Some((
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn render_hero_height_slider_row(
+    fn render_percent_slider_row(
         &self,
         id_prefix: &'static str,
         title: &'static str,
@@ -826,6 +858,19 @@ ThemeSlider::HomeHeroHeight => {
                                                 }
                                                 ThemeSlider::HomeCardSize => {
                                                     s.set_home_card_size_pct(HOME_CARD_PCT_DEFAULT, cx)
+                                                }
+                                                ThemeSlider::MusicVolume => {
+                                                    if let Err(error) = s.set_music_volume_pct(
+                                                        MUSIC_VOLUME_DEFAULT_PCT,
+                                                        cx,
+                                                    ) {
+                                                        log::error!("Could not save music volume setting: {error:#}");
+                                                        s.show_toast(
+                                                            tr("Could not save music volume setting"),
+                                                            true,
+                                                            cx,
+                                                        );
+                                                    }
                                                 }
                                                 _ => {}
                                             });
@@ -2888,6 +2933,8 @@ impl Render for SettingsModal {
         let st = self.app_state.read(cx);
         let active_session = st.active_session.clone();
         let prefs = st.media_prefs.clone();
+        let music_mode = st.music_mode;
+        let music_volume_pct = st.music_volume_pct;
         let home_prefs = st.home_prefs.normalized();
         let fed_sync_watched = st.federation_settings.sync_watched;
         let fed_sync_favorites = st.federation_settings.sync_favorites;
@@ -3094,6 +3141,69 @@ impl Render for SettingsModal {
                             // Keep each tab's large element tree in its own render stack frame.
                             .map(|body| match self.tab {
                                 SettingsTab::Preferences => (|| body
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(10.))
+                                            .child(
+                                                div()
+                                                    .text_size(px(crate::ui::theme::ft(12.)))
+                                                    .font_weight(gpui::FontWeight::BOLD)
+                                                    .text_color(colors::text_muted())
+                                                    .child(tr("MUSIC")),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .flex_wrap()
+                                                    .gap(px(8.))
+                                                    .child(option_pill(
+                                                        "st-music-startup-menu".into(),
+                                                        tr("Startup + Menu"),
+                                                        music_mode == MusicMode::StartupAndMenu,
+                                                        ui_scale,
+                                                        cx.listener(|this, _, _, cx| {
+                                                            this.set_music_mode(
+                                                                MusicMode::StartupAndMenu,
+                                                                cx,
+                                                            );
+                                                        }),
+                                                    ))
+                                                    .child(option_pill(
+                                                        "st-music-startup-only".into(),
+                                                        tr("Startup Only"),
+                                                        music_mode == MusicMode::StartupOnly,
+                                                        ui_scale,
+                                                        cx.listener(|this, _, _, cx| {
+                                                            this.set_music_mode(
+                                                                MusicMode::StartupOnly,
+                                                                cx,
+                                                            );
+                                                        }),
+                                                    ))
+                                                    .child(option_pill(
+                                                        "st-music-off".into(),
+                                                        tr("Off"),
+                                                        music_mode == MusicMode::Off,
+                                                        ui_scale,
+                                                        cx.listener(|this, _, _, cx| {
+                                                            this.set_music_mode(MusicMode::Off, cx);
+                                                        }),
+                                                    ))
+                                            )
+                                            .child(div().h(px(1.)).bg(colors::border_faint()))
+                                            .child(self.render_percent_slider_row(
+                                                "st-music-volume",
+                                                tr("Music volume"),
+                                                tr("Set the volume for startup and menu music."),
+                                                music_volume_pct,
+                                                ThemeSlider::MusicVolume,
+                                                self.music_volume_slider_bounds.clone(),
+                                                &metrics,
+                                                cx,
+                                            )),
+                                    )
                                     .child(
                                         div()
                                             .flex()
@@ -3502,6 +3612,7 @@ impl Render for SettingsModal {
                                                             let id_key = match kind {
                                                                 HomeSectionKind::HeroSpotlight => "hero",
                                                                 HomeSectionKind::ContinueWatching => "cw",
+                                                                HomeSectionKind::ContinueWatchingOnly => "cw-only",
                                                                 HomeSectionKind::RecentlyAddedMovies => "rec-mov",
                                                                 HomeSectionKind::RecentlyAddedShows => "rec-shw",
                                                                 HomeSectionKind::RecentlyAddedAll => "rec-all",
@@ -4003,7 +4114,7 @@ impl Render for SettingsModal {
                                                         .flex()
                                                         .flex_col()
                                                         .gap(px(metrics.s(12.)))
-                                                        .child(self.render_hero_height_slider_row(
+                                                        .child(self.render_percent_slider_row(
                                                             "st-home-hero",
                                                             tr("Home hero height"),
                                                             tr("Adjust the height of the Spotlight hero banner on Home."),
@@ -4014,7 +4125,7 @@ impl Render for SettingsModal {
                                                             cx,
                                                         ))
                                                         .child(div().h(px(1.)).bg(colors::border_faint()))
-                                                        .child(self.render_hero_height_slider_row(
+                                                        .child(self.render_percent_slider_row(
                                                             "st-details-hero",
                                                             tr("Details backdrop height"),
                                                             tr("Independently scale the header backdrop on Movie, Series, and Episode pages."),
@@ -4025,7 +4136,7 @@ impl Render for SettingsModal {
                                                             cx,
                                                         ))
                                                         .child(div().h(px(1.)).bg(colors::border_faint()))
-                                                        .child(self.render_hero_height_slider_row(
+                                                        .child(self.render_percent_slider_row(
                                                             "st-home-cards",
                                                             tr("Home card size"),
                                                             tr("Make the cards in Home's rows smaller to fit more on screen, or larger."),

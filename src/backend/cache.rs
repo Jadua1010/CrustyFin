@@ -244,6 +244,11 @@ pub struct CacheManager {
     pub cache_dir: PathBuf,
 }
 
+const STARTUP_SOUND_ENABLED_KEY: &str = "startup_sound_enabled";
+const MENU_MUSIC_ENABLED_KEY: &str = "menu_music_enabled";
+const MUSIC_MODE_KEY: &str = "music_mode";
+const MUSIC_VOLUME_PCT_KEY: &str = "music_volume_pct";
+
 impl CacheManager {
     fn db_lock(&self) -> MutexGuard<'_, Connection> {
         self.db.lock().unwrap_or_else(|e| e.into_inner())
@@ -1175,6 +1180,109 @@ impl CacheManager {
         Ok(())
     }
 
+    pub fn get_startup_sound_enabled(&self) -> bool {
+        match self.get_setting(STARTUP_SOUND_ENABLED_KEY) {
+            Ok(Some(value)) if value == "true" => true,
+            Ok(Some(value)) if value == "false" => false,
+            Ok(Some(_)) => {
+                log::warn!("Invalid saved startup sound setting; defaulting to enabled");
+                true
+            }
+            Ok(None) => true,
+            Err(error) => {
+                log::warn!(
+                    "Could not read startup sound setting; defaulting to enabled: {error:#}"
+                );
+                true
+            }
+        }
+    }
+
+    pub fn set_startup_sound_enabled(&self, enabled: bool) -> Result<()> {
+        self.set_setting(
+            STARTUP_SOUND_ENABLED_KEY,
+            if enabled { "true" } else { "false" },
+        )
+    }
+
+    pub fn get_menu_music_enabled(&self) -> bool {
+        match self.get_setting(MENU_MUSIC_ENABLED_KEY) {
+            Ok(Some(value)) if value == "true" => true,
+            Ok(Some(value)) if value == "false" => false,
+            Ok(Some(_)) => {
+                log::warn!("Invalid saved menu music setting; defaulting to enabled");
+                true
+            }
+            Ok(None) => true,
+            Err(error) => {
+                log::warn!("Could not read menu music setting; defaulting to enabled: {error:#}");
+                true
+            }
+        }
+    }
+
+    pub fn set_menu_music_enabled(&self, enabled: bool) -> Result<()> {
+        self.set_setting(
+            MENU_MUSIC_ENABLED_KEY,
+            if enabled { "true" } else { "false" },
+        )
+    }
+
+    pub fn get_music_mode(&self) -> crate::backend::models::MusicMode {
+        use crate::backend::models::MusicMode;
+
+        match self.get_setting(MUSIC_MODE_KEY) {
+            Ok(Some(value)) => {
+                if let Some(mode) = MusicMode::from_setting_value(&value) {
+                    return mode;
+                }
+                log::warn!("Invalid saved music setting; using legacy preferences");
+            }
+            Ok(None) => {}
+            Err(error) => {
+                log::warn!("Could not read music setting; using legacy preferences: {error:#}");
+            }
+        }
+
+        match (self.get_startup_sound_enabled(), self.get_menu_music_enabled()) {
+            (true, true) => MusicMode::StartupAndMenu,
+            (true, false) => MusicMode::StartupOnly,
+            (false, true) => MusicMode::StartupAndMenu,
+            (false, false) => MusicMode::Off,
+        }
+    }
+
+    pub fn set_music_mode(&self, mode: crate::backend::models::MusicMode) -> Result<()> {
+        self.set_setting(MUSIC_MODE_KEY, mode.setting_value())
+    }
+
+    pub fn get_music_volume_pct(&self) -> u8 {
+        match self.get_setting(MUSIC_VOLUME_PCT_KEY) {
+            Ok(Some(value)) => match value.parse::<u8>() {
+                Ok(volume) => volume.min(100),
+                Err(error) => {
+                    log::warn!(
+                        "Invalid saved music volume; defaulting to {}%: {error}",
+                        crate::backend::models::MUSIC_VOLUME_DEFAULT_PCT
+                    );
+                    crate::backend::models::MUSIC_VOLUME_DEFAULT_PCT
+                }
+            },
+            Ok(None) => crate::backend::models::MUSIC_VOLUME_DEFAULT_PCT,
+            Err(error) => {
+                log::warn!(
+                    "Could not read music volume; defaulting to {}%: {error:#}",
+                    crate::backend::models::MUSIC_VOLUME_DEFAULT_PCT
+                );
+                crate::backend::models::MUSIC_VOLUME_DEFAULT_PCT
+            }
+        }
+    }
+
+    pub fn set_music_volume_pct(&self, volume: u8) -> Result<()> {
+        self.set_setting(MUSIC_VOLUME_PCT_KEY, &volume.min(100).to_string())
+    }
+
     pub fn delete_setting(&self, key: &str) -> Result<()> {
         let conn = self.db_lock();
         conn.execute("DELETE FROM app_settings WHERE key = ?1", params![key])?;
@@ -1722,6 +1830,62 @@ mod tests {
         assert!(c.get_saved_servers().unwrap().is_empty());
         assert!(c.get_saved_profiles().unwrap().is_empty());
         assert!(c.get_active_session().is_none());
+    }
+
+    #[test]
+    fn startup_sound_setting_defaults_on_and_persists_changes() {
+        let cache = CacheManager::new_in_memory(std::env::temp_dir()).unwrap();
+        assert!(cache.get_startup_sound_enabled());
+
+        cache.set_startup_sound_enabled(false).unwrap();
+        assert!(!cache.get_startup_sound_enabled());
+
+        cache.set_startup_sound_enabled(true).unwrap();
+        assert!(cache.get_startup_sound_enabled());
+    }
+
+    #[test]
+    fn menu_music_setting_defaults_on_and_persists_changes() {
+        let cache = CacheManager::new_in_memory(std::env::temp_dir()).unwrap();
+        assert!(cache.get_menu_music_enabled());
+
+        cache.set_menu_music_enabled(false).unwrap();
+        assert!(!cache.get_menu_music_enabled());
+
+        cache.set_menu_music_enabled(true).unwrap();
+        assert!(cache.get_menu_music_enabled());
+    }
+
+    #[test]
+    fn music_mode_migrates_legacy_preferences_and_persists() {
+        use crate::backend::models::MusicMode;
+
+        let cache = CacheManager::new_in_memory(std::env::temp_dir()).unwrap();
+        assert_eq!(cache.get_music_mode(), MusicMode::StartupAndMenu);
+
+        cache.set_menu_music_enabled(false).unwrap();
+        assert_eq!(cache.get_music_mode(), MusicMode::StartupOnly);
+
+        cache.set_startup_sound_enabled(false).unwrap();
+        assert_eq!(cache.get_music_mode(), MusicMode::Off);
+
+        cache.set_music_mode(MusicMode::StartupOnly).unwrap();
+        assert_eq!(cache.get_music_mode(), MusicMode::StartupOnly);
+    }
+
+    #[test]
+    fn music_volume_defaults_to_seventy_five_percent_and_persists() {
+        let cache = CacheManager::new_in_memory(std::env::temp_dir()).unwrap();
+        assert_eq!(
+            cache.get_music_volume_pct(),
+            crate::backend::models::MUSIC_VOLUME_DEFAULT_PCT
+        );
+
+        cache.set_music_volume_pct(42).unwrap();
+        assert_eq!(cache.get_music_volume_pct(), 42);
+
+        cache.set_music_volume_pct(120).unwrap();
+        assert_eq!(cache.get_music_volume_pct(), 100);
     }
 
     #[test]

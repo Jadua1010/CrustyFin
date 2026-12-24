@@ -159,7 +159,7 @@ pub fn attach(window: &Window, state: WeakEntity<CrustyFinState>, cx: &mut App) 
                 break;
             };
             showing_something = now.is_some();
-            if platform::FETCHES_ARTWORK {
+            if platform::fetches_artwork() {
                 let wanted = now.as_ref().and_then(|now| now.display.artwork_url.clone());
                 if wanted != artwork_asked_for {
                     if let Some(url) = wanted.clone() {

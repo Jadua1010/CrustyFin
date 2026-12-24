@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.0] - 2027-01-24
+### Changes
+- Added startup sound
+- Added music in while browsing the menus, why, because why not, it is a media player after all
+
 ## [1.1.1] - 2027-01-23
 ### Changes
 - Fixed dates in the changelog whoops

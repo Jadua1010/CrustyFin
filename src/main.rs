@@ -4,6 +4,7 @@
 )]
 
 mod assets;
+mod audio;
 mod backend;
 mod http;
 mod i18n;
@@ -86,7 +87,7 @@ fn main() {
             if cfg!(target_os = "macos") {
                 // Application-wide, including when the player, PiP or a dialog has focus.
                 cx.bind_keys([gpui::KeyBinding::new("cmd-q", Quit, None)]);
-                cx.on_action(|_: &Quit, cx| cx.quit());
+                cx.on_action(|_: &Quit, cx| audio::quit_after_menu_music(cx));
                 cx.set_menus(vec![gpui::Menu {
                     name: "Jadua Media Client".into(),
                     items: vec![
@@ -138,7 +139,8 @@ fn main() {
                     gpui::WindowAppearance::Light | gpui::WindowAppearance::VibrantLight
                 );
                 let app = cx.new(|cx| ui::app_view::CrustyFinApp::new(sys_is_light, cx));
-                let state = app.read(cx).state_entity().downgrade();
+                let app_state = app.read(cx).state_entity();
+                let state = app_state.downgrade();
                 configure_native_window_chrome(window, !ui::theme::is_light_mode());
                 ui::media_controls::attach(window, state.clone(), cx);
                 let finish_playback = move |cx: &mut App| {
@@ -155,10 +157,27 @@ fn main() {
                     })
                     .detach();
                 }
-                window.on_window_should_close(cx, move |_win, cx| {
+                window.on_window_should_close(cx, move |window, cx| {
                     finish_playback(cx);
-                    true
+                    audio::close_window_and_finish_menu_music(window, cx);
+                    false
                 });
+                let app_state = app_state.read(cx);
+                match app_state.music_mode {
+                    backend::models::MusicMode::StartupAndMenu => {
+                        if let Err(error) =
+                            audio::start_startup_menu_music(app_state.music_volume_pct)
+                        {
+                            log::warn!("Could not start menu music playback: {error:#}");
+                        }
+                    }
+                    backend::models::MusicMode::StartupOnly => {
+                        if let Err(error) = audio::play_startup_sound(app_state.music_volume_pct) {
+                            log::warn!("Could not start startup sound playback: {error:#}");
+                        }
+                    }
+                    backend::models::MusicMode::Off => {}
+                }
                 app
             })
             .expect("Failed to open Jadua Media Client main window");

@@ -1347,6 +1347,35 @@ pub enum PlaybackEngineMode {
     External,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MusicMode {
+    #[default]
+    StartupAndMenu,
+    StartupOnly,
+    Off,
+}
+
+pub const MUSIC_VOLUME_DEFAULT_PCT: u8 = 75;
+
+impl MusicMode {
+    pub const fn setting_value(self) -> &'static str {
+        match self {
+            Self::StartupAndMenu => "startup_and_menu",
+            Self::StartupOnly => "startup_only",
+            Self::Off => "off",
+        }
+    }
+
+    pub fn from_setting_value(value: &str) -> Option<Self> {
+        match value {
+            "startup_and_menu" => Some(Self::StartupAndMenu),
+            "startup_only" => Some(Self::StartupOnly),
+            "off" => Some(Self::Off),
+            _ => None,
+        }
+    }
+}
+
 fn default_external_player_id() -> String {
     "auto".to_string()
 }
@@ -1947,6 +1976,7 @@ pub struct MusicGenreItem {
 pub enum HomeSectionKind {
     HeroSpotlight,
     ContinueWatching,
+    ContinueWatchingOnly,
     RecentlyAddedMovies,
     RecentlyAddedShows,
     RecentlyAddedAll,
@@ -1958,6 +1988,7 @@ impl HomeSectionKind {
         &[
             Self::HeroSpotlight,
             Self::ContinueWatching,
+            Self::ContinueWatchingOnly,
             Self::RecentlyAddedMovies,
             Self::RecentlyAddedShows,
             Self::RecentlyAddedAll,
@@ -1968,7 +1999,8 @@ impl HomeSectionKind {
     pub fn label(self) -> &'static str {
         match self {
             Self::HeroSpotlight => tr("Hero Spotlight Banner"),
-            Self::ContinueWatching => tr("Continue Watching"),
+            Self::ContinueWatching => tr("Continue Watching & Next Up"),
+            Self::ContinueWatchingOnly => tr("Continue Watching"),
             Self::RecentlyAddedMovies => tr("Recently Added Movies"),
             Self::RecentlyAddedShows => tr("Recently Added Shows"),
             Self::RecentlyAddedAll => tr("Recently Added (Combined)"),
@@ -1979,7 +2011,10 @@ impl HomeSectionKind {
     pub fn description(self) -> &'static str {
         match self {
             Self::HeroSpotlight => tr("Full-bleed featured showcase carousel at the top of Home"),
-            Self::ContinueWatching => tr("Resume in-progress movies and episodes with progress bars"),
+            Self::ContinueWatching => tr("Resume in-progress movies and episodes, followed by upcoming episodes from active series"),
+            Self::ContinueWatchingOnly => {
+                tr("Resume in-progress movies and episodes with progress bars")
+            }
             Self::RecentlyAddedMovies => tr("Latest movies added to your Jellyfin library"),
             Self::RecentlyAddedShows => tr("Latest TV series added or updated in your library"),
             Self::RecentlyAddedAll => tr("Combined feed mixing recently added movies and shows"),
@@ -3390,6 +3425,14 @@ mod tests {
             ]
         );
         assert_eq!(prefs.sections.len(), HomeSectionKind::all().len());
+        assert!(
+            !prefs
+                .sections
+                .iter()
+                .find(|s| s.kind == HomeSectionKind::ContinueWatchingOnly)
+                .unwrap()
+                .enabled
+        );
     }
 
     #[test]

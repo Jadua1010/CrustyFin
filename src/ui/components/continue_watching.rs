@@ -1,9 +1,9 @@
+use crate::i18n::{tr, trf};
 use crate::ui::widgets::ellipsis_text::ellipsis;
 use gpui::{
     CursorStyle, Entity, IntoElement, MouseButton, ScrollHandle, SharedString, div,
     linear_color_stop, linear_gradient, prelude::*, px,
 };
-use crate::i18n::trf;
 
 use crate::backend::models::MediaItem;
 use crate::ui::app_state::{ContextMenuState, CrustyFinState, HomeRow};
@@ -46,9 +46,29 @@ pub fn render_continue_watching(
     scroll_handle: &ScrollHandle,
     metrics: &DisplayMetrics,
 ) -> impl IntoElement {
+    let (items, rows) = combined_home_items(&state.continue_watching, &state.next_up_shows);
+    render_thumbnail_feed_with_rows(
+        tr("Continue Watching & Next Up"),
+        "cw-nextup",
+        &items,
+        Some(&rows),
+        HomeRow::ContinueWatching,
+        entity,
+        scroll_handle,
+        metrics,
+        HoverInfo::for_home(state, metrics).as_ref(),
+    )
+}
+
+pub fn render_continue_watching_only(
+    state: &CrustyFinState,
+    entity: Entity<CrustyFinState>,
+    scroll_handle: &ScrollHandle,
+    metrics: &DisplayMetrics,
+) -> impl IntoElement {
     render_thumbnail_feed(
         HomeRow::ContinueWatching,
-        "cw",
+        "cw-only",
         &state.continue_watching,
         entity,
         scroll_handle,
@@ -138,6 +158,50 @@ pub fn render_thumbnail_feed(
     metrics: &DisplayMetrics,
     info: Option<&HoverInfo>,
 ) -> gpui::AnyElement {
+    render_thumbnail_feed_with_rows(
+        row.name(),
+        id_prefix,
+        items,
+        None,
+        row,
+        entity,
+        scroll_handle,
+        metrics,
+        info,
+    )
+}
+
+fn combined_home_items(
+    continue_watching: &[MediaItem],
+    next_up: &[MediaItem],
+) -> (Vec<MediaItem>, Vec<HomeRow>) {
+    let mut items = continue_watching.to_vec();
+    let mut rows = vec![HomeRow::ContinueWatching; items.len()];
+    for item in next_up {
+        if continue_watching
+            .iter()
+            .any(|continue_watching| continue_watching.same_card(item))
+        {
+            continue;
+        }
+        items.push(item.clone());
+        rows.push(HomeRow::NextUp);
+    }
+    (items, rows)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_thumbnail_feed_with_rows(
+    title: &'static str,
+    id_prefix: &str,
+    items: &[MediaItem],
+    rows: Option<&[HomeRow]>,
+    default_row: HomeRow,
+    entity: Entity<CrustyFinState>,
+    scroll_handle: &ScrollHandle,
+    metrics: &DisplayMetrics,
+    info: Option<&HoverInfo>,
+) -> gpui::AnyElement {
     if items.is_empty() {
         return div().into_any_element();
     }
@@ -181,7 +245,7 @@ pub fn render_thumbnail_feed(
                         .text_size(px(metrics.section_title_px))
                         .font_weight(gpui::FontWeight::BOLD)
                         .text_color(colors::text_primary())
-                        .child(row.name()),
+                        .child(title),
                 )
                 .child(horizontal_scroll_arrows(
                     scroll_anim_key,
@@ -276,6 +340,7 @@ pub fn render_thumbnail_feed(
                     let watch_key = format!("{}-watch-{}", id_prefix, key);
                     let play_key = format!("{}-play-{}", id_prefix, key);
                     let remove_key = format!("{}-remove-{}", id_prefix, key);
+                    let row = rows.map(|rows| rows[i]).unwrap_or(default_row);
                     let card_t = transitions::is_hover_animated(&card_key);
                     let fav_t = transitions::is_hover_animated(&fav_key);
                     let watch_t = transitions::is_hover_animated(&watch_key);
@@ -649,8 +714,47 @@ pub fn render_thumbnail_feed(
 
 #[cfg(test)]
 mod tests {
-    use super::landscape_thumbnail_urls;
+    use super::{HomeRow, combined_home_items, landscape_thumbnail_urls};
     use crate::backend::models::MediaItem;
+
+    fn test_item(id: &str, server_id: &str) -> MediaItem {
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "title": id,
+            "year": 0,
+            "rating": "",
+            "resolution": "",
+            "audioCodec": "",
+            "durationMinutes": 0,
+            "overview": "",
+            "genres": [],
+            "backdropUrl": "",
+            "posterUrl": "",
+            "directPlaySupported": true,
+            "originServerId": server_id,
+        }))
+        .expect("deserialize test media item")
+    }
+
+    #[test]
+    fn combined_home_row_appends_next_up_and_keeps_removal_rows() {
+        let continue_watching = vec![test_item("resuming", "server")];
+        let next_up = vec![
+            test_item("resuming", "server"),
+            test_item("up-next", "server"),
+        ];
+
+        let (items, rows) = combined_home_items(&continue_watching, &next_up);
+
+        assert_eq!(
+            items
+                .iter()
+                .map(|item| item.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["resuming", "up-next"]
+        );
+        assert_eq!(rows, vec![HomeRow::ContinueWatching, HomeRow::NextUp]);
+    }
 
     #[test]
     fn landscape_thumbnail_prefers_episode_thumb_and_skips_series_poster_duplicate() {

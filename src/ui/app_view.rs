@@ -11,7 +11,7 @@ use gpui::{
 };
 use gpui_scroll::{ScrollAreaHandle, SmoothScrollConfig, scroll_area};
 
-use crate::backend::models::HomeSectionKind;
+use crate::backend::models::{HomeSectionKind, MusicMode};
 use crate::ui::app_state::{ActiveModal, CrustyFinState, SettingsTab, ToastAction, ViewCategory};
 use crate::ui::components::{
     catalog_live_tv::render_live_tv_catalog,
@@ -20,7 +20,9 @@ use crate::ui::components::{
     catalog_shows::render_shows_catalog,
     catalog_youtube::render_youtube_catalog,
     context_menu::{render_context_menu, render_text_input_context_menu},
-    continue_watching::{render_continue_watching, render_next_up},
+    continue_watching::{
+        render_continue_watching, render_continue_watching_only, render_next_up,
+    },
     details_page::render_details_page,
     discover_page::{SeerrPage, render_details_dialog},
     hero_banner::{render_hero_backdrop, render_hero_banner, render_hero_foreground_sized},
@@ -75,6 +77,7 @@ enum StartupSplashPhase {
 
 pub struct CrustyFinApp {
     state: Entity<CrustyFinState>,
+    menu_music_active: bool,
     startup_splash_phase: StartupSplashPhase,
     startup_backdrop_ready: bool,
     discover_page: Option<Entity<SeerrPage>>,
@@ -85,6 +88,7 @@ pub struct CrustyFinApp {
     /// Whether the desktop's title bar is currently taken away for playback.
     native_title_bar_hidden: bool,
     cw_scroll: ScrollHandle,
+    cw_only_scroll: ScrollHandle,
     rec_all_scroll: ScrollHandle,
     rec_mov_scroll: ScrollHandle,
     rec_shw_scroll: ScrollHandle,
@@ -258,9 +262,11 @@ impl CrustyFinApp {
         let sub_hover = cx.subscribe(&state, |this, _, event: &super::artwork::CardHover, cx| {
             this.artwork.on_hover(event, cx);
         });
+        let menu_music_active = state.read(cx).music_mode == MusicMode::StartupAndMenu;
 
         let mut app = Self {
             state,
+            menu_music_active,
             startup_splash_phase: StartupSplashPhase::Visible,
             startup_backdrop_ready: false,
             discover_page: None,
@@ -273,6 +279,7 @@ impl CrustyFinApp {
                     .with_programmatic_duration_secs(0.2),
             ),
             cw_scroll: ScrollHandle::new(),
+            cw_only_scroll: ScrollHandle::new(),
             rec_all_scroll: ScrollHandle::new(),
             rec_mov_scroll: ScrollHandle::new(),
             rec_shw_scroll: ScrollHandle::new(),
@@ -1202,6 +1209,25 @@ impl Render for CrustyFinApp {
             f32::from(vp.width),
         );
         let show_details = state.selected_media_for_details.is_some();
+        let details_open = show_details || self.is_discover_details_open(cx);
+        let playback_active = state.active_inbuilt_player.is_some()
+            || !state.active_external_sessions.is_empty();
+        let should_play_menu_music = state.music_mode == MusicMode::StartupAndMenu
+            && !details_open
+            && !playback_active;
+        if should_play_menu_music != self.menu_music_active {
+            self.menu_music_active = should_play_menu_music;
+            let result = if should_play_menu_music {
+                crate::audio::start_menu_music(state.music_volume_pct)
+            } else if details_open {
+                crate::audio::play_menu_music_outro()
+            } else {
+                crate::audio::fade_out_menu_music()
+            };
+            if let Err(error) = result {
+                log::warn!("Could not update menu music playback: {error:#}");
+            }
+        }
         let active_cat = state.active_view_category();
         let page_transition_key = format!(
             "main-page-{}-{}",
@@ -1574,6 +1600,7 @@ impl Render for CrustyFinApp {
                                 if (state.is_initializing || state.is_loading_content)
                                     && state.hero_items.is_empty()
                                     && state.continue_watching.is_empty()
+                                    && state.next_up_shows.is_empty()
                                     && state.recently_added.is_empty()
                                     && state.recently_added_movies.is_empty()
                                     && state.recently_added_shows.is_empty()
@@ -1586,7 +1613,9 @@ impl Render for CrustyFinApp {
                                     );
                                 }
                                 let fg_h = (metrics.hero_height - metrics.s(28.0)).max(metrics.s(290.0));
-                                let next_blend_tail = if !state.continue_watching.is_empty() {
+                                let next_blend_tail = if !state.continue_watching.is_empty()
+                                    || !state.next_up_shows.is_empty()
+                                {
                                     metrics.cw_card_h + metrics.s(104.0)
                                 } else {
                                     metrics.rec_card_h + metrics.s(90.0)
@@ -1621,7 +1650,12 @@ impl Render for CrustyFinApp {
                                 for (sec_idx, sec) in enabled_sections.into_iter().enumerate() {
                                     let item_count = match sec.kind {
                                         HomeSectionKind::HeroSpotlight => state.hero_items.len(),
-                                        HomeSectionKind::ContinueWatching => state.continue_watching.len(),
+                                        HomeSectionKind::ContinueWatching => {
+                                            state.continue_watching.len() + state.next_up_shows.len()
+                                        }
+                                        HomeSectionKind::ContinueWatchingOnly => {
+                                            state.continue_watching.len()
+                                        }
                                         HomeSectionKind::RecentlyAddedMovies => state.recently_added_movies.len(),
                                         HomeSectionKind::RecentlyAddedShows => state.recently_added_shows.len(),
                                         HomeSectionKind::RecentlyAddedAll => state.recently_added.len(),
@@ -1657,6 +1691,15 @@ impl Render for CrustyFinApp {
                                                 state,
                                                 entity.clone(),
                                                 &self.cw_scroll,
+                                                &metrics,
+                                            )
+                                            .into_any_element()
+                                        }
+                                        HomeSectionKind::ContinueWatchingOnly => {
+                                            render_continue_watching_only(
+                                                state,
+                                                entity.clone(),
+                                                &self.cw_only_scroll,
                                                 &metrics,
                                             )
                                             .into_any_element()
@@ -2071,7 +2114,7 @@ pub fn finish_playback_before_close(state: &Entity<CrustyFinState>, cx: &mut gpu
 /// What the app-drawn close button does: the same as the desktop's close button.
 pub fn close_main_window(state: &Entity<CrustyFinState>, window: &mut Window, cx: &mut gpui::App) {
     finish_playback_before_close(state, cx);
-    window.remove_window();
+    crate::audio::close_window_and_finish_menu_music(window, cx);
 }
 
 fn resolve_backdrop_ambient(

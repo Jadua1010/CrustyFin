@@ -25,9 +25,9 @@ use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 
 use super::{MediaCommand, MediaKind, NowPlaying, timeline_is_off};
 
-/// The picture goes to a file: not every desktop fetches a web address, and the address may carry
-/// the server's access key, which every program on the bus could read.
-pub const FETCHES_ARTWORK: bool = true;
+pub fn fetches_artwork() -> bool {
+    true
+}
 
 const OBJECT_PATH: &str = "/org/mpris/MediaPlayer2";
 const PLAYER_INTERFACE: &str = "org.mpris.MediaPlayer2.Player";

@@ -2529,6 +2529,14 @@ pub fn render_details_dialog(
                                                 .text_color(colors::text_primary())
                                                 .child(title),
                                         )
+                                        .when_some(media.tagline.clone(), |header, tagline| {
+                                            header.child(
+                                                div()
+                                                    .text_size(px(metrics.t(12.)))
+                                                    .text_color(colors::text_muted())
+                                                    .child(tagline),
+                                            )
+                                        })
                                         .child(
                                             div()
                                                 .text_size(px(metrics.t(12.)))
@@ -2660,14 +2668,6 @@ pub fn render_details_dialog(
                                     .text_size(px(metrics.t(12.)))
                                     .text_color(colors::text_muted())
                                     .child("Loading additional Seerr details..."),
-                            )
-                        })
-                        .when_some(media.tagline.clone(), |details, tagline| {
-                            details.child(
-                                div()
-                                    .text_size(px(metrics.t(12.)))
-                                    .text_color(colors::text_muted())
-                                    .child(tagline),
                             )
                         })
                         .when(!media.genres.is_empty(), |details| {

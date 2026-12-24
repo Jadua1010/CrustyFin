@@ -20,7 +20,8 @@ use crate::backend::{
         HERO_HEIGHT_PCT_MAX, HERO_HEIGHT_PCT_MIN, HiddenNextUp, HomeSectionKind, InterfaceFontMode,
         JellyfinPublicUser, JellyfinServer, JellyfinSession, LibraryView, LiveStreamInfo,
         LiveTvChannel, MediaItem, MpvEngineSettings, MusicArtist, MusicGenreItem, PipPlacement,
-        PlaybackEngineMode, SeasonItem, SubtitleStyleSettings, ThemePreferences, UiScaleMode,
+        MusicMode, PlaybackEngineMode, SeasonItem, SubtitleStyleSettings, ThemePreferences,
+        UiScaleMode,
         UserHomePreferences, UserMediaPreferences,
     },
     mpv_runner,
@@ -335,6 +336,8 @@ pub struct CrustyFinState {
     pub subtitle_settings: SubtitleStyleSettings,
     pub home_prefs: UserHomePreferences,
     pub theme_prefs: ThemePreferences,
+    pub music_mode: MusicMode,
+    pub music_volume_pct: u8,
     pub system_is_light: bool,
 
     // Navigation
@@ -533,6 +536,8 @@ impl CrustyFinState {
         let pip_placement = cache.get_pip_placement();
         let subtitle_settings = cache.get_subtitle_settings();
         let theme_prefs = cache.get_theme_preferences();
+        let music_mode = cache.get_music_mode();
+        let music_volume_pct = cache.get_music_volume_pct();
         let federation_settings = FederationSettings::default();
         crate::ui::theme::apply_theme_preferences(&theme_prefs, false);
         crate::ui::theme::set_active_font_scale(home_prefs.font_scale.factor());
@@ -582,6 +587,8 @@ impl CrustyFinState {
             subtitle_settings,
             home_prefs,
             theme_prefs,
+            music_mode,
+            music_volume_pct,
             system_is_light: false,
             library_views: Vec::new(),
             active_view_id: "home".to_string(),
@@ -2528,6 +2535,35 @@ impl CrustyFinState {
         cx.notify();
     }
 
+    pub fn set_music_mode(
+        &mut self,
+        mode: MusicMode,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<()> {
+        if self.music_mode == mode {
+            return Ok(());
+        }
+        self.cache.set_music_mode(mode)?;
+        self.music_mode = mode;
+        cx.notify();
+        Ok(())
+    }
+
+    pub fn set_music_volume_pct(
+        &mut self,
+        volume: u8,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<()> {
+        let volume = volume.min(100);
+        if self.music_volume_pct == volume {
+            return Ok(());
+        }
+        self.cache.set_music_volume_pct(volume)?;
+        self.music_volume_pct = volume;
+        cx.notify();
+        crate::audio::set_menu_music_volume(volume)
+    }
+
     pub fn set_home_hover_info(&mut self, on: bool, cx: &mut Context<Self>) {
         self.home_prefs = self.home_prefs.normalized();
         self.home_prefs.home_hover_info = on;
@@ -3814,6 +3850,9 @@ impl CrustyFinState {
         let state_entity = cx.entity();
         let view = cx.new(|p_cx| InbuiltPlayerView::open(state_entity, session, p_cx));
         self.active_inbuilt_player = Some(view);
+        if let Err(error) = crate::audio::fade_out_menu_music() {
+            log::warn!("Could not fade menu music for video playback: {error:#}");
+        }
         self.context_menu = None;
         self.text_input_menu = None;
         self.details_more_menu_open = false;
@@ -4628,6 +4667,9 @@ impl CrustyFinState {
 
             match spawn_res {
                 Ok(launch) => {
+                    if let Err(error) = crate::audio::fade_out_menu_music() {
+                        log::warn!("Could not fade menu music for external playback: {error:#}");
+                    }
                     eprintln!(
                         "[crustyfin] external player launched: id={} monitor={} ({})",
                         launch.player_id,
@@ -4659,7 +4701,7 @@ impl CrustyFinState {
                         finished: false,
                     }));
                     let rec_for_thread = ext_record.clone();
-                    let _ = this.update(cx, |state, _| {
+                    let _ = this.update(cx, |state, cx| {
                         if state.content_generation != generation {
                             return;
                         }
@@ -4667,6 +4709,7 @@ impl CrustyFinState {
                             .active_external_sessions
                             .retain(|r| !r.lock().map(|g| g.finished).unwrap_or(true));
                         state.active_external_sessions.push(ext_record);
+                        cx.notify();
                     });
 
                     let (tx, mut rx) = futures::channel::mpsc::unbounded::<ExtMonitorMsg>();
@@ -4716,6 +4759,7 @@ impl CrustyFinState {
                                         state.mirror_completed(&played_item, cx);
                                     }
                                     state.reload_active_item_after_edit(cx);
+                                    cx.notify();
                                 });
                                 break;
                             }

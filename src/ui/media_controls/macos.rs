@@ -29,8 +29,9 @@ use objc2_media_player::{
 
 use super::{MediaCommand, MediaKind, NowPlaying, timeline_is_off};
 
-/// Now Playing takes the picture itself, not its address.
-pub const FETCHES_ARTWORK: bool = true;
+pub fn fetches_artwork() -> bool {
+    true
+}
 
 /// The size artwork is offered at when the picture doesn't say.
 const DEFAULT_ARTWORK_SIDE: f64 = 600.0;

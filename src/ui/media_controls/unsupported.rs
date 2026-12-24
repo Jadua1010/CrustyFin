@@ -5,7 +5,9 @@ use gpui::Window;
 
 use super::{MediaCommand, NowPlaying};
 
-pub const FETCHES_ARTWORK: bool = false;
+pub fn fetches_artwork() -> bool {
+    false
+}
 
 pub struct Controls;
 
