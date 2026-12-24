@@ -39,6 +39,24 @@ pub struct RemotePlayRequest {
     pub audio_stream_index: Option<i32>,
     pub subtitle_stream_index: Option<i32>,
     pub start_position_ticks: i64,
+    pub playlist_item_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SyncPlayQueueUpdate {
+    pub reason: Option<String>,
+    pub last_update: Option<String>,
+    pub is_playing: Option<bool>,
+    pub current_item: Option<RemotePlayRequest>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SyncPlayCommand {
+    pub command: String,
+    pub position_ticks: Option<i64>,
+    pub when: Option<String>,
+    pub emitted_at: Option<String>,
+    pub playlist_item_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -49,6 +67,10 @@ pub enum RemoteControlCommand {
         seek_position_ticks: Option<i64>,
     },
     General(RemoteGeneralCommand),
+    SyncPlay(SyncPlayCommand),
+    SyncPlayQueue(SyncPlayQueueUpdate),
+    SyncPlayGroupError(&'static str),
+    SyncPlayGroupLeft,
 }
 
 fn as_i64(value: &Value) -> Option<i64> {
@@ -78,6 +100,66 @@ pub fn parse_message(raw: &str) -> Option<RemoteControlCommand> {
     let message: Value = serde_json::from_str(raw).ok()?;
     let data = &message["Data"];
     match message["MessageType"].as_str()? {
+        "SyncPlayGroupUpdate" if data["Type"].as_str() == Some("PlayQueue") => {
+            let update = &data["Data"];
+            let playlist = update["Playlist"].as_array()?;
+            let position = as_i64(&update["PlayingItemIndex"]).unwrap_or(0);
+            let current_item = usize::try_from(position)
+                .ok()
+                .and_then(|position| playlist.get(position))
+                .and_then(|item| {
+                    let item_id = item["ItemId"].as_str().filter(|id| !id.trim().is_empty())?;
+                    Some(RemotePlayRequest {
+                        item_id: item_id.to_string(),
+                        media_source_id: None,
+                        audio_stream_index: None,
+                        subtitle_stream_index: None,
+                        start_position_ticks: as_i64(&update["StartPositionTicks"])
+                            .unwrap_or_default()
+                            .max(0),
+                        playlist_item_id: item["PlaylistItemId"]
+                            .as_str()
+                            .filter(|id| !id.trim().is_empty())
+                            .map(str::to_string),
+                    })
+                });
+            Some(RemoteControlCommand::SyncPlayQueue(SyncPlayQueueUpdate {
+                reason: update["Reason"].as_str().map(str::to_string),
+                last_update: update["LastUpdate"].as_str().map(str::to_string),
+                is_playing: update["IsPlaying"].as_bool(),
+                current_item,
+            }))
+        }
+        "SyncPlayGroupUpdate" => match data["Type"].as_str()? {
+            "NotInGroup" => Some(RemoteControlCommand::SyncPlayGroupError(
+                "This device is no longer in the SyncPlay group",
+            )),
+            "GroupDoesNotExist" => Some(RemoteControlCommand::SyncPlayGroupError(
+                "The SyncPlay group no longer exists",
+            )),
+            "LibraryAccessDenied" => Some(RemoteControlCommand::SyncPlayGroupError(
+                "This user cannot access all items in the SyncPlay group",
+            )),
+            "GroupLeft" => Some(RemoteControlCommand::SyncPlayGroupLeft),
+            _ => None,
+        },
+        "SyncPlayCommand" => {
+            let command = data["Command"]
+                .as_str()
+                .or_else(|| data["PlayCommand"].as_str())?;
+            matches!(command, "Play" | "Pause" | "Unpause" | "Seek" | "Stop").then(|| {
+                RemoteControlCommand::SyncPlay(SyncPlayCommand {
+                    command: command.to_string(),
+                    position_ticks: as_i64(&data["PositionTicks"]).map(|ticks| ticks.max(0)),
+                    when: data["When"].as_str().map(str::to_string),
+                    emitted_at: data["EmittedAt"].as_str().map(str::to_string),
+                    playlist_item_id: data["PlaylistItemId"]
+                        .as_str()
+                        .filter(|id| !id.trim().is_empty())
+                        .map(str::to_string),
+                })
+            })
+        }
         "Play" => Some(RemoteControlCommand::Play(RemotePlayRequest {
             item_id: play_item_id(data)?,
             media_source_id: data["MediaSourceId"]
@@ -92,6 +174,7 @@ pub fn parse_message(raw: &str) -> Option<RemoteControlCommand> {
             start_position_ticks: as_i64(&data["StartPositionTicks"])
                 .unwrap_or_default()
                 .max(0),
+            playlist_item_id: None,
         })),
         "Playstate" => {
             let command = match data["Command"].as_str()? {
@@ -118,11 +201,9 @@ pub fn parse_message(raw: &str) -> Option<RemoteControlCommand> {
                 "Mute" => RemoteGeneralCommand::Mute(true),
                 "Unmute" => RemoteGeneralCommand::Mute(false),
                 "ToggleMute" => RemoteGeneralCommand::ToggleMute,
-                "SetSubtitleStreamIndex" => {
-                    RemoteGeneralCommand::SetSubtitleStreamIndex(as_i64(&args["Index"])?
-                        .try_into()
-                        .ok()?)
-                }
+                "SetSubtitleStreamIndex" => RemoteGeneralCommand::SetSubtitleStreamIndex(
+                    as_i64(&args["Index"])?.try_into().ok()?,
+                ),
                 _ => return None,
             };
             Some(RemoteControlCommand::General(command))
@@ -170,8 +251,10 @@ async fn maintain_connection(
     let mut retry_delay = Duration::from_secs(1);
     loop {
         let result = connect_and_listen(&session, &jellyfin, &events, &mut cancel).await;
-        if let Err(error) = result {
-            log::warn!("Jellyfin remote-control connection failed: {error:#}");
+        match result {
+            Ok(true) => return,
+            Ok(false) => {}
+            Err(error) => log::warn!("Jellyfin remote-control connection failed: {error:#}"),
         }
         tokio::select! {
             _ = &mut cancel => return,
@@ -186,7 +269,7 @@ async fn connect_and_listen(
     jellyfin: &JellyfinService,
     events: &futures::channel::mpsc::UnboundedSender<RemoteControlCommand>,
     cancel: &mut oneshot::Receiver<()>,
-) -> Result<()> {
+) -> Result<bool> {
     let device_id = client_device_id(&session.server_url);
     let address = socket_url(&session.server_url, &device_id)?;
     let mut request = address
@@ -199,18 +282,18 @@ async fn connect_and_listen(
     ));
     let connect = tokio_tungstenite::connect_async(request);
     let (mut socket, _) = tokio::select! {
-        _ = &mut *cancel => return Ok(()),
+        _ = &mut *cancel => return Ok(true),
         result = connect => result.context("Could not open Jellyfin remote-control WebSocket")?,
     };
 
     tokio::select! {
-        _ = &mut *cancel => return Ok(()),
+        _ = &mut *cancel => return Ok(true),
         _ = tokio::time::sleep(Duration::from_secs(1)) => {}
     }
     let register =
         jellyfin.register_remote_control_capabilities(&session.server_url, &session.token);
     tokio::select! {
-        _ = &mut *cancel => return Ok(()),
+        _ = &mut *cancel => return Ok(true),
         result = register => {
             if let Err(error) = result {
                 log::warn!("Could not register Jellyfin remote-control capabilities: {error:#}");
@@ -227,7 +310,7 @@ async fn connect_and_listen(
         tokio::select! {
             _ = &mut *cancel => {
                 let _ = socket.close(None).await;
-                return Ok(());
+                return Ok(true);
             }
             _ = keep_alive.tick() => {
                 socket.send(Message::Text(r#"{"MessageType":"KeepAlive"}"#.into())).await?;
@@ -238,11 +321,11 @@ async fn connect_and_listen(
                         if let Some(command) = parse_message(text.as_str())
                             && events.unbounded_send(command).is_err()
                         {
-                            return Ok(());
+                            return Ok(false);
                         }
                     }
                     Some(Ok(Message::Ping(payload))) => socket.send(Message::Pong(payload)).await?,
-                    Some(Ok(Message::Close(_))) | None => return Ok(()),
+                    Some(Ok(Message::Close(_))) | None => return Ok(false),
                     Some(Ok(_)) => {}
                     Some(Err(error)) => return Err(error.into()),
                 }
@@ -268,6 +351,7 @@ mod tests {
                 audio_stream_index: Some(2),
                 subtitle_stream_index: Some(-1),
                 start_position_ticks: 420_000_000,
+                playlist_item_id: None,
             }))
         );
     }
@@ -280,7 +364,7 @@ mod tests {
             ),
             Some(RemoteControlCommand::Playstate {
                 command: RemotePlaystateCommand::Seek,
-                seek_position_ticks: Some(120_000_000),
+                seek_position_ticks: Some(120_000_000)
             })
         );
         assert_eq!(
@@ -309,6 +393,7 @@ mod tests {
                 audio_stream_index: None,
                 subtitle_stream_index: None,
                 start_position_ticks: 0,
+                playlist_item_id: None,
             }))
         );
     }
@@ -319,14 +404,14 @@ mod tests {
             parse_message(r#"{"MessageType":"Playstate","Data":{"Command":"NextTrack"}}"#),
             Some(RemoteControlCommand::Playstate {
                 command: RemotePlaystateCommand::NextTrack,
-                seek_position_ticks: None,
+                seek_position_ticks: None
             })
         );
         assert_eq!(
             parse_message(r#"{"MessageType":"Playstate","Data":{"Command":"PreviousTrack"}}"#),
             Some(RemoteControlCommand::Playstate {
                 command: RemotePlaystateCommand::PreviousTrack,
-                seek_position_ticks: None,
+                seek_position_ticks: None
             })
         );
         assert_eq!(parse_message("not json"), None);
@@ -337,6 +422,85 @@ mod tests {
         assert_eq!(
             parse_message(r#"{"MessageType":"Playstate","Data":{"Command":"Unsupported"}}"#),
             None
+        );
+    }
+
+    #[test]
+    fn parses_syncplay_playback_commands() {
+        assert_eq!(
+            parse_message(
+                r#"{"MessageType":"SyncPlayCommand","Data":{"Command":"Seek","PositionTicks":"120000000","When":"2026-01-01T00:00:00Z"}}"#
+            ),
+            Some(RemoteControlCommand::SyncPlay(SyncPlayCommand {
+                command: "Seek".into(),
+                position_ticks: Some(120_000_000),
+                when: Some("2026-01-01T00:00:00Z".into()),
+                emitted_at: None,
+                playlist_item_id: None,
+            }))
+        );
+        assert_eq!(
+            parse_message(r#"{"MessageType":"SyncPlayCommand","Data":{"Command":"Unsupported"}}"#),
+            None
+        );
+        assert_eq!(
+            parse_message(
+                r#"{"MessageType":"SyncPlayGroupUpdate","Data":{"Type":"PlayQueue","Data":{"Reason":"NextItem","LastUpdate":"2026-01-01T00:00:02Z","IsPlaying":true,"Playlist":[{"ItemId":"movie-1","PlaylistItemId":"playlist-1"},{"ItemId":"movie-2","PlaylistItemId":"playlist-2"}],"PlayingItemIndex":1,"StartPositionTicks":5000000}}}"#
+            ),
+            Some(RemoteControlCommand::SyncPlayQueue(SyncPlayQueueUpdate {
+                reason: Some("NextItem".into()),
+                last_update: Some("2026-01-01T00:00:02Z".into()),
+                is_playing: Some(true),
+                current_item: Some(RemotePlayRequest {
+                    item_id: "movie-2".into(),
+                    media_source_id: None,
+                    audio_stream_index: None,
+                    subtitle_stream_index: None,
+                    start_position_ticks: 5_000_000,
+                    playlist_item_id: Some("playlist-2".into()),
+                }),
+            }))
+        );
+        assert_eq!(
+            parse_message(
+                r#"{"MessageType":"SyncPlayGroupUpdate","Data":{"Type":"PlayQueue","Data":{"Reason":"RemoveItems","Playlist":[],"PlayingItemIndex":-1}}}"#
+            ),
+            Some(RemoteControlCommand::SyncPlayQueue(SyncPlayQueueUpdate {
+                reason: Some("RemoveItems".into()),
+                last_update: None,
+                is_playing: None,
+                current_item: None,
+            }))
+        );
+        assert_eq!(
+            parse_message(
+                r#"{"MessageType":"SyncPlayCommand","Data":{"Command":"Pause","When":"2026-01-01T00:00:00Z","EmittedAt":"2025-12-31T23:59:59Z","PlaylistItemId":"playlist-2"}}"#
+            ),
+            Some(RemoteControlCommand::SyncPlay(SyncPlayCommand {
+                command: "Pause".into(),
+                position_ticks: None,
+                when: Some("2026-01-01T00:00:00Z".into()),
+                emitted_at: Some("2025-12-31T23:59:59Z".into()),
+                playlist_item_id: Some("playlist-2".into()),
+            }))
+        );
+    }
+
+    #[test]
+    fn parses_syncplay_membership_errors() {
+        assert_eq!(
+            parse_message(
+                r#"{"MessageType":"SyncPlayGroupUpdate","Data":{"Type":"LibraryAccessDenied","Data":{"Message":"denied"}}}"#
+            ),
+            Some(RemoteControlCommand::SyncPlayGroupError(
+                "This user cannot access all items in the SyncPlay group"
+            ))
+        );
+        assert_eq!(
+            parse_message(
+                r#"{"MessageType":"SyncPlayGroupUpdate","Data":{"Type":"GroupLeft","Data":{}}}"#
+            ),
+            Some(RemoteControlCommand::SyncPlayGroupLeft)
         );
     }
 

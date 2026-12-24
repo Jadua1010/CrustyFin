@@ -1,6 +1,6 @@
 [package]
 name = "crustyfin"
-version = "1.1.1"
+version = "1.2.0"
 description = "Jadua Media — Fast Native Jellyfin Desktop Client with GPUI & MPV Engine, including Seerr discovery"
 edition = "2024"
 

@@ -11,6 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changes
 - Added startup sound
 - Added music in while browsing the menus, why, because why not, it is a media player after all
+- Added syncplay support, allowing users to watch media in sync with friends or family over the internet
+- Fixed local controls and episode changes not syncing across SyncPlay devices
+- A few extra bug fixes and improvements here and there, including some performance optimisations
 
 ## [1.1.1] - 2027-01-23
 ### Changes

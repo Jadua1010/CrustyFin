@@ -23,6 +23,7 @@ use crate::backend::federation;
 use crate::backend::inbuilt_player::{
     InbuiltMpvPlayer, PlayerSnapshot, PlayerTrack, RawVideoFrame,
 };
+use crate::backend::jellyfin::SyncPlayGroupInfo;
 use crate::backend::metadata::{format_date_ymd, truncate_text_at_word};
 use crate::backend::models::FederatedItemRef;
 use crate::backend::models::{
@@ -103,6 +104,8 @@ struct ShowSkipQuestion {
 pub struct InbuiltPlaybackSession {
     pub player: Arc<InbuiltMpvPlayer>,
     pub item: MediaItem,
+    pub syncplay_group: Option<SyncPlayGroupInfo>,
+    pub syncplay_playlist_item_id: Option<String>,
     pub source_id: Option<String>,
     pub stream_url: String,
     pub stream_method_label: String,
@@ -219,6 +222,15 @@ pub struct InbuiltPlayerView {
     subtitles_menu_open: bool,
     audio_menu_open: bool,
     info_panel_open: bool,
+    syncplay_menu_open: bool,
+    syncplay_loading: bool,
+    syncplay_action_pending: bool,
+    syncplay_groups: Vec<SyncPlayGroupInfo>,
+    syncplay_group: Option<SyncPlayGroupInfo>,
+    syncplay_playlist_item_id: Option<String>,
+    syncplay_last_buffering: Option<bool>,
+    syncplay_ready_sent: bool,
+    optimistic_syncplay_paused: Option<bool>,
     episodes_drawer_open: bool,
     season_dropdown_open: bool,
     seasons: Vec<SeasonItem>,
@@ -270,6 +282,8 @@ impl InbuiltPlayerView {
         cx: &mut Context<Self>,
     ) -> Self {
         let snapshot = session.player.snapshot();
+        let syncplay_group = session.syncplay_group.clone();
+        let syncplay_playlist_item_id = session.syncplay_playlist_item_id.clone();
         let focus_handle = cx.focus_handle();
         let initial_paused = if snapshot.paused {
             Some(Instant::now())
@@ -297,6 +311,15 @@ impl InbuiltPlayerView {
             subtitles_menu_open: false,
             audio_menu_open: false,
             info_panel_open: false,
+            syncplay_menu_open: false,
+            syncplay_loading: false,
+            syncplay_action_pending: false,
+            syncplay_groups: Vec::new(),
+            syncplay_group,
+            syncplay_playlist_item_id,
+            syncplay_last_buffering: None,
+            syncplay_ready_sent: false,
+            optimistic_syncplay_paused: None,
             episodes_drawer_open: false,
             season_dropdown_open: false,
             seasons: Vec::new(),
@@ -385,6 +408,40 @@ impl InbuiltPlayerView {
 
                     let new_seq = sess.player.frame_seq();
                     let snap = sess.player.snapshot();
+                    if this.optimistic_syncplay_paused == Some(snap.paused) {
+                        this.optimistic_syncplay_paused = None;
+                    }
+
+                    if this.syncplay_group.is_some() && this.syncplay_playlist_item_id.is_some() {
+                        if snap.buffering && this.syncplay_last_buffering != Some(true) {
+                            if this.report_syncplay_status(
+                                true,
+                                snap.position_secs,
+                                !snap.paused,
+                                cx,
+                            ) {
+                                this.syncplay_last_buffering = Some(true);
+                            }
+                        } else if snap.file_loaded
+                            && !snap.buffering
+                            && this.syncplay_last_buffering != Some(false)
+                        {
+                            let initial_ready = !this.syncplay_ready_sent;
+                            if initial_ready {
+                                this.optimistic_syncplay_paused = Some(true);
+                                sess.player.set_paused(true);
+                            }
+                            if this.report_syncplay_status(
+                                false,
+                                snap.position_secs,
+                                !initial_ready && !snap.paused,
+                                cx,
+                            ) {
+                                this.syncplay_last_buffering = Some(false);
+                                this.syncplay_ready_sent = true;
+                            }
+                        }
+                    }
 
                     // Give the stream first access to the server. This also works when
                     // returning from PiP with an already-loaded session.
@@ -421,7 +478,7 @@ impl InbuiltPlayerView {
 
                     this.snapshot = snap.clone();
                     let auto_skip = this.auto_skip_intros_enabled(cx);
-                    let prompt_changed = this.refresh_skip_prompt(auto_skip);
+                    let prompt_changed = this.refresh_skip_prompt(auto_skip, cx);
                     throttle.tick(&sess, &snap, &this.app_state, cx);
 
                     if snap.eof_reached {
@@ -620,6 +677,14 @@ impl InbuiltPlayerView {
             });
             return;
         };
+        if self.syncplay_group.is_some() {
+            let queued = self
+                .app_state
+                .update(cx, |state, cx| state.queue_local_item_for_syncplay(&played, true, cx));
+            if !queued {
+                return;
+            }
+        }
 
         let prev_sess = self.session.take();
         if let Some(ref prev) = prev_sess {
@@ -642,6 +707,8 @@ impl InbuiltPlayerView {
                 let next_sess = InbuiltPlaybackSession {
                     player: Arc::new(player),
                     item: played,
+                    syncplay_group: self.syncplay_group.clone(),
+                    syncplay_playlist_item_id: self.syncplay_playlist_item_id.clone(),
                     source_id,
                     stream_url,
                     stream_method_label: method_label,
@@ -736,7 +803,7 @@ impl InbuiltPlayerView {
                         // already in (the file opened inside it) is fair game for auto-skip.
                         this.prev_skip_pos = None;
                         let auto_skip = this.auto_skip_intros_enabled(cx);
-                        this.refresh_skip_prompt(auto_skip);
+                        this.refresh_skip_prompt(auto_skip, cx);
                         cx.notify();
                     }
                     Err(e) => log::warn!("No media segments for {}: {:#}", item_id, e),
@@ -935,7 +1002,7 @@ impl InbuiltPlayerView {
 
     /// Track which segment the playhead is in, skipping intros on entry when `auto_skip_intros`
     /// is on. Returns whether anything the player shows changed.
-    fn refresh_skip_prompt(&mut self, auto_skip_intros: bool) -> bool {
+    fn refresh_skip_prompt(&mut self, auto_skip_intros: bool, cx: &mut Context<Self>) -> bool {
         let pos = self.snapshot.position_secs;
         let (active, prev_pos) = if self.snapshot.file_loaded {
             (
@@ -962,9 +1029,8 @@ impl InbuiltPlayerView {
             && seg.kind == MediaSegmentKind::Intro
             && !self.auto_skipped.contains(&idx)
             && entered_by_playback(prev_pos, pos, seg.start_secs)
-            && let Some(sess) = self.session.as_ref()
         {
-            sess.player.seek_absolute(seg.end_secs);
+            self.seek_to_position(seg.end_secs, cx);
             self.prev_skip_pos = Some(seg.end_secs);
             self.auto_skipped.push(idx);
             self.skip_prompt = None;
@@ -982,8 +1048,9 @@ impl InbuiltPlayerView {
         let Some((idx, _)) = self.auto_skip_notice.take() else {
             return;
         };
-        if let (Some(seg), Some(sess)) = (self.segments.get(idx), self.session.as_ref()) {
-            sess.player.seek_absolute(seg.start_secs);
+        if let Some(seg) = self.segments.get(idx) {
+            let position = seg.start_secs;
+            self.seek_to_position(position, cx);
             self.skip_suppressed = None;
         }
         cx.notify();
@@ -994,11 +1061,11 @@ impl InbuiltPlayerView {
         let Some((idx, _)) = self.skip_prompt else {
             return false;
         };
-        let (Some(seg), Some(sess)) = (self.segments.get(idx), self.session.as_ref()) else {
+        let Some(seg) = self.segments.get(idx) else {
             return false;
         };
         let kind = seg.kind;
-        sess.player.seek_absolute(seg.end_secs);
+        self.seek_to_position(seg.end_secs, cx);
         self.skip_prompt = None;
         self.skip_suppressed = Some((idx, Instant::now()));
         if kind == MediaSegmentKind::Intro {
@@ -1196,6 +1263,40 @@ impl InbuiltPlayerView {
         self.session.as_ref()
     }
 
+    pub fn set_syncplay_group(&mut self, group: Option<SyncPlayGroupInfo>) {
+        let changed = self.syncplay_group.as_ref().map(|g| &g.group_id)
+            != group.as_ref().map(|g| &g.group_id);
+        self.syncplay_group = group.clone();
+        if let Some(session) = self.session.as_mut() {
+            session.syncplay_group = group;
+        }
+        if changed {
+            self.syncplay_playlist_item_id = None;
+            if let Some(session) = self.session.as_mut() {
+                session.syncplay_playlist_item_id = None;
+            }
+            self.syncplay_last_buffering = None;
+            self.syncplay_ready_sent = false;
+            self.optimistic_syncplay_paused = None;
+        }
+    }
+
+    pub fn set_syncplay_playlist_item_id(&mut self, playlist_item_id: Option<String>) {
+        if self.syncplay_playlist_item_id != playlist_item_id {
+            self.syncplay_last_buffering = None;
+            self.syncplay_ready_sent = false;
+            self.optimistic_syncplay_paused = None;
+        }
+        self.syncplay_playlist_item_id = playlist_item_id.clone();
+        if let Some(session) = self.session.as_mut() {
+            session.syncplay_playlist_item_id = playlist_item_id;
+        }
+    }
+
+    pub fn set_syncplay_expected_paused(&mut self, paused: bool) {
+        self.optimistic_syncplay_paused = Some(paused);
+    }
+
     /// Whether there is an episode to go on to, for the media controls' Next button.
     pub fn has_next_episode(&self) -> bool {
         self.next_episode().is_some()
@@ -1214,11 +1315,11 @@ impl InbuiltPlayerView {
         };
         self.quiet_pause = true;
         match command {
-            MediaCommand::Play => sess.player.set_paused(false),
-            MediaCommand::Pause => sess.player.set_paused(true),
-            MediaCommand::PlayPause => crate::ui::media_controls::toggle_pause(&sess.player),
-            MediaCommand::Previous => sess.player.seek_absolute(0.0),
-            MediaCommand::SeekTo(secs) => sess.player.seek_absolute(secs),
+            MediaCommand::Play => self.set_playback_paused(false, cx),
+            MediaCommand::Pause => self.set_playback_paused(true, cx),
+            MediaCommand::PlayPause => self.toggle_playback(cx),
+            MediaCommand::Previous => self.seek_to_position(0.0, cx),
+            MediaCommand::SeekTo(secs) => self.seek_to_position(secs, cx),
             MediaCommand::SetVolume(percent) => {
                 crate::ui::media_controls::set_video_volume(&sess.player, percent)
             }
@@ -1277,7 +1378,362 @@ impl InbuiltPlayerView {
         self.subtitles_menu_open
             || self.audio_menu_open
             || self.info_panel_open
+            || self.syncplay_menu_open
             || self.episodes_drawer_open
+    }
+
+    fn syncplay_account(
+        &self,
+        cx: &App,
+    ) -> Option<(
+        Arc<crate::backend::jellyfin::JellyfinService>,
+        crate::backend::models::JellyfinSession,
+    )> {
+        let session = self.session.as_ref()?;
+        let state = self.app_state.read(cx);
+        Some((
+            state.jellyfin.clone(),
+            state.session_for_item(&session.item)?,
+        ))
+    }
+
+    fn refresh_syncplay_groups(&mut self, cx: &mut Context<Self>) {
+        let Some((jellyfin, account)) = self.syncplay_account(cx) else {
+            return;
+        };
+        self.syncplay_loading = true;
+        let server_url = account.server_url;
+        let token = account.token;
+        cx.spawn(async move |this, cx| {
+            let result = crate::tokio_rt::run_tokio(async move {
+                jellyfin.syncplay_groups(&server_url, &token).await
+            })
+            .await;
+            let _ = this.update(cx, |this, cx| {
+                this.syncplay_loading = false;
+                match result {
+                    Ok(groups) => this.syncplay_groups = groups,
+                    Err(error) => this.show_syncplay_error(&error, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn create_syncplay_group(&mut self, cx: &mut Context<Self>) {
+        if self.syncplay_action_pending || self.syncplay_group.is_some() {
+            return;
+        }
+        let Some((jellyfin, account)) = self.syncplay_account(cx) else {
+            return;
+        };
+        let item_id = self
+            .session
+            .as_ref()
+            .map(|session| session.item.id.clone())
+            .unwrap_or_default();
+        if item_id.is_empty() {
+            return;
+        }
+        let group_name = format!("{}'s Watch Party", account.username);
+        let server_url = account.server_url;
+        let token = account.token;
+        let position_ticks = (self.snapshot.position_secs.max(0.0) * 10_000_000.0) as i64;
+        let was_paused = self
+            .session
+            .as_ref()
+            .is_none_or(|session| session.player.snapshot().paused);
+        self.syncplay_loading = true;
+        self.syncplay_action_pending = true;
+        cx.spawn(async move |this, cx| {
+            let create_jellyfin = jellyfin.clone();
+            let create_url = server_url.clone();
+            let create_token = token.clone();
+            let create_name = group_name.clone();
+            let created = crate::tokio_rt::run_tokio(async move {
+                create_jellyfin
+                    .syncplay_create_group(&create_url, &create_name, &create_token)
+                    .await
+            })
+            .await;
+            let group = this.update(cx, |this, cx| match created {
+                Ok(group) => {
+                    this.syncplay_group = Some(group.clone());
+                    this.syncplay_last_buffering = None;
+                    this.syncplay_ready_sent = false;
+                    if let Some(session) = this.session.as_mut() {
+                        session.syncplay_group = Some(group.clone());
+                    }
+                    if let Some(session) = this.session.as_ref() {
+                        session.player.set_paused(true);
+                    }
+                    let state_entity = this.app_state.clone();
+                    let group_for_state = group.clone();
+                    state_entity.update(cx, |state, cx| {
+                        state.set_syncplay_group(Some(group_for_state), cx);
+                        cx.notify();
+                    });
+                    Some(group)
+                }
+                Err(error) => {
+                    this.syncplay_loading = false;
+                    this.syncplay_action_pending = false;
+                    this.show_syncplay_error(&error, cx);
+                    None
+                }
+            });
+            let Ok(Some(group)) = group else {
+                return;
+            };
+            let queue_jellyfin = jellyfin.clone();
+            let queue_url = server_url.clone();
+            let queue_token = token.clone();
+            let setup = crate::tokio_rt::run_tokio(async move {
+                queue_jellyfin
+                    .syncplay_set_queue(
+                        &queue_url,
+                        std::slice::from_ref(&item_id),
+                        0,
+                        position_ticks,
+                        &queue_token,
+                    )
+                    .await
+            })
+            .await;
+            if let Err(error) = setup {
+                let _ = crate::tokio_rt::run_tokio(async move {
+                    jellyfin.syncplay_leave_group(&server_url, &token).await
+                })
+                .await;
+                let _ = this.update(cx, |this, cx| {
+                    this.syncplay_group = None;
+                    this.syncplay_loading = false;
+                    this.syncplay_action_pending = false;
+                    this.syncplay_last_buffering = None;
+                    this.syncplay_ready_sent = false;
+                    if let Some(session) = this.session.as_mut() {
+                        session.syncplay_group = None;
+                        session.player.set_paused(was_paused);
+                    }
+                    let state_entity = this.app_state.clone();
+                    state_entity.update(cx, |state, cx| {
+                        state.set_syncplay_group(None, cx);
+                        state.show_toast(
+                            trf(
+                                "SyncPlay failed: {}",
+                                &[&crate::backend::jellyfin::user_facing_error(&error)],
+                            ),
+                            true,
+                            cx,
+                        );
+                        cx.notify();
+                    });
+                    cx.notify();
+                });
+            } else {
+                let _ = this.update(cx, |this, cx| {
+                    this.syncplay_loading = false;
+                    this.syncplay_action_pending = false;
+                    this.syncplay_menu_open = true;
+                    this.syncplay_group = Some(group);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn join_syncplay_group(&mut self, group: SyncPlayGroupInfo, cx: &mut Context<Self>) {
+        if self.syncplay_action_pending {
+            return;
+        }
+        let Some((jellyfin, account)) = self.syncplay_account(cx) else {
+            return;
+        };
+        let previous_group = self.syncplay_group.clone();
+        self.syncplay_loading = true;
+        self.syncplay_action_pending = true;
+        self.set_syncplay_group(Some(group.clone()));
+        self.app_state.update(cx, |state, cx| {
+            state.set_syncplay_group(Some(group.clone()), cx);
+            cx.notify();
+        });
+        let server_url = account.server_url;
+        let token = account.token;
+        let group_to_join = group.clone();
+        cx.spawn(async move |this, cx| {
+            let result = crate::tokio_rt::run_tokio(async move {
+                jellyfin
+                    .syncplay_join_group(&server_url, &group_to_join.group_id, &token)
+                    .await?;
+                let groups = jellyfin.syncplay_groups(&server_url, &token).await;
+                Ok::<_, anyhow::Error>(groups)
+            })
+            .await;
+            let _ = this.update(cx, |this, cx| {
+                this.syncplay_loading = false;
+                this.syncplay_action_pending = false;
+                match result {
+                    Ok(groups_result) => {
+                        let joined_group = groups_result
+                            .as_ref()
+                            .ok()
+                            .and_then(|groups| {
+                                groups
+                                    .iter()
+                                    .find(|candidate| candidate.group_id == group.group_id)
+                                    .cloned()
+                            })
+                            .unwrap_or_else(|| group.clone());
+                        this.syncplay_groups = groups_result.unwrap_or_default();
+                        this.set_syncplay_group(Some(joined_group.clone()));
+                        let state_entity = this.app_state.clone();
+                        state_entity.update(cx, |state, cx| {
+                            state.set_syncplay_group(Some(joined_group), cx);
+                            cx.notify();
+                        });
+                    }
+                    Err(error) => {
+                        this.set_syncplay_group(previous_group.clone());
+                        let state_entity = this.app_state.clone();
+                        state_entity.update(cx, |state, cx| {
+                            state.set_syncplay_group(previous_group.clone(), cx);
+                            cx.notify();
+                        });
+                        this.show_syncplay_error(&error, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn leave_syncplay_group(&mut self, cx: &mut Context<Self>) {
+        if self.syncplay_action_pending {
+            return;
+        }
+        let Some((jellyfin, account)) = self.syncplay_account(cx) else {
+            return;
+        };
+        let server_url = account.server_url;
+        let token = account.token;
+        self.syncplay_loading = true;
+        self.syncplay_action_pending = true;
+        cx.spawn(async move |this, cx| {
+            let result = crate::tokio_rt::run_tokio(async move {
+                jellyfin.syncplay_leave_group(&server_url, &token).await
+            })
+            .await;
+            let _ = this.update(cx, |this, cx| {
+                this.syncplay_loading = false;
+                this.syncplay_action_pending = false;
+                match result {
+                    Ok(()) => {
+                        this.syncplay_group = None;
+                        if let Some(session) = this.session.as_mut() {
+                            session.syncplay_group = None;
+                        }
+                        let state_entity = this.app_state.clone();
+                        state_entity.update(cx, |state, cx| {
+                            state.syncplay_group = None;
+                            cx.notify();
+                        });
+                    }
+                    Err(error) => this.show_syncplay_error(&error, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn show_syncplay_error(&self, error: &anyhow::Error, cx: &mut Context<Self>) {
+        self.app_state.update(cx, |state, cx| {
+            state.show_toast(
+                trf(
+                    "SyncPlay failed: {}",
+                    &[&crate::backend::jellyfin::user_facing_error(error)],
+                ),
+                true,
+                cx,
+            );
+        });
+    }
+
+    fn report_syncplay_status(
+        &self,
+        buffering: bool,
+        position_secs: f64,
+        is_playing: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(playlist_item_id) = self.syncplay_playlist_item_id.clone() else {
+            return false;
+        };
+        let Some(item) = self.session.as_ref().map(|session| session.item.clone()) else {
+            return false;
+        };
+        self.app_state.update(cx, |state, cx| {
+            state.report_syncplay_status_for_item(
+                &item,
+                &playlist_item_id,
+                buffering,
+                position_secs,
+                is_playing,
+                cx,
+            )
+        })
+    }
+
+    fn send_syncplay_command(
+        &self,
+        command: &'static str,
+        position_secs: Option<f64>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(item) = self.session.as_ref().map(|session| session.item.clone()) else {
+            return;
+        };
+        self.app_state.update(cx, |state, cx| {
+            state.send_syncplay_command_for_item(&item, command, position_secs, cx);
+        });
+    }
+
+    fn toggle_playback(&mut self, cx: &mut Context<Self>) {
+        if self.syncplay_group.is_some() {
+            let paused = self
+                .optimistic_syncplay_paused
+                .or_else(|| {
+                    self.session
+                        .as_ref()
+                        .map(|session| session.player.snapshot().paused)
+                })
+                .unwrap_or(self.snapshot.paused);
+            self.set_playback_paused(!paused, cx);
+        } else if let Some(session) = self.session.as_ref() {
+            session.player.toggle_pause();
+        }
+    }
+
+    fn set_playback_paused(&mut self, paused: bool, cx: &mut Context<Self>) {
+        if self.syncplay_group.is_some() {
+            self.set_syncplay_expected_paused(paused);
+            self.send_syncplay_command(if paused { "Pause" } else { "Unpause" }, None, cx);
+        }
+        if let Some(session) = self.session.as_ref() {
+            session.player.set_paused(paused);
+        }
+    }
+
+    fn seek_to_position(&mut self, position_secs: f64, cx: &mut Context<Self>) {
+        if self.syncplay_group.is_some() {
+            self.send_syncplay_command("Seek", Some(position_secs), cx);
+        }
+        if let Some(session) = self.session.as_ref() {
+            session.player.seek_absolute(position_secs);
+        }
     }
 
     /// Whether the controls are showing: while paused (unless from the keyboard) or in use, and
@@ -1345,7 +1801,10 @@ impl InbuiltPlayerView {
             ) {
                 state_entity.update(app, |s, cx| {
                     s.show_toast(
-                        trf("Failed opening PiP: {}", &[&crate::backend::jellyfin::user_facing_error(&err)]),
+                        trf(
+                            "Failed opening PiP: {}",
+                            &[&crate::backend::jellyfin::user_facing_error(&err)],
+                        ),
                         true,
                         cx,
                     );
@@ -1389,22 +1848,26 @@ impl InbuiltPlayerView {
         seek_position_ticks: Option<i64>,
         cx: &mut Context<Self>,
     ) {
-        let Some(player) = self.session.as_ref().map(|session| session.player.clone()) else {
+        if self.session.is_none() {
             return;
-        };
+        }
         self.touch_activity();
         match command {
-            RemotePlaystateCommand::Pause => player.set_paused(true),
-            RemotePlaystateCommand::Unpause => player.set_paused(false),
-            RemotePlaystateCommand::PlayPause => player.toggle_pause(),
+            RemotePlaystateCommand::Pause => self.set_playback_paused(true, cx),
+            RemotePlaystateCommand::Unpause => self.set_playback_paused(false, cx),
+            RemotePlaystateCommand::PlayPause => self.toggle_playback(cx),
             RemotePlaystateCommand::Seek => {
                 if let Some(ticks) = seek_position_ticks {
-                    player.seek_absolute(ticks as f64 / 10_000_000.0);
+                    self.seek_to_position(ticks as f64 / 10_000_000.0, cx);
                 }
             }
-            RemotePlaystateCommand::Rewind => player.seek_relative(-10.0),
-            RemotePlaystateCommand::FastForward => player.seek_relative(30.0),
-            RemotePlaystateCommand::PreviousTrack => player.seek_absolute(0.0),
+            RemotePlaystateCommand::Rewind => {
+                self.seek_to_position(self.snapshot.position_secs - 10.0, cx)
+            }
+            RemotePlaystateCommand::FastForward => {
+                self.seek_to_position(self.snapshot.position_secs + 30.0, cx)
+            }
+            RemotePlaystateCommand::PreviousTrack => self.seek_to_position(0.0, cx),
             RemotePlaystateCommand::NextTrack => self.play_next_episode(None, cx),
             RemotePlaystateCommand::Stop => return,
         }
@@ -1443,15 +1906,13 @@ impl InbuiltPlayerView {
                     let embedded: Vec<_> = tracks
                         .iter()
                         .filter(|track| {
-                            track.stream_type.eq_ignore_ascii_case("Subtitle")
-                                && !track.is_external
+                            track.stream_type.eq_ignore_ascii_case("Subtitle") && !track.is_external
                         })
                         .collect();
                     let external: Vec<_> = tracks
                         .iter()
                         .filter(|track| {
-                            track.stream_type.eq_ignore_ascii_case("Subtitle")
-                                && track.is_external
+                            track.stream_type.eq_ignore_ascii_case("Subtitle") && track.is_external
                         })
                         .collect();
                     if let Some((track, mpv_id)) = tracks
@@ -1491,6 +1952,9 @@ impl InbuiltPlayerView {
     pub fn close_player(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
         if self.is_closed {
             return;
+        }
+        if self.syncplay_group.is_some() {
+            self.leave_syncplay_group(cx);
         }
         self.is_closed = true;
         let stopped_sess = if !self.transferred_to_pip {
@@ -1544,6 +2008,7 @@ impl InbuiltPlayerView {
         self.subtitles_menu_open = false;
         self.audio_menu_open = false;
         self.info_panel_open = false;
+        self.syncplay_menu_open = false;
         self.season_dropdown_open = false;
     }
 
@@ -1568,10 +2033,13 @@ impl InbuiltPlayerView {
         }
         let rel = ((f32::from(mouse_x - bounds.origin.x)) / w).clamp(0.0, 1.0) as f64;
         let dur = self.snapshot.duration_secs.max(0.0);
-        if dur > 0.1
-            && let Some(sess) = self.session.as_ref()
-        {
-            sess.player.seek_absolute(rel * dur);
+        if dur > 0.1 {
+            let target = rel * dur;
+            if self.syncplay_group.is_some() {
+                self.snapshot.position_secs = target;
+            } else if let Some(sess) = self.session.as_ref() {
+                sess.player.seek_absolute(target);
+            }
         }
     }
 
@@ -1634,21 +2102,46 @@ impl InbuiltPlayerView {
             .media_prefs
             .preferred_subtitle_language
             .clone();
-        if let Some(sess) = self.session.as_ref()
-            && let Some(said) = playback_key(
-                &sess.player,
-                &event.keystroke,
-                &mut self.last_sub,
-                &sub_lang,
-            )
-        {
-            self.quiet_pause = true;
-            if let Some(text) = said {
-                self.flash(text, cx);
+        if let Some(player) = self.session.as_ref().map(|session| session.player.clone()) {
+            let said = if self.syncplay_group.is_some() {
+                match PlaybackKey::of(&event.keystroke) {
+                    Some(PlaybackKey::PlayPause) => {
+                        self.toggle_playback(cx);
+                        Some(None)
+                    }
+                    Some(PlaybackKey::Seek(delta)) => {
+                        self.seek_to_position(self.snapshot.position_secs + delta, cx);
+                        Some(Some(seek_message(delta)))
+                    }
+                    Some(PlaybackKey::JumpToTenth(tenth)) => {
+                        let duration = self.snapshot.duration_secs;
+                        (duration > 0.0).then(|| {
+                            let position = duration * f64::from(tenth) / 10.0;
+                            self.seek_to_position(position, cx);
+                            Some(format!(
+                                "{} / {}",
+                                crate::ui::theme::format_duration_colon(position as i64),
+                                crate::ui::theme::format_duration_colon(duration as i64)
+                            ))
+                        })
+                    }
+                    Some(_) => {
+                        playback_key(&player, &event.keystroke, &mut self.last_sub, &sub_lang)
+                    }
+                    None => None,
+                }
+            } else {
+                playback_key(&player, &event.keystroke, &mut self.last_sub, &sub_lang)
+            };
+            if let Some(said) = said {
+                self.quiet_pause = true;
+                if let Some(text) = said {
+                    self.flash(text, cx);
+                }
+                cx.notify();
+                cx.stop_propagation();
+                return;
             }
-            cx.notify();
-            cx.stop_propagation();
-            return;
         }
         let key = event.keystroke.key.as_str();
         match key {
@@ -1819,6 +2312,9 @@ impl Render for InbuiltPlayerView {
         } else {
             (snap.volume / 100.0).clamp(0.0, 1.0) as f32
         };
+        let finish_time =
+            remaining_media_seconds(snap.position_secs, snap.duration_secs, snap.speed)
+                .map(theme::format_end_time);
 
         let is_fullscreen = window.is_fullscreen();
         let vp = window.viewport_size();
@@ -1985,6 +2481,10 @@ impl Render for InbuiltPlayerView {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
+                    if this.dragging_seek && this.syncplay_group.is_some() {
+                        let target = this.hover_seek_secs.unwrap_or(this.snapshot.position_secs);
+                        this.seek_to_position(target, cx);
+                    }
                     if this.dragging_seek || this.dragging_volume {
                         this.dragging_seek = false;
                         this.dragging_volume = false;
@@ -1995,6 +2495,10 @@ impl Render for InbuiltPlayerView {
             .on_mouse_up_out(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
+                    if this.dragging_seek && this.syncplay_group.is_some() {
+                        let target = this.hover_seek_secs.unwrap_or(this.snapshot.position_secs);
+                        this.seek_to_position(target, cx);
+                    }
                     if this.dragging_seek || this.dragging_volume {
                         this.dragging_seek = false;
                         this.dragging_volume = false;
@@ -2021,9 +2525,9 @@ impl Render for InbuiltPlayerView {
                             this.focus_handle.focus(window);
                             if ev.click_count >= 2 {
                                 if let Some(was_paused) = this.pre_dblclick_paused.take()
-                                    && let Some(sess) = this.session.as_ref()
+                                    && was_paused != this.snapshot.paused
                                 {
-                                    sess.player.set_paused(was_paused);
+                                    this.set_playback_paused(was_paused, cx);
                                 }
                                 window.toggle_fullscreen();
                             } else if this.subtitles_menu_open
@@ -2035,9 +2539,9 @@ impl Render for InbuiltPlayerView {
                                 this.pre_dblclick_paused = None;
                                 this.close_all_popups();
                                 this.episodes_drawer_open = false;
-                            } else if let Some(sess) = this.session.as_ref() {
+                            } else if this.session.is_some() {
                                 this.pre_dblclick_paused = Some(this.snapshot.paused);
-                                sess.player.toggle_pause();
+                                this.toggle_playback(cx);
                             }
                             cx.notify();
                         }),
@@ -2149,7 +2653,11 @@ impl Render for InbuiltPlayerView {
                                         .text_size(px(crate::ui::theme::ft(15.)))
                                         .font_weight(gpui::FontWeight::BOLD)
                                         .text_color(colors::red_light())
-                                        .child(icon(IconName::AlertCircle, 18., colors::red_light()))
+                                        .child(icon(
+                                            IconName::AlertCircle,
+                                            18.,
+                                            colors::red_light(),
+                                        ))
                                         .child(tr("Inbuilt Playback Error")),
                                 )
                                 .child(
@@ -2159,25 +2667,22 @@ impl Render for InbuiltPlayerView {
                                         .child(err),
                                 )
                                 .child(
-                                    div()
-                                        .flex()
-                                        .justify_end()
-                                        .child(
-                                            div()
-                                                .id("inbuilt-err-back")
-                                                .cursor(CursorStyle::PointingHand)
-                                                .px(px(16.))
-                                                .py(px(8.))
-                                                .rounded(radii::pill())
-                                                .bg(colors::white())
-                                                .text_size(px(crate::ui::theme::ft(12.)))
-                                                .font_weight(gpui::FontWeight::BOLD)
-                                                .text_color(colors::black())
-                                                .on_click(cx.listener(|this, _, window, cx| {
-                                                    this.close_player(Some(window), cx);
-                                                }))
-                                                .child(tr("Back")),
-                                        ),
+                                    div().flex().justify_end().child(
+                                        div()
+                                            .id("inbuilt-err-back")
+                                            .cursor(CursorStyle::PointingHand)
+                                            .px(px(16.))
+                                            .py(px(8.))
+                                            .rounded(radii::pill())
+                                            .bg(colors::white())
+                                            .text_size(px(crate::ui::theme::ft(12.)))
+                                            .font_weight(gpui::FontWeight::BOLD)
+                                            .text_color(colors::black())
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.close_player(Some(window), cx);
+                                            }))
+                                            .child(tr("Back")),
+                                    ),
                                 ),
                         ),
                 )
@@ -2304,6 +2809,28 @@ impl Render for InbuiltPlayerView {
                                 .justify_end()
                                 .gap(px(metrics.s(8.)))
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .when(active_session.is_some(), |row| {
+                                    row.child(player_icon_button(
+                                        "ip-syncplay-btn",
+                                        IconName::Users,
+                                        top_btn_sz,
+                                        metrics.s(20.),
+                                        self.syncplay_group.is_some() || self.syncplay_menu_open,
+                                        colors::white(),
+                                        cx.listener(|this, _, _, cx| {
+                                            this.touch_activity();
+                                            this.syncplay_menu_open = !this.syncplay_menu_open;
+                                            if this.syncplay_menu_open {
+                                                this.subtitles_menu_open = false;
+                                                this.audio_menu_open = false;
+                                                this.info_panel_open = false;
+                                                this.episodes_drawer_open = false;
+                                                this.refresh_syncplay_groups(cx);
+                                            }
+                                            cx.notify();
+                                        }),
+                                    ))
+                                })
                                 .child(player_icon_button(
                                     "ip-info-btn",
                                     IconName::Info,
@@ -2337,6 +2864,9 @@ impl Render for InbuiltPlayerView {
                 } else {
                     root
                 }
+            })
+            .when(self.syncplay_menu_open && hud_visible, |root| {
+                root.child(self.render_syncplay_popover(&metrics, cx))
             })
             // Separate Subtitles Popover (Bottom-right above Subtitles button)
             .when(self.subtitles_menu_open && hud_visible, |root| {
@@ -2547,9 +3077,7 @@ impl Render for InbuiltPlayerView {
                                                 })
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     this.touch_activity();
-                                                    if let Some(sess) = this.session.as_ref() {
-                                                        sess.player.toggle_pause();
-                                                    }
+                                                    this.toggle_playback(cx);
                                                     cx.notify();
                                                 }))
                                                 .child(hover_pill_layer(
@@ -2613,7 +3141,12 @@ impl Render for InbuiltPlayerView {
                                             colors::white(),
                                             cx.listener(|this, _, _, cx| {
                                                 this.touch_activity();
-                                                if let Some(sess) = this.session.as_ref() {
+                                                if this.syncplay_group.is_some() {
+                                                    this.seek_to_position(
+                                                        this.snapshot.position_secs - 10.0,
+                                                        cx,
+                                                    );
+                                                } else if let Some(sess) = this.session.as_ref() {
                                                     sess.player.seek_relative(-10.0);
                                                 }
                                                 cx.notify();
@@ -2628,7 +3161,12 @@ impl Render for InbuiltPlayerView {
                                             colors::white(),
                                             cx.listener(|this, _, _, cx| {
                                                 this.touch_activity();
-                                                if let Some(sess) = this.session.as_ref() {
+                                                if this.syncplay_group.is_some() {
+                                                    this.seek_to_position(
+                                                        this.snapshot.position_secs + 10.0,
+                                                        cx,
+                                                    );
+                                                } else if let Some(sess) = this.session.as_ref() {
                                                     sess.player.seek_relative(10.0);
                                                 }
                                                 cx.notify();
@@ -2752,7 +3290,15 @@ impl Render for InbuiltPlayerView {
                                                     div()
                                                         .text_color(gpui::rgba(0xFFFFFF99))
                                                         .child(format_hms(snap.duration_secs)),
-                                                ),
+                                                )
+                                                .when_some(finish_time, |row, finish_time| {
+                                                    row.child(
+                                                        div()
+                                                            .pl(px(metrics.s(6.)))
+                                                            .text_color(gpui::rgba(0xFFFFFF99))
+                                                            .child(finish_time),
+                                                    )
+                                                }),
                                         ),
                                 )
                                 // Right Cluster: Episodes, PiP, Subtitles, Audio/Speed, Fullscreen
@@ -2902,6 +3448,154 @@ impl Render for InbuiltPlayerView {
 }
 
 impl InbuiltPlayerView {
+    fn render_syncplay_popover(
+        &self,
+        metrics: &theme::DisplayMetrics,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let groups = self.syncplay_groups.clone();
+        let current_group = self.syncplay_group.clone();
+        div()
+            .absolute()
+            .top(px(
+                crate::ui::widgets::window_frame::title_bar_height() + metrics.s(72.)
+            ))
+            .right(px(metrics.s(28.)))
+            .w(px(metrics.s(360.)))
+            .max_h(px(metrics.s(480.)))
+            .flex()
+            .flex_col()
+            .gap(px(metrics.s(10.)))
+            .p(px(metrics.s(16.)))
+            .rounded(px(metrics.s(16.)))
+            .bg(gpui::rgba(0x101014F2))
+            .border_1()
+            .border_color(colors::border_medium())
+            .shadow_lg()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(metrics.s(8.)))
+                    .child(icon(IconName::Users, metrics.s(18.), colors::white()))
+                    .child(
+                        div()
+                            .text_size(px(metrics.t(15.)))
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(colors::white())
+                            .child(tr("Watch together")),
+                    ),
+            )
+            .when_some(current_group, |panel, group| {
+                panel
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(metrics.s(4.)))
+                            .child(
+                                div()
+                                    .text_size(px(metrics.t(14.)))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(colors::white())
+                                    .child(group.group_name),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(metrics.t(12.)))
+                                    .text_color(colors::text_secondary())
+                                    .child(trf(
+                                        "{} participants",
+                                        &[&group.participants.len().to_string()],
+                                    )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("ip-syncplay-leave")
+                            .cursor(CursorStyle::PointingHand)
+                            .px(px(metrics.s(12.)))
+                            .py(px(metrics.s(9.)))
+                            .rounded(radii::control())
+                            .bg(gpui::rgba(0xFFFFFF18))
+                            .text_size(px(metrics.t(12.)))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(colors::white())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.leave_syncplay_group(cx);
+                            }))
+                            .child(tr("Leave group")),
+                    )
+            })
+            .when(self.syncplay_group.is_none(), |panel| {
+                panel
+                    .child(
+                        div()
+                            .id("ip-syncplay-create")
+                            .cursor(CursorStyle::PointingHand)
+                            .px(px(metrics.s(12.)))
+                            .py(px(metrics.s(9.)))
+                            .rounded(radii::control())
+                            .bg(colors::white())
+                            .text_size(px(metrics.t(12.)))
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(colors::black())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.create_syncplay_group(cx);
+                            }))
+                            .child(tr("Start a watch party")),
+                    )
+                    .when(self.syncplay_loading, |panel| {
+                        panel.child(
+                            div()
+                                .text_size(px(metrics.t(12.)))
+                                .text_color(colors::text_secondary())
+                                .child(tr("Loading groups...")),
+                        )
+                    })
+                    .when(!self.syncplay_loading && groups.is_empty(), |panel| {
+                        panel.child(
+                            div()
+                                .text_size(px(metrics.t(12.)))
+                                .text_color(colors::text_secondary())
+                                .child(tr("No active groups. Start one to invite others.")),
+                        )
+                    })
+                    .children(groups.into_iter().map(|group| {
+                        let group_id = group.group_id.clone();
+                        let participant_count = group.participants.len().to_string();
+                        let join_group = group.clone();
+                        div()
+                            .id(SharedString::from(format!("ip-syncplay-join-{group_id}")))
+                            .cursor(CursorStyle::PointingHand)
+                            .px(px(metrics.s(10.)))
+                            .py(px(metrics.s(8.)))
+                            .rounded(radii::control())
+                            .bg(gpui::rgba(0xFFFFFF0D))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(metrics.s(8.)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.join_syncplay_group(join_group.clone(), cx);
+                            }))
+                            .child(
+                                div()
+                                    .text_size(px(metrics.t(12.)))
+                                    .text_color(colors::white())
+                                    .child(group.group_name),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(metrics.t(11.)))
+                                    .text_color(colors::text_secondary())
+                                    .child(participant_count),
+                            )
+                    }))
+            })
+    }
+
     fn render_skip_segment_button(
         &self,
         label: &'static str,
@@ -3078,7 +3772,11 @@ impl InbuiltPlayerView {
                             ))
                             .child(question_button(
                                 "ip-up-next-cancel",
-                                if secs_left.is_some() { tr("Cancel") } else { tr("Hide") },
+                                if secs_left.is_some() {
+                                    tr("Cancel")
+                                } else {
+                                    tr("Hide")
+                                },
                                 false,
                                 metrics,
                                 cx.listener(|this, _, window, cx| {
@@ -3145,7 +3843,10 @@ impl InbuiltPlayerView {
                                     .truncate()
                                     .text_size(px(metrics.t(13.)))
                                     .text_color(gpui::rgba(0xFFFFFFB3))
-                                    .child(ellipsis(trf("For every episode of {}", &[&series_name]))),
+                                    .child(ellipsis(trf(
+                                        "For every episode of {}",
+                                        &[&series_name],
+                                    ))),
                             ),
                     )
                     .child(
@@ -3473,44 +4174,40 @@ impl InbuiltPlayerView {
                     .flex_col()
                     .gap(px(6.))
                     .child(section_label(tr("TEXT SIZE")))
-                    .child(
-                        div()
-                            .grid()
-                            .grid_cols(4)
-                            .gap(px(6.))
-                            .children(SubtitleSizePreset::all().into_iter().map(|sz| {
-                                let active = sub_style.size == sz;
-                                div()
-                                    .id(SharedString::from(format!("ip-sub-sz-{}", sz.label())))
-                                    .cursor(CursorStyle::PointingHand)
-                                    .py(px(6.))
-                                    .rounded(px(8.))
-                                    .bg(if active {
-                                        colors::white()
-                                    } else {
-                                        colors::pill_surface()
-                                    })
-                                    .border_1()
-                                    .border_color(if active {
-                                        colors::white()
-                                    } else {
-                                        colors::border_faint()
-                                    })
-                                    .text_center()
-                                    .text_size(px(crate::ui::theme::ft(11.5)))
-                                    .font_weight(gpui::FontWeight::BOLD)
-                                    .text_color(if active {
-                                        colors::black()
-                                    } else {
-                                        colors::text_secondary()
-                                    })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.touch_activity();
-                                        this.update_sub_style(|s| s.size = sz, cx);
-                                    }))
-                                    .child(sz.label())
-                            })),
-                    ),
+                    .child(div().grid().grid_cols(4).gap(px(6.)).children(
+                        SubtitleSizePreset::all().into_iter().map(|sz| {
+                            let active = sub_style.size == sz;
+                            div()
+                                .id(SharedString::from(format!("ip-sub-sz-{}", sz.label())))
+                                .cursor(CursorStyle::PointingHand)
+                                .py(px(6.))
+                                .rounded(px(8.))
+                                .bg(if active {
+                                    colors::white()
+                                } else {
+                                    colors::pill_surface()
+                                })
+                                .border_1()
+                                .border_color(if active {
+                                    colors::white()
+                                } else {
+                                    colors::border_faint()
+                                })
+                                .text_center()
+                                .text_size(px(crate::ui::theme::ft(11.5)))
+                                .font_weight(gpui::FontWeight::BOLD)
+                                .text_color(if active {
+                                    colors::black()
+                                } else {
+                                    colors::text_secondary()
+                                })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.touch_activity();
+                                    this.update_sub_style(|s| s.size = sz, cx);
+                                }))
+                                .child(sz.label())
+                        }),
+                    )),
             )
             // Background preset
             .child(
@@ -3519,45 +4216,41 @@ impl InbuiltPlayerView {
                     .flex_col()
                     .gap(px(6.))
                     .child(section_label(tr("BACKGROUND")))
-                    .child(
-                        div()
-                            .grid()
-                            .grid_cols(2)
-                            .gap(px(6.))
-                            .children(SubtitleBgStyle::all().into_iter().map(|bg_mode| {
-                                let active = sub_style.background == bg_mode;
-                                div()
-                                    .id(SharedString::from(format!("ip-sub-bg-{}", bg_mode.label())))
-                                    .cursor(CursorStyle::PointingHand)
-                                    .py(px(6.))
-                                    .px(px(8.))
-                                    .rounded(px(8.))
-                                    .bg(if active {
-                                        colors::white()
-                                    } else {
-                                        colors::pill_surface()
-                                    })
-                                    .border_1()
-                                    .border_color(if active {
-                                        colors::white()
-                                    } else {
-                                        colors::border_faint()
-                                    })
-                                    .text_center()
-                                    .text_size(px(crate::ui::theme::ft(11.5)))
-                                    .font_weight(gpui::FontWeight::BOLD)
-                                    .text_color(if active {
-                                        colors::black()
-                                    } else {
-                                        colors::text_secondary()
-                                    })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.touch_activity();
-                                        this.update_sub_style(|s| s.background = bg_mode, cx);
-                                    }))
-                                    .child(bg_mode.label())
-                            })),
-                    ),
+                    .child(div().grid().grid_cols(2).gap(px(6.)).children(
+                        SubtitleBgStyle::all().into_iter().map(|bg_mode| {
+                            let active = sub_style.background == bg_mode;
+                            div()
+                                .id(SharedString::from(format!("ip-sub-bg-{}", bg_mode.label())))
+                                .cursor(CursorStyle::PointingHand)
+                                .py(px(6.))
+                                .px(px(8.))
+                                .rounded(px(8.))
+                                .bg(if active {
+                                    colors::white()
+                                } else {
+                                    colors::pill_surface()
+                                })
+                                .border_1()
+                                .border_color(if active {
+                                    colors::white()
+                                } else {
+                                    colors::border_faint()
+                                })
+                                .text_center()
+                                .text_size(px(crate::ui::theme::ft(11.5)))
+                                .font_weight(gpui::FontWeight::BOLD)
+                                .text_color(if active {
+                                    colors::black()
+                                } else {
+                                    colors::text_secondary()
+                                })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.touch_activity();
+                                    this.update_sub_style(|s| s.background = bg_mode, cx);
+                                }))
+                                .child(bg_mode.label())
+                        }),
+                    )),
             )
             // Color swatches
             .child(
@@ -3566,59 +4259,55 @@ impl InbuiltPlayerView {
                     .flex_col()
                     .gap(px(6.))
                     .child(section_label(tr("TEXT COLOR")))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .children(SubtitleColorPreset::all().into_iter().map(|col| {
-                                let active = sub_style.color == col;
-                                div()
-                                    .id(SharedString::from(format!("ip-sub-col-{}", col.label())))
-                                    .flex_1()
-                                    .cursor(CursorStyle::PointingHand)
-                                    .py(px(6.))
-                                    .rounded(px(8.))
-                                    .bg(if active {
-                                        gpui::rgba(0xFFFFFF22).into()
-                                    } else {
-                                        colors::pill_surface()
-                                    })
-                                    .border_1()
-                                    .border_color(if active {
-                                        colors::white()
-                                    } else {
-                                        colors::border_faint()
-                                    })
-                                    .flex()
-                                    .flex_col()
-                                    .items_center()
-                                    .gap(px(4.))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.touch_activity();
-                                        this.update_sub_style(|s| s.color = col, cx);
-                                    }))
-                                    .child(
-                                        div()
-                                            .size(px(14.))
-                                            .rounded(radii::pill())
-                                            .bg(gpui::rgb(col.preview_rgb()))
-                                            .border_1()
-                                            .border_color(gpui::rgba(0xFFFFFF44)),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(crate::ui::theme::ft(10.)))
-                                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                                            .text_color(if active {
-                                                colors::white()
-                                            } else {
-                                                colors::text_muted()
-                                            })
-                                            .child(col.label()),
-                                    )
-                            })),
-                    ),
+                    .child(div().flex().items_center().gap(px(6.)).children(
+                        SubtitleColorPreset::all().into_iter().map(|col| {
+                            let active = sub_style.color == col;
+                            div()
+                                .id(SharedString::from(format!("ip-sub-col-{}", col.label())))
+                                .flex_1()
+                                .cursor(CursorStyle::PointingHand)
+                                .py(px(6.))
+                                .rounded(px(8.))
+                                .bg(if active {
+                                    gpui::rgba(0xFFFFFF22).into()
+                                } else {
+                                    colors::pill_surface()
+                                })
+                                .border_1()
+                                .border_color(if active {
+                                    colors::white()
+                                } else {
+                                    colors::border_faint()
+                                })
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .gap(px(4.))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.touch_activity();
+                                    this.update_sub_style(|s| s.color = col, cx);
+                                }))
+                                .child(
+                                    div()
+                                        .size(px(14.))
+                                        .rounded(radii::pill())
+                                        .bg(gpui::rgb(col.preview_rgb()))
+                                        .border_1()
+                                        .border_color(gpui::rgba(0xFFFFFF44)),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(crate::ui::theme::ft(10.)))
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_color(if active {
+                                            colors::white()
+                                        } else {
+                                            colors::text_muted()
+                                        })
+                                        .child(col.label()),
+                                )
+                        }),
+                    )),
             )
             // Visual mini preview
             .child(
@@ -3717,26 +4406,22 @@ impl InbuiltPlayerView {
                     .flex_col()
                     .gap(px(6.))
                     .child(section_label(tr("PLAYBACK SPEED")))
-                    .child(
-                        div()
-                            .grid()
-                            .grid_cols(5)
-                            .gap(px(5.))
-                            .children([0.75_f64, 1.0, 1.25, 1.5, 2.0].into_iter().map(|spd| {
-                                let active = (snap.speed - spd).abs() < 0.05;
-                                let label = if (spd - 1.0).abs() < 0.01 {
-                                    "1x".to_string()
-                                } else {
-                                    format!("{}x", spd)
-                                };
-                                div()
-                                    .id(SharedString::from(format!("ip-speed-{}", spd)))
-                                    .cursor(CursorStyle::PointingHand)
-                                    .px(px(8.))
-                                    .py(px(6.))
-                                    .rounded(px(8.))
-                                    .bg(if active {
-                                        colors::white()
+                    .child(div().grid().grid_cols(5).gap(px(5.)).children(
+                        [0.75_f64, 1.0, 1.25, 1.5, 2.0].into_iter().map(|spd| {
+                            let active = (snap.speed - spd).abs() < 0.05;
+                            let label = if (spd - 1.0).abs() < 0.01 {
+                                "1x".to_string()
+                            } else {
+                                format!("{}x", spd)
+                            };
+                            div()
+                                .id(SharedString::from(format!("ip-speed-{}", spd)))
+                                .cursor(CursorStyle::PointingHand)
+                                .px(px(8.))
+                                .py(px(6.))
+                                .rounded(px(8.))
+                                .bg(if active {
+                                    colors::white()
                                 } else {
                                     colors::pill_surface()
                                 })
@@ -4593,7 +5278,13 @@ fn render_stream_info_popover(
     let hwdec = st
         .hwdec_current
         .as_deref()
-        .map(|h| if h == "no" { tr("Software CPU").to_string() } else { h.to_uppercase() })
+        .map(|h| {
+            if h == "no" {
+                tr("Software CPU").to_string()
+            } else {
+                h.to_uppercase()
+            }
+        })
         .unwrap_or_else(|| "Auto".into());
     let audio_codec = st
         .audio_codec
@@ -4612,7 +5303,10 @@ fn render_stream_info_popover(
             .or_else(|| src.and_then(|s| s.bitrate))
             .or_else(|| vid_track.and_then(|v| v.bit_rate)),
     );
-    let cache_ahead = trf("{}s buffered", &[&format!("{:.1}", snap.cache_duration_secs)]);
+    let cache_ahead = trf(
+        "{}s buffered",
+        &[&format!("{:.1}", snap.cache_duration_secs)],
+    );
     let cache_mem = st
         .cache_fw_bytes
         .filter(|&b| b > 0)
@@ -4744,7 +5438,10 @@ fn render_stream_info_popover(
                 .grid()
                 .grid_cols(2)
                 .gap(px(10.))
-                .child(info_cell(tr("PLAYBACK METHOD"), s_info.stream_method_label.clone()))
+                .child(info_cell(
+                    tr("PLAYBACK METHOD"),
+                    s_info.stream_method_label.clone(),
+                ))
                 .child(info_cell(tr("ENDPOINT"), network_tag.to_string()))
                 .child(info_cell(tr("CONTAINER"), container))
                 .child(info_cell(tr("RESOLUTION"), resolution))
@@ -4842,6 +5539,11 @@ pub struct InbuiltPipView {
     on_top: bool,
     /// The subtitle track `V` turned off, to turn back on.
     last_sub: Option<String>,
+    syncplay_group_id: Option<String>,
+    syncplay_playlist_item_id: Option<String>,
+    syncplay_last_buffering: Option<bool>,
+    syncplay_ready_sent: bool,
+    optimistic_syncplay_paused: Option<bool>,
     /// A short message over the picture and when it went up.
     message: Option<(SharedString, Instant)>,
     /// Tells `note_placement` each time the window moves or is resized.
@@ -4871,6 +5573,15 @@ impl InbuiltPipView {
         let snapshot = session.player.snapshot();
         let focus_handle = cx.focus_handle();
         let initial_pos = session.reporter.initial_position_secs();
+        let syncplay_group_id = session
+            .syncplay_group
+            .as_ref()
+            .map(|group| group.group_id.clone());
+        let syncplay_playlist_item_id = session.syncplay_playlist_item_id.clone();
+        let syncplay_ready_sent = syncplay_group_id.is_some()
+            && syncplay_playlist_item_id.is_some()
+            && snapshot.file_loaded
+            && !snapshot.buffering;
 
         let mut frames = session.player.subscribe_frames();
         cx.spawn(async move |this, cx| {
@@ -4922,6 +5633,31 @@ impl InbuiltPipView {
                         should_stop = true;
                         return;
                     }
+                    let syncplay_state = this
+                        .app_state
+                        .read(cx)
+                        .active_pip_session
+                        .as_ref()
+                        .filter(|active| Arc::ptr_eq(&active.player, &sess.player))
+                        .map(|active| {
+                            (
+                                active
+                                    .syncplay_group
+                                    .as_ref()
+                                    .map(|group| group.group_id.clone()),
+                                active.syncplay_playlist_item_id.clone(),
+                            )
+                        });
+                    if let Some((group_id, playlist_item_id)) = syncplay_state
+                        && (this.syncplay_group_id != group_id
+                            || this.syncplay_playlist_item_id != playlist_item_id)
+                    {
+                        this.syncplay_group_id = group_id;
+                        this.syncplay_playlist_item_id = playlist_item_id;
+                        this.syncplay_last_buffering = None;
+                        this.syncplay_ready_sent = false;
+                        this.optimistic_syncplay_paused = None;
+                    }
                     if sess.player.is_stopped() {
                         this.close_pip(None, cx);
                         should_stop = true;
@@ -4929,6 +5665,52 @@ impl InbuiltPipView {
                     }
                     let new_seq = sess.player.frame_seq();
                     let snap = sess.player.snapshot();
+                    if this.optimistic_syncplay_paused == Some(snap.paused) {
+                        this.optimistic_syncplay_paused = None;
+                    }
+                    if let (Some(playlist_item_id), Some(_)) = (
+                        this.syncplay_playlist_item_id.clone(),
+                        this.syncplay_group_id.as_ref(),
+                    ) {
+                        if snap.buffering && this.syncplay_last_buffering != Some(true) {
+                            let reported = this.app_state.update(cx, |state, cx| {
+                                state.report_syncplay_status_for_item(
+                                    &sess.item,
+                                    &playlist_item_id,
+                                    true,
+                                    snap.position_secs,
+                                    !snap.paused,
+                                    cx,
+                                )
+                            });
+                            if reported {
+                                this.syncplay_last_buffering = Some(true);
+                            }
+                        } else if snap.file_loaded
+                            && !snap.buffering
+                            && this.syncplay_last_buffering != Some(false)
+                        {
+                            let initial_ready = !this.syncplay_ready_sent;
+                            if initial_ready {
+                                this.optimistic_syncplay_paused = Some(true);
+                                sess.player.set_paused(true);
+                            }
+                            let reported = this.app_state.update(cx, |state, cx| {
+                                state.report_syncplay_status_for_item(
+                                    &sess.item,
+                                    &playlist_item_id,
+                                    false,
+                                    snap.position_secs,
+                                    !initial_ready && !snap.paused,
+                                    cx,
+                                )
+                            });
+                            if reported {
+                                this.syncplay_last_buffering = Some(false);
+                                this.syncplay_ready_sent = true;
+                            }
+                        }
+                    }
                     let pos_changed = (snap.position_secs - this.snapshot.position_secs).abs()
                         >= 0.25
                         || snap.paused != this.snapshot.paused
@@ -4994,6 +5776,11 @@ impl InbuiltPipView {
             applied_aspect,
             on_top,
             last_sub: None,
+            syncplay_group_id,
+            syncplay_playlist_item_id,
+            syncplay_last_buffering: None,
+            syncplay_ready_sent,
+            optimistic_syncplay_paused: None,
             message: None,
             _bounds_sub: None,
         }
@@ -5003,6 +5790,82 @@ impl InbuiltPipView {
     /// up the controls.
     pub fn note_media_key(&mut self) {
         self.quiet_pause = true;
+    }
+
+    fn send_syncplay_command(
+        &self,
+        command: &'static str,
+        position_secs: Option<f64>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(item) = self.session.as_ref().map(|session| session.item.clone()) else {
+            return;
+        };
+        self.app_state.update(cx, |state, cx| {
+            state.send_syncplay_command_for_item(&item, command, position_secs, cx);
+        });
+    }
+
+    fn set_playback_paused(&mut self, paused: bool, cx: &mut Context<Self>) {
+        let syncplay_active = self.app_state.read(cx).syncplay_group.is_some();
+        if syncplay_active {
+            self.optimistic_syncplay_paused = Some(paused);
+            self.send_syncplay_command(if paused { "Pause" } else { "Unpause" }, None, cx);
+        }
+        if let Some(session) = self.session.as_ref() {
+            session.player.set_paused(paused);
+        }
+    }
+
+    fn toggle_playback(&mut self, cx: &mut Context<Self>) {
+        let Some(player) = self.session.as_ref().map(|session| session.player.clone()) else {
+            return;
+        };
+        if self.app_state.read(cx).syncplay_group.is_some() {
+            let paused = self
+                .optimistic_syncplay_paused
+                .unwrap_or_else(|| player.snapshot().paused);
+            self.set_playback_paused(!paused, cx);
+        } else {
+            player.toggle_pause();
+        }
+    }
+
+    fn seek_to_position(&mut self, position_secs: f64, cx: &mut Context<Self>) {
+        if self.app_state.read(cx).syncplay_group.is_some() {
+            self.send_syncplay_command("Seek", Some(position_secs), cx);
+        }
+        if let Some(session) = self.session.as_ref() {
+            session.player.seek_absolute(position_secs);
+        }
+    }
+
+    pub fn media_command(
+        &mut self,
+        command: crate::ui::media_controls::MediaCommand,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::ui::media_controls::MediaCommand;
+        let Some(player) = self.session.as_ref().map(|session| session.player.clone()) else {
+            return;
+        };
+        self.quiet_pause = true;
+        match command {
+            MediaCommand::Play => self.set_playback_paused(false, cx),
+            MediaCommand::Pause => self.set_playback_paused(true, cx),
+            MediaCommand::PlayPause => self.toggle_playback(cx),
+            MediaCommand::Previous => self.seek_to_position(0.0, cx),
+            MediaCommand::SeekTo(secs) => self.seek_to_position(secs, cx),
+            MediaCommand::SetVolume(percent) => {
+                crate::ui::media_controls::set_video_volume(&player, percent)
+            }
+            MediaCommand::Next | MediaCommand::Raise => {}
+            MediaCommand::Stop => {
+                self.app_state
+                    .update(cx, |state, cx| state.close_active_pip_window(true, cx));
+            }
+        }
+        cx.notify();
     }
 
     /// The pointer is over the window now: keep the controls up for a while.
@@ -5100,9 +5963,7 @@ impl InbuiltPipView {
         {
             self.press = None;
             // The first click of the two paused or resumed it: undo that.
-            if let Some(sess) = self.session.as_ref() {
-                sess.player.set_paused(was_paused);
-            }
+            self.set_playback_paused(was_paused, cx);
             self.expand_to_full(window, cx);
             return;
         }
@@ -5161,8 +6022,8 @@ impl InbuiltPipView {
         if press.on_picture
             && let Some(sess) = self.session.as_ref()
         {
-            self.pre_click_paused = Some((self.snapshot.paused, Instant::now()));
-            sess.player.toggle_pause();
+            self.pre_click_paused = Some((sess.player.snapshot().paused, Instant::now()));
+            self.toggle_playback(cx);
         }
         cx.notify();
     }
@@ -5281,10 +6142,40 @@ impl InbuiltPipView {
             .media_prefs
             .preferred_subtitle_language
             .clone();
-        if let Some(sess) = self.session.as_ref()
-            && let Some(said) =
-                playback_key(&sess.player, &ev.keystroke, &mut self.last_sub, &sub_lang)
-        {
+        let syncplay_active = self.app_state.read(cx).syncplay_group.is_some();
+        let Some(player) = self.session.as_ref().map(|session| session.player.clone()) else {
+            return;
+        };
+        let said = if syncplay_active {
+            match PlaybackKey::of(&ev.keystroke) {
+                Some(PlaybackKey::PlayPause) => {
+                    self.toggle_playback(cx);
+                    Some(None)
+                }
+                Some(PlaybackKey::Seek(delta)) => {
+                    let position = player.snapshot().position_secs + delta;
+                    self.seek_to_position(position, cx);
+                    Some(Some(seek_message(delta)))
+                }
+                Some(PlaybackKey::JumpToTenth(tenth)) => {
+                    let duration = player.snapshot().duration_secs;
+                    (duration > 0.0).then(|| {
+                        let position = duration * f64::from(tenth) / 10.0;
+                        self.seek_to_position(position, cx);
+                        Some(format!(
+                            "{} / {}",
+                            crate::ui::theme::format_duration_colon(position as i64),
+                            crate::ui::theme::format_duration_colon(duration as i64)
+                        ))
+                    })
+                }
+                Some(_) => playback_key(&player, &ev.keystroke, &mut self.last_sub, &sub_lang),
+                None => None,
+            }
+        } else {
+            playback_key(&player, &ev.keystroke, &mut self.last_sub, &sub_lang)
+        };
+        if let Some(said) = said {
             self.quiet_pause = true;
             if let Some(text) = said {
                 self.message = Some((text.into(), Instant::now()));
@@ -5390,22 +6281,40 @@ impl Render for InbuiltPipView {
                     cx.notify();
                 }
             }))
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| {
-                if this.dragging_seek {
-                    this.dragging_seek = false;
-                    cx.notify();
-                }
-                this.moved_from = None;
-                this.release_picture(cx);
-            }))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| {
-                this.press = None;
-                this.moved_from = None;
-                if this.dragging_seek {
-                    this.dragging_seek = false;
-                    cx.notify();
-                }
-            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.dragging_seek {
+                        let position = this
+                            .session
+                            .as_ref()
+                            .map(|session| session.player.snapshot().position_secs)
+                            .unwrap_or(this.snapshot.position_secs);
+                        this.seek_to_position(position, cx);
+                        this.dragging_seek = false;
+                        cx.notify();
+                    }
+                    this.moved_from = None;
+                    this.release_picture(cx);
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.press = None;
+                    this.moved_from = None;
+                    if this.dragging_seek {
+                        let position = this
+                            .session
+                            .as_ref()
+                            .map(|session| session.player.snapshot().position_secs)
+                            .unwrap_or(this.snapshot.position_secs);
+                        this.seek_to_position(position, cx);
+                        this.dragging_seek = false;
+                        cx.notify();
+                    }
+                }),
+            )
             // The picture, and the top strip over it: a click plays or pauses, a double-click
             // returns to the full player, and a drag moves the window.
             .child(
@@ -5432,33 +6341,23 @@ impl Render for InbuiltPipView {
             // Loading / buffering spinner overlay for PiP (suppressed on error)
             .when(snap.error.is_none() && (snap.buffering || !snap.file_loaded), |root| {
                 root.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(
-                            div()
-                                .px(px(14.))
-                                .py(px(8.))
-                                .rounded(radii::pill())
-                                .bg(gpui::rgba(0x0B0B0ED8))
-                                .border_1()
-                                .border_color(colors::border_medium())
-                                .flex()
-                                .items_center()
-                                .gap(px(8.))
-                                .text_size(px(crate::ui::theme::ft(12.)))
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(colors::white())
-                                .child(spinner("pip-stream-spinner", 14., colors::white()))
-                                .child(if snap.file_loaded {
-                                    tr("Buffering...")
-                                } else {
-                                    tr("Opening...")
-                                }),
-                        ),
+                    div().absolute().inset_0().flex().items_center().justify_center().child(
+                        div()
+                            .px(px(14.))
+                            .py(px(8.))
+                            .rounded(radii::pill())
+                            .bg(gpui::rgba(0x0B0B0ED8))
+                            .border_1()
+                            .border_color(colors::border_medium())
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .text_size(px(crate::ui::theme::ft(12.)))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(colors::white())
+                            .child(spinner("pip-stream-spinner", 14., colors::white()))
+                            .child(if snap.file_loaded { tr("Buffering...") } else { tr("Opening...") }),
+                    ),
                 )
             })
             // Return / title / pin / close. Presses between the buttons reach the picture below.
@@ -5498,25 +6397,17 @@ impl Render for InbuiltPipView {
                                 }),
                             )),
                     )
-                    .child(
-                        div()
-                            .flex_1()
-                            .h_full()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .when(hovered, |g| {
-                                g.child(
-                                    div()
-                                        .max_w(px(220.))
-                                        .truncate()
-                                        .text_size(px(crate::ui::theme::ft(11.)))
-                                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                                        .text_color(gpui::rgba(0xFFFFFFD8))
-                                        .child(ellipsis(compact_title)),
-                                )
-                            }),
-                    )
+                    .child(div().flex_1().h_full().flex().items_center().justify_center().when(hovered, |g| {
+                        g.child(
+                            div()
+                                .max_w(px(220.))
+                                .truncate()
+                                .text_size(px(crate::ui::theme::ft(11.)))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(gpui::rgba(0xFFFFFFD8))
+                                .child(ellipsis(compact_title)),
+                        )
+                    }))
                     .child(
                         div()
                             .flex()
@@ -5525,10 +6416,7 @@ impl Render for InbuiltPipView {
                             .when(!hovered, |w| w.invisible())
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .when(super::pip_window::can_stay_on_top(), |row| {
-                                row.child(pip_pin_button(
-                                    on_top,
-                                    cx.listener(|this, _, _, cx| this.toggle_on_top(cx)),
-                                ))
+                                row.child(pip_pin_button(on_top, cx.listener(|this, _, _, cx| this.toggle_on_top(cx))))
                             })
                             .child(pip_mini_button(
                                 "pip-close-btn",
@@ -5639,9 +6527,7 @@ impl Render for InbuiltPipView {
                                         .flex()
                                         .items_center()
                                         .gap(px(4.))
-                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                            cx.stop_propagation()
-                                        })
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                         .child(
                                             div()
                                                 .id("pip-play-btn")
@@ -5654,33 +6540,18 @@ impl Render for InbuiltPipView {
                                                 .items_center()
                                                 .justify_center()
                                                 .on_click(cx.listener(|this, _, _, cx| {
-                                                    if let Some(sess) = this.session.as_ref() {
-                                                        sess.player.toggle_pause();
-                                                    }
+                                                    this.toggle_playback(cx);
                                                     cx.notify();
                                                 }))
                                                 .child(if snap.paused {
-                                                    icon(IconName::PlayFilled, 12.0, colors::white())
-                                                        .into_any_element()
+                                                    icon(IconName::PlayFilled, 12.0, colors::white()).into_any_element()
                                                 } else {
                                                     div()
                                                         .flex()
                                                         .items_center()
                                                         .gap(px(2.5))
-                                                        .child(
-                                                            div()
-                                                                .w(px(3.0))
-                                                                .h(px(11.0))
-                                                                .rounded(px(1.0))
-                                                                .bg(colors::white()),
-                                                        )
-                                                        .child(
-                                                            div()
-                                                                .w(px(3.0))
-                                                                .h(px(11.0))
-                                                                .rounded(px(1.0))
-                                                                .bg(colors::white()),
-                                                        )
+                                                        .child(div().w(px(3.0)).h(px(11.0)).rounded(px(1.0)).bg(colors::white()))
+                                                        .child(div().w(px(3.0)).h(px(11.0)).rounded(px(1.0)).bg(colors::white()))
                                                         .into_any_element()
                                                 }),
                                         )
@@ -5689,9 +6560,14 @@ impl Render for InbuiltPipView {
                                             IconName::Rewind10,
                                             15.5,
                                             cx.listener(|this, _, _, cx| {
-                                                if let Some(sess) = this.session.as_ref() {
-                                                    sess.player.seek_relative(-10.0);
-                                                }
+                                                let position = this
+                                                    .session
+                                                    .as_ref()
+                                                    .map(|session| {
+                                                        session.player.snapshot().position_secs - 10.0
+                                                    })
+                                                    .unwrap_or_default();
+                                                this.seek_to_position(position, cx);
                                                 cx.notify();
                                             }),
                                         ))
@@ -5700,34 +6576,32 @@ impl Render for InbuiltPipView {
                                             IconName::Forward10,
                                             15.5,
                                             cx.listener(|this, _, _, cx| {
-                                                if let Some(sess) = this.session.as_ref() {
-                                                    sess.player.seek_relative(10.0);
-                                                }
+                                                let position = this
+                                                    .session
+                                                    .as_ref()
+                                                    .map(|session| {
+                                                        session.player.snapshot().position_secs + 10.0
+                                                    })
+                                                    .unwrap_or_default();
+                                                this.seek_to_position(position, cx);
                                                 cx.notify();
                                             }),
                                         ))
                                         .child(
                                             div()
-                                                .on_scroll_wheel(cx.listener(
-                                                    |this, ev: &gpui::ScrollWheelEvent, _, cx| {
-                                                        this.note_pointer(cx);
-                                                        let step =
-                                                            super::music_player_bar::volume_scroll_step(
-                                                                ev.delta,
-                                                            );
-                                                        if step != 0.0
-                                                            && let Some(sess) = this.session.as_ref()
-                                                        {
-                                                            let text =
-                                                                change_volume(&sess.player, step);
-                                                            this.message =
-                                                                Some((text.into(), Instant::now()));
-                                                            clear_message_later(cx);
-                                                        }
-                                                        cx.notify();
-                                                        cx.stop_propagation();
-                                                    },
-                                                ))
+                                                .on_scroll_wheel(cx.listener(|this, ev: &gpui::ScrollWheelEvent, _, cx| {
+                                                    this.note_pointer(cx);
+                                                    let step = super::music_player_bar::volume_scroll_step(ev.delta);
+                                                    if step != 0.0
+                                                        && let Some(sess) = this.session.as_ref()
+                                                    {
+                                                        let text = change_volume(&sess.player, step);
+                                                        this.message = Some((text.into(), Instant::now()));
+                                                        clear_message_later(cx);
+                                                    }
+                                                    cx.notify();
+                                                    cx.stop_propagation();
+                                                }))
                                                 .child(pip_mini_button(
                                                     "pip-mute-btn",
                                                     if snap.muted || snap.volume <= 0.5 {
@@ -5750,11 +6624,7 @@ impl Render for InbuiltPipView {
                                         .font_family(theme::FONT_MONO)
                                         .text_size(px(crate::ui::theme::ft(10.5)))
                                         .text_color(colors::text_secondary())
-                                        .child(format!(
-                                            "{} / {}",
-                                            format_hms(snap.position_secs),
-                                            format_hms(snap.duration_secs)
-                                        )),
+                                        .child(format!("{} / {}", format_hms(snap.position_secs), format_hms(snap.duration_secs))),
                                 ),
                         ),
                 )
@@ -6407,7 +7277,10 @@ fn toggle_subtitles(
         Some(track) => {
             player.set_subtitle_track(&track.id.to_string());
             player.set_subtitles_visible(true);
-            trf("Subtitles: {}", &[&format_track_label(tr("Subtitle"), track)])
+            trf(
+                "Subtitles: {}",
+                &[&format_track_label(tr("Subtitle"), track)],
+            )
         }
         None => tr("No subtitles").to_string(),
     }
@@ -6760,6 +7633,20 @@ fn format_hms(secs: f64) -> String {
     } else {
         format!("{:02}:{:02}", m, s)
     }
+}
+
+fn remaining_media_seconds(position_secs: f64, duration_secs: f64, speed: f64) -> Option<i64> {
+    if !position_secs.is_finite()
+        || !duration_secs.is_finite()
+        || !speed.is_finite()
+        || duration_secs <= 0.0
+        || speed <= 0.0
+    {
+        return None;
+    }
+
+    let remaining_secs = (duration_secs - position_secs.max(0.0)).max(0.0) / speed;
+    (remaining_secs > 0.0 && remaining_secs.is_finite()).then(|| remaining_secs.ceil() as i64)
 }
 
 /// The trickplay frame above the hover time, centred on the pointer but kept within the bar's
@@ -7153,10 +8040,10 @@ impl Element for BoundsTracker {
 mod tests {
     use super::{
         PlaybackKey, compute_seek_fractions, fit_image_contain_bounds, next_speed,
-        pointer_really_moved, seek_message, subtitle_pos_above, video_scroll_step, volume_message,
+        pointer_really_moved, remaining_media_seconds, seek_message, subtitle_pos_above,
+        video_scroll_step, volume_message,
     };
     use gpui::{Bounds, point, px, size};
-
 
     /// Where the bottom of a subtitle lands for a given `sub-pos`, by mpv's placement rule.
     fn subtitle_bottom(viewport_h: f32, sub_pos: i64) -> f32 {
@@ -7192,6 +8079,14 @@ mod tests {
         assert_eq!(subtitle_pos_above(900.0, 900.0), 100);
         // Controls far below the subtitle line need no lift.
         assert_eq!(subtitle_pos_above(900.0, 899.0), 100);
+    }
+
+    #[test]
+    fn finish_estimate_accounts_for_playback_speed() {
+        assert_eq!(remaining_media_seconds(30.0, 150.0, 1.5), Some(80));
+        assert_eq!(remaining_media_seconds(150.0, 150.0, 1.0), None);
+        assert_eq!(remaining_media_seconds(0.0, 150.0, 0.0), None);
+        assert_eq!(remaining_media_seconds(f64::NAN, 150.0, 1.0), None);
     }
 
     #[test]

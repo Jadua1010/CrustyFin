@@ -1,10 +1,11 @@
-use crate::i18n::tr;
+use crate::i18n::{tr, trf};
 use crate::ui::widgets::ellipsis_text::ellipsis;
 use gpui::{
     CursorStyle, Entity, Hsla, IntoElement, MouseButton, ScrollHandle, SharedString, div,
     prelude::*, px,
 };
 
+use crate::backend::models::MediaItem;
 use crate::backend::normalizer::build_user_avatar_url;
 use crate::ui::app_state::{ActiveModal, CrustyFinState, ViewCategory, classify_library};
 use crate::ui::icons::{IconName, icon};
@@ -81,6 +82,7 @@ pub fn render_top_nav(
 
     div()
         .id("top-nav-bar")
+        .relative()
         .occlude()
         .w_full()
         .h(px(nav_h))
@@ -155,7 +157,11 @@ pub fn render_top_nav(
                                 colors::hover_glow(),
                                 0.24,
                             ))
-                            .child(icon(IconName::ArrowLeft, metrics.s(14.), colors::text_primary()))
+                            .child(icon(
+                                IconName::ArrowLeft,
+                                metrics.s(14.),
+                                colors::text_primary(),
+                            ))
                             .child(tr("Back")),
                     )
                 })
@@ -275,6 +281,46 @@ pub fn render_top_nav(
                                     .truncate()
                                     .child(ellipsis(tr("Resume Full Player"))),
                             ),
+                    )
+                })
+                .when(state.active_session.is_some(), |row| {
+                    let st = entity.clone();
+                    let hover = transitions::is_hover_animated("nav-syncplay-btn");
+                    row.child(
+                        div()
+                            .id("nav-syncplay-btn")
+                            .relative()
+                            .cursor(CursorStyle::PointingHand)
+                            .size(px(pill_h))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .on_hover(|hovered, window, cx| {
+                                transitions::set_target(
+                                    "nav-syncplay-btn",
+                                    if *hovered { 1.0 } else { 0.0 },
+                                    175,
+                                    window,
+                                    cx,
+                                );
+                            })
+                            .on_click(move |_, _, cx| {
+                                st.update(cx, |s, cx| s.toggle_syncplay_menu(cx));
+                            })
+                            .child(hover_pill_layer(
+                                hover,
+                                1.5 * scale,
+                                radii::pill(),
+                                lerp_hsla(colors::nav_pill_bg(), colors::pill_hover(), hover),
+                                lerp_hsla(colors::border_subtle(), colors::border_strong(), hover),
+                                colors::hover_glow(),
+                                0.24,
+                            ))
+                            .child(icon(
+                                IconName::Users,
+                                metrics.s(15.),
+                                lerp_hsla(colors::text_secondary(), colors::text_primary(), hover),
+                            )),
                     )
                 })
                 .child({
@@ -496,7 +542,7 @@ pub fn render_top_nav(
                         )
                 })
                 .child({
-                    let st = entity;
+                    let st = entity.clone();
                     let st_hover = transitions::is_hover_animated("nav-settings-btn");
                     div()
                         .id("nav-settings-btn")
@@ -539,6 +585,233 @@ pub fn render_top_nav(
                         ))
                 }),
         )
+        .when(state.syncplay_menu_open, |nav| {
+            nav.child(render_syncplay_menu(
+                entity,
+                state.syncplay_group.clone(),
+                state
+                    .syncplay_groups
+                    .iter()
+                    .filter(|group| {
+                        state
+                            .syncplay_group
+                            .as_ref()
+                            .is_none_or(|active| active.group_id != group.group_id)
+                    })
+                    .cloned()
+                    .collect(),
+                syncplay_party_item(state),
+                state.syncplay_groups_loading,
+                nav_h,
+                pad_x,
+                metrics,
+            ))
+        })
+}
+
+fn render_syncplay_menu(
+    entity: Entity<CrustyFinState>,
+    current_group: Option<crate::backend::jellyfin::SyncPlayGroupInfo>,
+    groups: Vec<crate::backend::jellyfin::SyncPlayGroupInfo>,
+    party_item: Option<MediaItem>,
+    loading: bool,
+    nav_h: f32,
+    pad_x: f32,
+    metrics: &DisplayMetrics,
+) -> impl IntoElement {
+    let has_current_group = current_group.is_some();
+    div()
+        .id("nav-syncplay-menu")
+        .absolute()
+        .top(px(nav_h))
+        .right(px(pad_x))
+        .w(px(metrics.s(310.)))
+        .flex()
+        .flex_col()
+        .gap(px(metrics.s(10.)))
+        .p(px(metrics.s(14.)))
+        .rounded(radii::control())
+        .bg(colors::surface())
+        .border_1()
+        .border_color(colors::border_medium())
+        .shadow_lg()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(metrics.s(8.)))
+                .child(icon(
+                    IconName::Users,
+                    metrics.s(16.),
+                    colors::text_primary(),
+                ))
+                .child(
+                    div()
+                        .text_size(px(metrics.t(13.)))
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(colors::text_primary())
+                        .child(tr("Watch together")),
+                ),
+        )
+        .when(current_group.is_none(), |panel| {
+            panel.when_some(party_item.clone(), |panel, item| {
+                let state = entity.clone();
+                let title = item.title.clone();
+                panel.child(
+                    div()
+                        .id("nav-syncplay-create")
+                        .cursor(CursorStyle::PointingHand)
+                        .px(px(metrics.s(10.)))
+                        .py(px(metrics.s(8.)))
+                        .rounded(radii::control())
+                        .bg(colors::pill_surface())
+                        .flex()
+                        .items_center()
+                        .gap(px(metrics.s(7.)))
+                        .text_size(px(metrics.t(11.)))
+                        .text_color(colors::text_primary())
+                        .on_click(move |_, _, cx| {
+                            state.update(cx, |state, cx| {
+                                state.create_syncplay_group_for_item(item.clone(), cx);
+                            });
+                        })
+                        .child(icon(IconName::Play, metrics.s(13.), colors::text_primary()))
+                        .child(ellipsis(trf("Start party with {}", &[&title]))),
+                )
+            })
+        })
+        .when_some(current_group, |panel, group| {
+            let state = entity.clone();
+            panel
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(metrics.s(3.)))
+                        .child(
+                            div()
+                                .text_size(px(metrics.t(12.)))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(colors::text_primary())
+                                .child(group.group_name),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(metrics.t(11.)))
+                                .text_color(colors::text_secondary())
+                                .child(trf(
+                                    "{} participants",
+                                    &[&group.participants.len().to_string()],
+                                )),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("nav-syncplay-leave")
+                        .cursor(CursorStyle::PointingHand)
+                        .px(px(metrics.s(10.)))
+                        .py(px(metrics.s(7.)))
+                        .rounded(radii::control())
+                        .bg(colors::pill_surface())
+                        .text_size(px(metrics.t(11.)))
+                        .text_color(colors::text_primary())
+                        .on_click(move |_, _, cx| {
+                            state.update(cx, |state, cx| state.leave_syncplay_group(cx));
+                        })
+                        .child(tr("Leave group")),
+                )
+        })
+        .when(loading, |panel| {
+            panel.child(
+                div()
+                    .text_size(px(metrics.t(11.)))
+                    .text_color(colors::text_secondary())
+                    .child(tr("Loading groups...")),
+            )
+        })
+        .when(!loading && groups.is_empty(), |panel| {
+            panel.child(
+                div()
+                    .text_size(px(metrics.t(11.)))
+                    .text_color(colors::text_secondary())
+                    .child(tr("No active groups. Start one to invite others.")),
+            )
+        })
+        .when(
+            !loading && !has_current_group && party_item.is_none(),
+            |panel| {
+                panel.child(
+                    div()
+                        .text_size(px(metrics.t(11.)))
+                        .text_color(colors::text_secondary())
+                        .child(tr("Open a movie or episode to start a watch party.")),
+                )
+            },
+        )
+        .children(groups.into_iter().map(|group| {
+            let state = entity.clone();
+            let group_for_join = group.clone();
+            div()
+                .id(SharedString::from(format!(
+                    "nav-syncplay-join-{}",
+                    group.group_id
+                )))
+                .cursor(CursorStyle::PointingHand)
+                .px(px(metrics.s(9.)))
+                .py(px(metrics.s(7.)))
+                .rounded(radii::control())
+                .bg(colors::pill_surface())
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(metrics.s(8.)))
+                .on_click(move |_, _, cx| {
+                    state.update(cx, |state, cx| {
+                        state.join_syncplay_group(group_for_join.clone(), cx);
+                    });
+                })
+                .child(
+                    div()
+                        .text_size(px(metrics.t(11.)))
+                        .text_color(colors::text_primary())
+                        .child(group.group_name),
+                )
+                .child(
+                    div()
+                        .text_size(px(metrics.t(10.)))
+                        .text_color(colors::text_secondary())
+                        .child(group.participants.len().to_string()),
+                )
+        }))
+}
+
+fn syncplay_party_item(state: &CrustyFinState) -> Option<MediaItem> {
+    let active = state.active_session.as_ref()?;
+    let candidates = [
+        state.selected_media_for_details.as_ref(),
+        state.hero_items.get(state.hero_index),
+        state.continue_watching.first(),
+        state.recently_added_movies.first(),
+        state.movies_catalog.first(),
+    ];
+    candidates
+        .into_iter()
+        .flatten()
+        .find(|item| {
+            item.media_type.as_deref().is_some_and(|kind| {
+                ["Movie", "Episode", "Video", "MusicVideo"]
+                    .iter()
+                    .any(|supported| kind.eq_ignore_ascii_case(supported))
+            }) && state.session_for_item(item).is_some_and(|item_session| {
+                item_session.user_id == active.user_id
+                    && crate::backend::normalizer::server_urls_equal(
+                        &item_session.server_url,
+                        &active.server_url,
+                    )
+            })
+        })
+        .cloned()
 }
 
 fn nav_pill(

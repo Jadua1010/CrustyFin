@@ -367,7 +367,9 @@ fn run_command(state: &Entity<CrustyFinState>, command: MediaCommand, cx: &mut A
             .active_pip_window
             .and_then(|window| window.downcast::<InbuiltPipView>())
         {
-            let _ = pip.update(cx, |view, _, _| view.note_media_key());
+            let _ = pip.update(cx, |view, _, cx| view.media_command(command, cx));
+            cx.refresh_windows();
+            return;
         }
         match command {
             MediaCommand::Play => session.player.set_paused(false),

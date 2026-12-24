@@ -120,6 +120,26 @@ pub struct JellyfinView {
     pub collection_type: Option<String>,
 }
 
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+pub struct SyncPlayGroupInfo {
+    #[serde(rename = "GroupId")]
+    pub group_id: String,
+    #[serde(rename = "GroupName", default)]
+    pub group_name: String,
+    #[serde(rename = "State", default)]
+    pub state: Option<String>,
+    #[serde(rename = "Participants", default)]
+    pub participants: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SyncPlayServerTime {
+    #[serde(rename = "RequestReceptionTime")]
+    pub request_reception_time: String,
+    #[serde(rename = "ResponseTransmissionTime")]
+    pub response_transmission_time: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JellyfinViewsResult {
     #[serde(rename = "Items")]
@@ -1872,6 +1892,157 @@ impl JellyfinService {
             anyhow::bail!("{} failed (HTTP {}): {}", op, status, snippet);
         }
         Ok(())
+    }
+
+    pub async fn syncplay_groups(
+        &self,
+        server_url: &str,
+        token: &str,
+    ) -> Result<Vec<SyncPlayGroupInfo>> {
+        let clean = normalize_server_url(server_url);
+        let url = format!("{clean}/SyncPlay/List");
+        let resp = self
+            .client
+            .get(&url)
+            .headers(Self::auth_headers(&clean, Some(token)))
+            .send_tracked()
+            .await?;
+        Self::send_json(resp, "Get SyncPlay groups").await
+    }
+
+    pub async fn syncplay_server_time(
+        &self,
+        server_url: &str,
+        token: &str,
+    ) -> Result<SyncPlayServerTime> {
+        let clean = normalize_server_url(server_url);
+        let url = format!("{clean}/GetUtcTime");
+        let resp = self
+            .client
+            .get(&url)
+            .headers(Self::auth_headers(&clean, Some(token)))
+            .send_tracked()
+            .await?;
+        Self::send_json(resp, "Synchronize SyncPlay clock").await
+    }
+
+    pub async fn syncplay_create_group(
+        &self,
+        server_url: &str,
+        group_name: &str,
+        token: &str,
+    ) -> Result<SyncPlayGroupInfo> {
+        let clean = normalize_server_url(server_url);
+        let url = format!("{clean}/SyncPlay/New");
+        let resp = self
+            .client
+            .post(&url)
+            .headers(Self::auth_headers(&clean, Some(token)))
+            .json(&serde_json::json!({ "GroupName": group_name }))
+            .send_tracked()
+            .await?;
+        Self::send_json(resp, "Create SyncPlay group").await
+    }
+
+    pub async fn syncplay_join_group(
+        &self,
+        server_url: &str,
+        group_id: &str,
+        token: &str,
+    ) -> Result<()> {
+        self.post_playstate(
+            server_url,
+            "/SyncPlay/Join",
+            &serde_json::json!({ "GroupId": group_id }),
+            token,
+            "Join SyncPlay group",
+        )
+        .await
+    }
+
+    pub async fn syncplay_leave_group(&self, server_url: &str, token: &str) -> Result<()> {
+        self.post_playstate(
+            server_url,
+            "/SyncPlay/Leave",
+            &serde_json::json!({}),
+            token,
+            "Leave SyncPlay group",
+        )
+        .await
+    }
+
+    pub async fn syncplay_set_queue(
+        &self,
+        server_url: &str,
+        item_ids: &[String],
+        playing_item_position: usize,
+        start_position_ticks: i64,
+        token: &str,
+    ) -> Result<()> {
+        self.post_playstate(
+            server_url,
+            "/SyncPlay/SetNewQueue",
+            &serde_json::json!({
+                "PlayingQueue": item_ids,
+                "PlayingItemPosition": playing_item_position,
+                "StartPositionTicks": start_position_ticks.max(0),
+            }),
+            token,
+            "Set SyncPlay queue",
+        )
+        .await
+    }
+
+    pub async fn syncplay_playback_command(
+        &self,
+        server_url: &str,
+        command: &str,
+        position_ticks: Option<i64>,
+        token: &str,
+    ) -> Result<()> {
+        let (endpoint, body) = match command {
+            "Pause" => ("/SyncPlay/Pause", serde_json::json!({})),
+            "Unpause" => ("/SyncPlay/Unpause", serde_json::json!({})),
+            "Seek" => (
+                "/SyncPlay/Seek",
+                serde_json::json!({ "PositionTicks": position_ticks.unwrap_or_default().max(0) }),
+            ),
+            _ => anyhow::bail!("Unsupported SyncPlay command"),
+        };
+        self.post_playstate(server_url, endpoint, &body, token, "Send SyncPlay command")
+            .await
+    }
+
+    pub async fn syncplay_playback_status(
+        &self,
+        server_url: &str,
+        buffering: bool,
+        position_ticks: i64,
+        is_playing: bool,
+        playlist_item_id: &str,
+        server_time_offset_ms: i64,
+        token: &str,
+    ) -> Result<()> {
+        let endpoint = if buffering {
+            "/SyncPlay/Buffering"
+        } else {
+            "/SyncPlay/Ready"
+        };
+        let body = serde_json::json!({
+            "When": (chrono::Utc::now() + chrono::Duration::milliseconds(server_time_offset_ms))
+                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            "PositionTicks": position_ticks.max(0),
+            "IsPlaying": is_playing,
+            "PlaylistItemId": playlist_item_id,
+        });
+        self.post_playstate(
+            server_url,
+            endpoint,
+            &body,
+            token,
+            "Report SyncPlay playback status",
+        )
+        .await
     }
 
     fn base_playstate_json(
